@@ -1,0 +1,7 @@
+packages:
+  - 'apps/*'
+  - 'packages/*'
+
+# pnpm 10+ 默认拦截依赖的安装脚本，esbuild 需要 postinstall 落地二进制
+allowBuilds:
+  esbuild: true

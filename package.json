@@ -1,0 +1,17 @@
+{
+  "name": "zebby",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "pnpm --filter @zebby/shared --filter @zebby/core --filter @zebby/server --filter @zebby/web exec tsc --noEmit",
+    "test": "bun test",
+    "build": "pnpm --filter @zebby/web build",
+    "dev:server": "pnpm --filter @zebby/server dev",
+    "dev:web": "pnpm --filter @zebby/web dev"
+  },
+  "packageManager": "pnpm@12.9.1",
+  "devDependencies": {
+    "typescript": "~5.7.0"
+  }
+}

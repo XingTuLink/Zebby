@@ -1,0 +1,29 @@
+# 内部文档（规划、业务设计等）一律不上传
+doc/
+
+# 依赖
+node_modules/
+
+# 构建产物
+dist/
+build/
+
+# 运行期数据
+data/
+
+# 日志
+*.log
+npm-debug.log*
+bun-debug.log*
+
+# 环境变量
+.env
+.env.*
+!.env.example
+
+# 编辑器/系统
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json

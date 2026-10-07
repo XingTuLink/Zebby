@@ -1,0 +1,10 @@
+/**
+ * @zebby/shared —— 前后端唯一协议源。
+ * 所有跨进程数据结构以此处的 zod schema 为准，TS 类型由 schema 推导。
+ */
+
+export * from './protocol/common.js'
+export * from './protocol/enums.js'
+export * from './protocol/message.js'
+export * from './protocol/health.js'
+export * from './protocol/ws.js'

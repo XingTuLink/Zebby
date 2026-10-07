@@ -1,0 +1,48 @@
+import type { ServerEvent } from '@zebby/shared'
+
+/**
+ * 核心端口：领域逻辑对外声明的能力边界。
+ * core 不直接 import 数据库驱动或发起模型请求，
+ * 由基础设施层实现这些端口并注入。
+ */
+
+/** 可注入时钟：测试中可换假时钟 */
+export interface Clock {
+  nowMs(): number
+}
+
+/** 房间事件扇出（WS 广播） */
+export interface Broadcaster {
+  broadcast(roomId: string, event: ServerEvent): void
+}
+
+export interface ChatMessage {
+  role: 'system' | 'user' | 'assistant'
+  content: string
+}
+
+/** 归一化后的模型请求 */
+export interface NormalizedChatRequest {
+  /** 模型配置上的型号名 */
+  model: string
+  messages: ChatMessage[]
+  temperature?: number
+}
+
+/** 流式事件：网关层把各厂商 SSE 归一化成这四种 */
+export type StreamEvent =
+  | { type: 'chunk'; text: string }
+  | { type: 'usage'; tokensIn: number; tokensOut: number }
+  | { type: 'done' }
+  | { type: 'error'; errorKey: string }
+
+/** 模型提供商端口 */
+export interface ModelProvider {
+  streamChat(req: NormalizedChatRequest, signal: AbortSignal): AsyncIterable<StreamEvent>
+}
+
+/**
+ * 持久化端口：各仓储接口在此聚合，
+ * 使 core 不依赖具体数据库驱动。
+ */
+export interface Repository {}
