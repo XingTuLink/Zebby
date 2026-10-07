@@ -8,6 +8,9 @@
     "start": "bun run src/index.ts"
   },
   "dependencies": {
+    "@zebby/core": "workspace:*",
+    "@zebby/db": "workspace:*",
+    "@zebby/model-gateway": "workspace:*",
     "@zebby/shared": "workspace:*",
     "hono": "^4.6.0"
   },

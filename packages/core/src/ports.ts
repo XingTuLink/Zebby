@@ -27,17 +27,32 @@ export interface NormalizedChatRequest {
   model: string
   messages: ChatMessage[]
   temperature?: number
+  /** 最大输出 token；连通性试呼传 1 */
+  maxTokens?: number
 }
 
-/** 流式事件：网关层把各厂商 SSE 归一化成这四种 */
+/**
+ * 流式事件：网关层把各厂商 SSE 归一化成这四种。
+ * usage.estimated=true 表示厂商未回 usage，token 数为本地估算，
+ * 费用结算需以估算标记区分。
+ */
 export type StreamEvent =
   | { type: 'chunk'; text: string }
-  | { type: 'usage'; tokensIn: number; tokensOut: number }
+  | {
+      type: 'usage'
+      tokensIn: number
+      tokensOut: number
+      /** 厂商回传的缓存命中输入 token 数 */
+      cachedIn?: number
+      estimated: boolean
+    }
   | { type: 'done' }
   | { type: 'error'; errorKey: string }
 
 /** 模型提供商端口 */
 export interface ModelProvider {
+  /** 配置级标识，如 openai-compatible / ollama */
+  readonly id: string
   streamChat(req: NormalizedChatRequest, signal: AbortSignal): AsyncIterable<StreamEvent>
 }
 

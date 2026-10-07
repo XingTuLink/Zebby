@@ -6,5 +6,6 @@
 export * from './protocol/common.js'
 export * from './protocol/enums.js'
 export * from './protocol/message.js'
+export * from './protocol/model-config.js'
 export * from './protocol/health.js'
 export * from './protocol/ws.js'
