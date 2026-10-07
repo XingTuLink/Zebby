@@ -1,5 +1,9 @@
 import type {
   AvatarAsset,
+  InvokeAccepted,
+  InvokeRequest,
+  MessageDto,
+  MessagePage,
   ModelConfig,
   ModelConfigCreate,
   ModelConfigPatch,
@@ -9,6 +13,9 @@ import type {
   PersonaPatchInput,
   Profile,
   ProfileUpdate,
+  RoomCreate,
+  RoomDetailDto,
+  RoomList,
 } from '@zebby/shared'
 
 /** 后端错误信封：messageKey 交给 i18n 渲染 */
@@ -95,4 +102,37 @@ export const api = {
       body: form,
     })
   },
+
+  listRooms: () => request<RoomList>('/api/rooms'),
+  createRoom: (input: RoomCreate) =>
+    request<RoomDetailDto>('/api/rooms', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  getRoom: (id: string) => request<RoomDetailDto>(`/api/rooms/${id}`),
+  closeRoom: (id: string) =>
+    request<RoomDetailDto>(`/api/rooms/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status: 'closed' as const }),
+    }),
+
+  listMessages: (roomId: string, before?: string) =>
+    request<MessagePage>(
+      `/api/rooms/${roomId}/messages${before ? `?before=${encodeURIComponent(before)}` : ''}`,
+    ),
+  postMessage: (roomId: string, text: string) =>
+    request<MessageDto>(`/api/rooms/${roomId}/messages`, {
+      method: 'POST',
+      body: JSON.stringify({ text }),
+    }),
+  invoke: (roomId: string, input: InvokeRequest) =>
+    request<InvokeAccepted>(`/api/rooms/${roomId}/invoke`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  abort: (roomId: string, invokeId?: string) =>
+    request<{ aborted: string[] }>(`/api/rooms/${roomId}/abort`, {
+      method: 'POST',
+      body: JSON.stringify(invokeId ? { invokeId } : {}),
+    }),
 }

@@ -10,6 +10,7 @@ import {
   ForeignKeyViolationError,
   toSafeModelConfig,
   normalizePersonaName,
+  searchRoomMessages,
 } from '../src/index.js'
 import { openTempDatabase, type TempDatabase } from './helpers.js'
 
@@ -239,6 +240,154 @@ describe('RoomRepository', () => {
         title: 'x',
         mode: 'free',
         createdBy: 'local',
+      }),
+    ).toThrow(ForeignKeyViolationError)
+  })
+})
+
+describe('MessageRepository', () => {
+  function makeRoom(repos: ReturnType<typeof createRepositories>) {
+    const ws = repos.workspaces.create({ name: '本地' })
+    return repos.rooms.create({ workspaceId: ws.id, title: '室', mode: 'free', createdBy: 'local' })
+  }
+
+  function post(
+    repos: ReturnType<typeof createRepositories>,
+    roomId: string,
+    text: string,
+    extra: { status?: 'streaming' | 'done' } = {},
+  ) {
+    return repos.messages.create({
+      roomId,
+      senderKind: 'human',
+      senderId: 'local',
+      type: 'text',
+      payloadJson: JSON.stringify({ type: 'text', text }),
+      status: extra.status ?? 'done',
+      searchText: text,
+    })
+  }
+
+  test('写入即建 FTS；引用随消息同事务落库', () => {
+    const repos = createRepositories(handle.db)
+    const room = makeRoom(repos)
+    const first = post(repos, room.id, '首条：讨论接口延迟')
+    const second = repos.messages.create({
+      roomId: room.id,
+      senderKind: 'human',
+      senderId: 'local',
+      type: 'quote',
+      payloadJson: JSON.stringify({
+        type: 'quote',
+        text: '回应延迟',
+        refs: [{ messageId: first.id, excerpt: '首条' }],
+      }),
+      status: 'done',
+      searchText: '回应延迟',
+      refs: [{ refMessageId: first.id, excerpt: '首条' }],
+    })
+
+    const hits = searchRoomMessages(handle.raw, room.id, '延迟')
+    expect(hits.map((h) => h.messageId).sort()).toEqual([first.id, second.id].sort())
+    const refRow = handle.raw
+      .query('SELECT ref_message_id AS refId, excerpt FROM message_refs WHERE message_id = ?1')
+      .get(second.id) as { refId: string; excerpt: string }
+    expect(refRow).toMatchObject({ refId: first.id, excerpt: '首条' })
+  })
+
+  test('最近一页与游标翻页正序，页满才给 nextBefore', () => {
+    const repos = createRepositories(handle.db)
+    const room = makeRoom(repos)
+    const a = post(repos, room.id, '甲')
+    const b = post(repos, room.id, '乙')
+    const c = post(repos, room.id, '丙')
+
+    expect(repos.messages.listLatest(room.id, 10).map((m) => m.id)).toEqual([a.id, b.id, c.id])
+    const page = repos.messages.listLatest(room.id, 2)
+    expect(page.map((m) => m.id)).toEqual([b.id, c.id])
+    const older = repos.messages.listBefore(room.id, page[0]!.id, 2)
+    expect(older.map((m) => m.id)).toEqual([a.id])
+    expect(repos.messages.listBefore(room.id, 'no-such', 2)).toEqual([])
+  })
+
+  test('流式窗口落盘推进正文与 FTS；finish 结清状态与用量', () => {
+    const repos = createRepositories(handle.db)
+    const room = makeRoom(repos)
+    const m = post(repos, room.id, '半截', { status: 'streaming' })
+    repos.messages.persistContent(m.id, JSON.stringify({ type: 'text', text: '半截已成稿' }), '半截已成稿')
+    expect(searchRoomMessages(handle.raw, room.id, '成稿')).toHaveLength(1)
+    const done = repos.messages.finish(m.id, {
+      status: 'done',
+      tokensIn: 11,
+      tokensOut: 7,
+      cost: 0.02,
+      costEstimated: true,
+    })
+    expect(done).toMatchObject({ status: 'done', tokensIn: 11, tokensOut: 7, cost: 0.02 })
+  })
+
+  test('重启恢复：streaming 一律复位 aborted 并回报房间', () => {
+    const repos = createRepositories(handle.db)
+    const room = makeRoom(repos)
+    post(repos, room.id, '完成的')
+    const stuck = post(repos, room.id, '中断的', { status: 'streaming' })
+
+    const reset = repos.messages.resetStreamingOnBoot()
+    expect(reset).toEqual([{ id: stuck.id, roomId: room.id }])
+    expect(repos.messages.get(stuck.id)?.status).toBe('aborted')
+    // 幂等：再次执行没有残留
+    expect(repos.messages.resetStreamingOnBoot()).toEqual([])
+  })
+})
+
+describe('RoomMemberRepository', () => {
+  test('入座/在席列表/在线标记；退席后默认列表隐藏', () => {
+    const repos = createRepositories(handle.db)
+    const ws = repos.workspaces.create({ name: '本地' })
+    const cfg = makeOllamaConfig(repos, ws.id)
+    const persona = repos.personas.create({
+      workspaceId: ws.id,
+      modelConfigId: cfg.id,
+      name: '点点',
+    })
+    const room = repos.rooms.create({
+      workspaceId: ws.id,
+      title: '室',
+      mode: 'free',
+      createdBy: 'local',
+    })
+
+    const seat = repos.roomMembers.create({
+      roomId: room.id,
+      memberKind: 'persona',
+      personaId: persona.id,
+      displayName: '点点',
+      costOwnerKind: 'config',
+      costOwnerRef: cfg.id,
+    })
+    expect(repos.roomMembers.listByRoom(room.id)).toHaveLength(1)
+    expect(repos.roomMembers.findActiveByPersona(room.id, persona.id)?.id).toBe(seat.id)
+    // 分身发言费用归属其模型配置（房主 key）
+    expect(repos.roomMembers.findActiveByPersona(room.id, persona.id)?.costOwnerRef).toBe(cfg.id)
+    expect(repos.roomMembers.setOnline(seat.id, true)?.online).toBe(true)
+
+    handle.raw
+      .query('UPDATE room_members SET left_at = ?1 WHERE id = ?2')
+      .run(Date.now(), seat.id)
+    expect(repos.roomMembers.listByRoom(room.id)).toHaveLength(0)
+    expect(repos.roomMembers.listByRoom(room.id, { includeLeft: true })).toHaveLength(1)
+    expect(repos.roomMembers.findActiveByPersona(room.id, persona.id)).toBeNull()
+  })
+
+  test('挂不存在的房间被外键拒绝', () => {
+    const repos = createRepositories(handle.db)
+    expect(() =>
+      repos.roomMembers.create({
+        roomId: 'nope',
+        memberKind: 'human',
+        displayName: 'x',
+        costOwnerKind: 'config',
+        costOwnerRef: '',
       }),
     ).toThrow(ForeignKeyViolationError)
   })

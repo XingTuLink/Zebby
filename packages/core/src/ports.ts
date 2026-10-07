@@ -32,12 +32,14 @@ export interface NormalizedChatRequest {
 }
 
 /**
- * 流式事件：网关层把各厂商 SSE 归一化成这四种。
- * usage.estimated=true 表示厂商未回 usage，token 数为本地估算，
+ * 流式事件：网关层把各厂商 SSE 归一化成这五种。
+ * reasoning 为推理模型的思考增量（如 Ollama thinking、DeepSeek reasoning_content），
+ * 与正文 chunk 分流；usage.estimated=true 表示厂商未回 usage，token 数为本地估算，
  * 费用结算需以估算标记区分。
  */
 export type StreamEvent =
   | { type: 'chunk'; text: string }
+  | { type: 'reasoning'; text: string }
   | {
       type: 'usage'
       tokensIn: number

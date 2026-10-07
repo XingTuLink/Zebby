@@ -1,0 +1,148 @@
+import { randomUUID } from 'node:crypto'
+import { and, eq, sql, type SQL } from 'drizzle-orm'
+import type { Db } from '../client.js'
+import { messages, messageRefs } from '../schema/index.js'
+import type { MessagePatch, MessageRow, NewMessage } from './types.js'
+import { tokenizeForFts } from '../search.js'
+import { rethrowConstraintError } from './errors.js'
+
+export interface NewMessageInput extends Omit<NewMessage, 'id' | 'createdAt'> {
+  id?: string
+  /** 随消息同事务落库的引用（人言引用/AI 引用） */
+  refs?: Array<{ refMessageId: string; excerpt: string }>
+  /** 供 FTS 建索引的可检索正文；null/空=该消息不建索引（system/status） */
+  searchText?: string | null
+}
+
+/** 可执行参数化 SQL 的最小形状（库连接与事务对象均满足） */
+type SqlRunner = { run: (query: SQL) => unknown }
+
+/** FTS 先删后插；调用方必须已处于事务中 */
+function syncFts(
+  tx: SqlRunner,
+  msg: { id: string; roomId: string; text: string | null | undefined },
+): void {
+  tx.run(sql`DELETE FROM messages_fts WHERE message_id = ${msg.id}`)
+  const tokenized = msg.text ? tokenizeForFts(msg.text) : ''
+  if (tokenized) {
+    tx.run(
+      sql`INSERT INTO messages_fts (message_id, room_id, content)
+          VALUES (${msg.id}, ${msg.roomId}, ${tokenized})`,
+    )
+  }
+}
+
+export class MessageRepository {
+  constructor(private readonly db: Db) {}
+
+  /** 消息写入与 FTS 索引、引用行必须同事务，失败整体回滚 */
+  create(input: NewMessageInput): MessageRow {
+    const { refs, searchText, ...cols } = input
+    const row: NewMessage = {
+      id: cols.id ?? randomUUID(),
+      createdAt: new Date(),
+      ...cols,
+    }
+    try {
+      return this.db.transaction((tx) => {
+        const inserted = tx.insert(messages).values(row).returning().get()
+        for (const ref of refs ?? []) {
+          tx.insert(messageRefs)
+            .values({ id: randomUUID(), messageId: inserted.id, ...ref })
+            .run()
+        }
+        syncFts(tx, { id: inserted.id, roomId: inserted.roomId, text: searchText ?? null })
+        return inserted
+      })
+    } catch (err) {
+      rethrowConstraintError(err)
+    }
+  }
+
+  get(id: string): MessageRow | null {
+    return this.db.select().from(messages).where(eq(messages.id, id)).get() ?? null
+  }
+
+  /**
+   * 最近一页（内部按插入序倒取 limit 再翻转为正序）。
+   * 同毫秒消息可能并发产生，createdAt 无法区分先后；
+   * rowid 是 SQLite 单调插入序，作为时间线的权威排序键。
+   */
+  listLatest(roomId: string, limit: number): MessageRow[] {
+    return this.db
+      .select()
+      .from(messages)
+      .where(eq(messages.roomId, roomId))
+      .orderBy(sql`rowid DESC`)
+      .limit(limit)
+      .all()
+      .reverse()
+  }
+
+  /** 游标翻页：返回 beforeId 之前（rowid 更小、更旧）的一页，正序 */
+  listBefore(roomId: string, beforeId: string, limit: number): MessageRow[] {
+    const cursor = this.db
+      .select({ rowid: sql<number>`rowid` })
+      .from(messages)
+      .where(eq(messages.id, beforeId))
+      .get()
+    if (!cursor) return []
+    return this.db
+      .select()
+      .from(messages)
+      .where(and(eq(messages.roomId, roomId), sql`rowid < ${cursor.rowid}`))
+      .orderBy(sql`rowid DESC`)
+      .limit(limit)
+      .all()
+      .reverse()
+  }
+
+  /** 流式窗口落盘：正文与 FTS 索引一起推进，断线重连可见半截 */
+  persistContent(id: string, payloadJson: string, searchText: string): MessageRow | null {
+    const row = this.get(id)
+    if (!row) return null
+    try {
+      return this.db.transaction((tx) => {
+        const updated = tx
+          .update(messages)
+          .set({ payloadJson })
+          .where(eq(messages.id, id))
+          .returning()
+          .get()
+        syncFts(tx, { id, roomId: row.roomId, text: searchText })
+        return updated
+      })
+    } catch (err) {
+      rethrowConstraintError(err)
+    }
+  }
+
+  /** done/aborted/failed 终态：状态、用量、费用一次结清 */
+  finish(id: string, patch: MessagePatch): MessageRow | null {
+    try {
+      return this.db.update(messages).set(patch).where(eq(messages.id, id)).returning().get()
+    } catch (err) {
+      rethrowConstraintError(err)
+    }
+  }
+
+  /**
+   * 进程重启恢复：任何 streaming 消息都不可能还在流，一律复位 aborted。
+   * 返回复位消息（id+roomId），供会话层补发终态事件。
+   */
+  resetStreamingOnBoot(): Array<{ id: string; roomId: string }> {
+    const rows = this.db
+      .select({ id: messages.id, roomId: messages.roomId })
+      .from(messages)
+      .where(eq(messages.status, 'streaming'))
+      .all()
+    if (rows.length > 0) {
+      this.db
+        .update(messages)
+        .set({ status: 'aborted' })
+        .where(eq(messages.status, 'streaming'))
+        .run()
+    }
+    return rows
+  }
+}

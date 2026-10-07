@@ -10,6 +10,8 @@ export {
   ModelConfigRepository,
   PersonaRepository,
   RoomRepository,
+  RoomMemberRepository,
+  MessageRepository,
   toSafeModelConfig,
   normalizePersonaName,
   UniqueViolationError,
@@ -31,4 +33,9 @@ export type {
   RoomRow,
   NewRoom,
   RoomPatch,
+  RoomMemberRow,
+  NewRoomMember,
+  MessageRow,
+  NewMessage,
+  MessagePatch,
 } from './repo/index.js'

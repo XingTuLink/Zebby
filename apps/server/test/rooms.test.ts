@@ -1,0 +1,288 @@
+import { describe, expect, test, afterEach } from 'bun:test'
+import { rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import {
+  createRepositories,
+  openDatabase,
+  searchRoomMessages,
+  type OpenedDatabase,
+} from '@zebby/db'
+import { createCipher, type SecretCipher } from '@zebby/model-gateway'
+import { createApp } from '../src/app.js'
+import { ensureDefaults } from '../src/domain.js'
+import type { Hono } from 'hono'
+
+let opened: OpenedDatabase | null = null
+let dbPath = ''
+
+function setup(): { app: Hono; raw: OpenedDatabase['raw'] } {
+  dbPath = join(tmpdir(), `zebby-rooms-${randomUUID()}.db`)
+  opened = openDatabase({ path: dbPath })
+  const repos = createRepositories(opened.db)
+  const cipher: SecretCipher = createCipher(Buffer.from('k'.repeat(32)))
+  const app = createApp({ repos, cipher, avatarsDir: join(tmpdir(), `av-${randomUUID()}`) })
+  ensureDefaults(repos)
+  return { app, raw: opened.raw }
+}
+
+afterEach(() => {
+  opened?.close()
+  opened = null
+  for (const suffix of ['', '-wal', '-shm']) {
+    try {
+      rmSync(dbPath + suffix, { force: true })
+    } catch {
+      // Windows 句柄延迟释放：清理失败不影响结论
+    }
+  }
+})
+
+async function createPersona(
+  app: Hono,
+  name = `点点-${randomUUID().slice(0, 8)}`,
+): Promise<{ personaId: string }> {
+  const cfgRes = await app.request('/api/model-configs', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      name: '本地配置',
+      protocol: 'ollama',
+      baseUrl: 'http://127.0.0.1:9',
+      modelName: 'm',
+    }),
+  })
+  const cfg: any = await cfgRes.json()
+  const pRes = await app.request('/api/personas', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ modelConfigId: cfg.id, name }),
+  })
+  const persona: any = await pRes.json()
+  return { personaId: persona.id as string }
+}
+
+describe('房间 REST', () => {
+  test('创建房间：默认自由模式 + 本地真人自动入席', async () => {
+    const { app } = setup()
+    const res = await app.request('/api/rooms', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ title: '  技术方案评审  ' }),
+    })
+    expect(res.status).toBe(201)
+    const body: any = await res.json()
+    expect(body.room.title).toBe('技术方案评审')
+    expect(body.room.mode).toBe('free')
+    expect(body.room.status).toBe('open')
+    expect(body.room.closedAt).toBeNull()
+    expect(body.members).toHaveLength(1)
+    expect(body.members[0]).toMatchObject({ memberKind: 'human', userId: 'local' })
+  })
+
+  test('携带分身创建：分身在席且费用归属其模型配置；重复 id 去重', async () => {
+    const { app } = setup()
+    const { personaId } = await createPersona(app)
+    const res = await app.request('/api/rooms', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ title: '双席', personaIds: [personaId, personaId] }),
+    })
+    const body: any = await res.json()
+    expect(res.status).toBe(201)
+    expect(body.members).toHaveLength(2)
+    const seat = body.members.find((m: any) => m.memberKind === 'persona')
+    expect(seat.personaId).toBe(personaId)
+    // 席位 DTO 不外露费用归属列，归属正确性在仓储层测试断言
+    expect('costOwnerRef' in seat).toBe(false)
+  })
+
+  test('入座不存在/已归档分身 → 400', async () => {
+    const { app } = setup()
+    const res = await app.request('/api/rooms', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ title: 'x', personaIds: ['nope'] }),
+    })
+    expect(res.status).toBe(400)
+    const body: any = await res.json()
+    expect(body.error.messageKey).toBe('room.personaUnavailable')
+  })
+
+  test('列表/详情/404', async () => {
+    const { app } = setup()
+    const created: any = await (
+      await app.request('/api/rooms', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ title: '一间房' }),
+      })
+    ).json()
+
+    const list: any = await (await app.request('/api/rooms')).json()
+    expect(list.rooms.some((r: any) => r.id === created.room.id)).toBe(true)
+    expect(list.rooms[0].members).toBeUndefined() // 列表项不带席位
+
+    const detail: any = await (
+      await app.request(`/api/rooms/${created.room.id}`)
+    ).json()
+    expect(detail.members).toHaveLength(1)
+
+    expect((await app.request('/api/rooms/nope')).status).toBe(404)
+  })
+
+  test('关闭单向流转：open→closed 成功，重复关闭 409', async () => {
+    const { app } = setup()
+    const roomId = await createRoom(app, '关闭测试')
+    const res = await app.request(`/api/rooms/${roomId}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ status: 'closed' }),
+    })
+    const body: any = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.room.status).toBe('closed')
+    expect(typeof body.room.closedAt).toBe('number')
+
+    const again = await app.request(`/api/rooms/${roomId}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ status: 'closed' }),
+    })
+    expect(again.status).toBe(409)
+  })
+
+  test('settings 口袋浅合并：后改标题不丢空闲策略，显式 null 生效', async () => {
+    const { app } = setup()
+    const roomId = await createRoom(app, '设置测试')
+    await patchRoom(app, roomId, { settings: { idleCloseMinutes: 30 } })
+    await patchRoom(app, roomId, { title: '新标题' })
+    let detail: any = await (await app.request(`/api/rooms/${roomId}`)).json()
+    expect(detail.room.title).toBe('新标题')
+    expect(detail.room.settings.idleCloseMinutes).toBe(30)
+
+    await patchRoom(app, roomId, { settings: { idleCloseMinutes: null } })
+    detail = await (await app.request(`/api/rooms/${roomId}`)).json()
+    expect(detail.room.settings.idleCloseMinutes).toBeNull()
+  })
+})
+
+describe('房间消息 REST', () => {
+  test('发消息：落库 done、FTS 同事务可检索中文', async () => {
+    const { app, raw } = setup()
+    const roomId = await createRoom(app, '消息测试')
+    const res = await postMessage(app, roomId, '这个方案的延迟需要再评审一次')
+    expect(res.status).toBe(201)
+    const body: any = await res.json()
+    expect(body).toMatchObject({
+      roomId,
+      senderKind: 'human',
+      type: 'text',
+      status: 'done',
+    })
+    expect(body.payload.text).toContain('延迟')
+
+    // 消息写入与 FTS 索引同事务：中文按字建索引后可命中本条
+    const hits = searchRoomMessages(raw, roomId, '评审')
+    expect(hits).toHaveLength(1)
+    expect(hits[0]!.messageId).toBe(body.id)
+  })
+
+  test('引用他室消息 → 400；同室引用 → quote 类型且摘录由服务端截取', async () => {
+    const { app } = setup()
+    const roomA = await createRoom(app, 'A')
+    const roomB = await createRoom(app, 'B')
+    const aMsg: any = await (await postMessage(app, roomA, '来自 A 室的原话')).json()
+
+    const cross = await postMessage(app, roomB, '引用', [aMsg.id])
+    expect(cross.status).toBe(400)
+    expect((await cross.json() as any).error.messageKey).toBe('room.refInvalid')
+
+    const ok = await postMessage(app, roomA, '回应', [aMsg.id])
+    expect(ok.status).toBe(201)
+    const body: any = await ok.json()
+    expect(body.type).toBe('quote')
+    expect(body.payload.refs[0]).toMatchObject({
+      messageId: aMsg.id,
+      excerpt: '来自 A 室的原话',
+    })
+  })
+
+  test('游标分页：limit=2 取最近两页，nextBefore 逐页变 null', async () => {
+    const { app } = setup()
+    const roomId = await createRoom(app, '分页')
+    const ids: string[] = []
+    for (const word of ['第一条', '第二条', '第三条']) {
+      const body: any = await (await postMessage(app, roomId, word)).json()
+      ids.push(body.id)
+    }
+
+    const page1: any = await (
+      await app.request(`/api/rooms/${roomId}/messages?limit=2`)
+    ).json()
+    expect(page1.messages.map((m: any) => m.payload.text)).toEqual(['第二条', '第三条'])
+    expect(page1.nextBefore).toBe(ids[1])
+
+    const page2: any = await (
+      await app.request(
+        `/api/rooms/${roomId}/messages?before=${encodeURIComponent(page1.nextBefore)}&limit=2`,
+      )
+    ).json()
+    expect(page2.messages.map((m: any) => m.payload.text)).toEqual(['第一条'])
+    expect(page2.nextBefore).toBeNull()
+  })
+
+  test('房间关闭后拒绝发消息 → 409', async () => {
+    const { app } = setup()
+    const roomId = await createRoom(app, '关闭发言')
+    await patchRoom(app, roomId, { status: 'closed' })
+    const res = await postMessage(app, roomId, '还能说吗')
+    expect(res.status).toBe(409)
+    expect((await res.json() as any).error.messageKey).toBe('room.notOpen')
+  })
+
+  test('空消息/超长消息 → 400', async () => {
+    const { app } = setup()
+    const roomId = await createRoom(app, '校验')
+    expect((await postMessage(app, roomId, '   ')).status).toBe(400)
+    expect((await postMessage(app, roomId, 'x'.repeat(20_001))).status).toBe(400)
+  })
+})
+
+/* --------------------------------- 夹具辅助 --------------------------------- */
+
+async function createRoom(app: Hono, title: string): Promise<string> {
+  const body: any = await (
+    await app.request('/api/rooms', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ title }),
+    })
+  ).json()
+  return body.room.id
+}
+
+async function patchRoom(app: Hono, roomId: string, patch: unknown): Promise<Response> {
+  return app.request(`/api/rooms/${roomId}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(patch),
+  })
+}
+
+async function postMessage(
+  app: Hono,
+  roomId: string,
+  text: string,
+  refs?: string[],
+): Promise<Response> {
+  return app.request(`/api/rooms/${roomId}/messages`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      text,
+      ...(refs ? { refs: refs.map((id) => ({ messageId: id, excerpt: '伪造摘录' })) } : {}),
+    }),
+  })
+}

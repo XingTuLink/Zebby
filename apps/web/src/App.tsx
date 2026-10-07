@@ -1,14 +1,15 @@
 import { NavLink, Outlet } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { Cpu, Monitor, Moon, Sun, UserRound, Users } from 'lucide-react'
+import { Cpu, MessagesSquare, Monitor, Moon, Sun, UserRound, Users } from 'lucide-react'
 import { LANGS, LANG_LABELS } from './i18n/index.js'
 import { useThemeMode, type ThemeMode } from './lib/theme.js'
 import { cn, Select } from './components/ui.js'
 
 const NAV = [
-  { to: '/settings/profile', icon: UserRound, key: 'nav.profile' as const },
-  { to: '/settings/models', icon: Cpu, key: 'nav.models' as const },
-  { to: '/settings/personas', icon: Users, key: 'nav.personas' as const },
+  { to: '/', icon: MessagesSquare, key: 'nav.rooms' as const, end: true },
+  { to: '/settings/profile', icon: UserRound, key: 'nav.profile' as const, end: false },
+  { to: '/settings/models', icon: Cpu, key: 'nav.models' as const, end: false },
+  { to: '/settings/personas', icon: Users, key: 'nav.personas' as const, end: false },
 ]
 
 const THEME_MODES: ThemeMode[] = ['system', 'light', 'dark']
@@ -18,8 +19,8 @@ export function App() {
   const { mode, setMode } = useThemeMode()
 
   return (
-    <div className="mx-auto flex min-h-full w-full max-w-5xl">
-      <aside className="sticky top-0 flex h-screen w-52 shrink-0 flex-col gap-1 border-r border-line px-3 py-6">
+    <div className="relative mx-auto flex h-screen w-full max-w-5xl">
+      <aside className="flex h-screen w-52 shrink-0 flex-col gap-1 border-r border-line px-3 py-6">
         <div className="px-2 pb-5">
           <div className="text-lg font-semibold tracking-tight">
             {t('app.name')}
@@ -28,10 +29,11 @@ export function App() {
         </div>
 
         <nav className="flex flex-col gap-0.5">
-          {NAV.map(({ to, icon: Icon, key }) => (
+          {NAV.map(({ to, icon: Icon, key, end }) => (
             <NavLink
               key={to}
               to={to}
+              end={end}
               className={({ isActive }) =>
                 cn(
                   'flex items-center gap-2.5 rounded-button px-3 py-2 text-[13px] font-medium transition-colors duration-[180ms]',
@@ -95,7 +97,7 @@ export function App() {
         </div>
       </aside>
 
-      <main className="min-w-0 flex-1 px-8 py-8">
+      <main className="h-screen min-w-0 flex-1 overflow-y-auto px-8 py-8">
         <Outlet />
       </main>
     </div>

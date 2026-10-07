@@ -103,7 +103,14 @@ export class OpenAICompatibleProvider implements ModelProvider {
           yield { type: 'error', errorKey: mapVendorCode(String(evt.error.code ?? '')) }
           return
         }
-        const delta: string | undefined = evt.choices?.[0]?.delta?.content
+        const deltaObj: { content?: string; reasoning?: string; reasoning_content?: string } | undefined =
+          evt.choices?.[0]?.delta
+        // 推理模型思考增量：DeepSeek 系用 reasoning_content，新规范用 reasoning
+        const thought = deltaObj?.reasoning_content ?? deltaObj?.reasoning
+        if (thought) {
+          yield { type: 'reasoning', text: thought }
+        }
+        const delta = deltaObj?.content
         if (delta) {
           outputText += delta
           yield { type: 'chunk', text: delta }

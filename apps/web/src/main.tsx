@@ -9,6 +9,8 @@ import { App } from './App.js'
 import { ProfilePage } from './pages/ProfilePage.js'
 import { ModelsPage } from './pages/ModelsPage.js'
 import { PersonasPage } from './pages/PersonasPage.js'
+import { RoomsPage } from './pages/RoomsPage.js'
+import { RoomPage } from './pages/RoomPage.js'
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -25,11 +27,13 @@ createRoot(document.getElementById('root')!).render(
       <BrowserRouter>
         <Routes>
           <Route element={<App />}>
+            <Route path="/" element={<RoomsPage />} />
+            <Route path="/rooms/:roomId" element={<RoomPage />} />
             <Route path="/settings/profile" element={<ProfilePage />} />
             <Route path="/settings/models" element={<ModelsPage />} />
             <Route path="/settings/personas" element={<PersonasPage />} />
           </Route>
-          <Route path="*" element={<Navigate to="/settings/profile" replace />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </BrowserRouter>
     </QueryClientProvider>

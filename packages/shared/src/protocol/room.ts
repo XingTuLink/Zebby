@@ -1,0 +1,145 @@
+import { z } from 'zod'
+import { roomModeSchema, roomStatusSchema } from './enums.js'
+import { NAME_MAX } from './settings.js'
+
+/** 房间标题上限；其余设置走 settings 口袋 */
+export const ROOM_TITLE_MAX = 80
+
+/* --------------------------------- 席位 --------------------------------- */
+
+export const seatRoleSchema = z.enum(['facilitator', 'clerk', 'draftsperson'])
+export type SeatRole = z.infer<typeof seatRoleSchema>
+
+export const roomMemberDtoSchema = z.object({
+  id: z.string(),
+  roomId: z.string(),
+  memberKind: z.enum(['human', 'persona']),
+  personaId: z.string().nullable(),
+  userId: z.string().nullable(),
+  displayName: z.string(),
+  seatRole: seatRoleSchema.nullable(),
+  isTempVisitor: z.boolean(),
+  online: z.boolean(),
+})
+export type RoomMemberDto = z.infer<typeof roomMemberDtoSchema>
+
+/* --------------------------------- 房间 --------------------------------- */
+
+/**
+ * 房间设置口袋（settingsJson）。M4 只固化少量字段，
+ * 后续番茄策略/超时等直接在此扩展，前端未知键透传。
+ */
+export const roomSettingsSchema = z
+  .object({
+    /** 空闲自动关闭分钟数；null=不自动关闭 */
+    idleCloseMinutes: z.number().int().min(1).max(100_000).nullable().optional(),
+  })
+  .strict()
+export type RoomSettings = z.infer<typeof roomSettingsSchema>
+
+export const roomDtoSchema = z.object({
+  id: z.string(),
+  workspaceId: z.string(),
+  title: z.string(),
+  mode: roomModeSchema,
+  status: roomStatusSchema,
+  enabledClerk: z.boolean(),
+  enabledFacilitator: z.boolean(),
+  enabledDraftsperson: z.boolean(),
+  facilitatorPersonaId: z.string().nullable(),
+  draftspersonPolicy: z.enum(['rotate', 'fixed']),
+  budgetTokens: z.number().int().nonnegative().nullable(),
+  budgetCost: z.number().nonnegative().nullable(),
+  maxRounds: z.number().int().positive().nullable(),
+  settings: roomSettingsSchema,
+  createdBy: z.string(),
+  createdAt: z.number().int(),
+  closedAt: z.number().int().nullable(),
+  archivedAt: z.number().int().nullable(),
+})
+export type RoomDto = z.infer<typeof roomDtoSchema>
+
+/** 房间列表项不带席位，单独 GET 详情才取 */
+export const roomSummaryDtoSchema = roomDtoSchema.pick({
+  id: true,
+  title: true,
+  mode: true,
+  status: true,
+  createdAt: true,
+  closedAt: true,
+})
+export type RoomSummaryDto = z.infer<typeof roomSummaryDtoSchema>
+
+export const roomListSchema = z.object({ rooms: z.array(roomSummaryDtoSchema) })
+export type RoomList = z.infer<typeof roomListSchema>
+
+/* ------------------------------ 创建 / 修改 ------------------------------ */
+
+export const roomCreateSchema = z
+  .object({
+    title: z.string().trim().min(1).max(ROOM_TITLE_MAX),
+    mode: roomModeSchema.default('free'),
+    /** 入座分身 id 列表（须为未归档分身） */
+    personaIds: z.array(z.string().min(1)).max(50).default([]),
+    budgetTokens: z.number().int().positive().nullable().optional(),
+    budgetCost: z.number().positive().nullable().optional(),
+    maxRounds: z.number().int().positive().nullable().optional(),
+    settings: roomSettingsSchema.optional(),
+  })
+  .strict()
+export type RoomCreate = z.infer<typeof roomCreateSchema>
+
+/**
+ * PATCH：标题/预算/设置可随时改；
+ * status 仅允许流转到 closed（open→closed 单向，archived 走后续流程）。
+ */
+export const roomPatchSchema = z
+  .object({
+    title: z.string().trim().min(1).max(ROOM_TITLE_MAX).optional(),
+    status: z.literal('closed').optional(),
+    budgetTokens: z.number().int().positive().nullable().optional(),
+    budgetCost: z.number().positive().nullable().optional(),
+    maxRounds: z.number().int().positive().nullable().optional(),
+    settings: roomSettingsSchema.optional(),
+  })
+  .strict()
+export type RoomPatch = z.infer<typeof roomPatchSchema>
+
+/** 房间详情：元信息 + 在线席位 */
+export const roomDetailDtoSchema = z.object({
+  room: roomDtoSchema,
+  members: z.array(roomMemberDtoSchema),
+})
+export type RoomDetailDto = z.infer<typeof roomDetailDtoSchema>
+
+/* --------------------------- 触发发言 / 中止 --------------------------- */
+
+/**
+ * POST /api/rooms/:id/invoke
+ * all=全部在席分身并行；personas=点名；keyword=房间内关键词（如 @名字）匹配。
+ * 一起回答（R-04）在服务端对每个分身独立 invoke，上下文物理隔离。
+ */
+export const invokeRequestSchema = z.discriminatedUnion('target', [
+  z.object({ target: z.literal('all') }).strict(),
+  z
+    .object({ target: z.literal('personas'), personaIds: z.array(z.string().min(1)).min(1).max(50) })
+    .strict(),
+  z
+    .object({ target: z.literal('keyword'), keyword: z.string().trim().min(1).max(NAME_MAX) })
+    .strict(),
+])
+export type InvokeRequest = z.infer<typeof invokeRequestSchema>
+
+/** 触发发言的受理结果，每个目标分身对应一次 invoke */
+export const invokeAcceptedSchema = z.object({
+  invokeIds: z.array(
+    z.object({ personaId: z.string(), invokeId: z.string() }).strict(),
+  ),
+})
+export type InvokeAccepted = z.infer<typeof invokeAcceptedSchema>
+
+/** POST /api/rooms/:id/abort；invokeId 缺省=中止本房间全部进行中生成 */
+export const abortRequestSchema = z
+  .object({ invokeId: z.string().min(1).nullable().optional() })
+  .strict()
+export type AbortRequest = z.infer<typeof abortRequestSchema>

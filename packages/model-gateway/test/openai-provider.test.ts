@@ -77,6 +77,24 @@ describe('OpenAI 兼容适配：正常路径', () => {
     ])
   })
 
+  test('reasoning_content / reasoning 思考增量 → reasoning 事件', async () => {
+    const fx = track(() => {
+      const body =
+        sseFrame({ choices: [{ index: 0, delta: { reasoning_content: 'DeepSeek 式' } }] }) +
+        sseFrame({ choices: [{ index: 0, delta: { reasoning: '新规范式' } }] }) +
+        sseFrame(openaiChunk('正文')) +
+        'data: [DONE]\n\n'
+      return new Response(body, { headers: SSE_HEADERS })
+    })
+    const prov = new OpenAICompatibleProvider({ baseUrl: fx.url, modelName: 'm' })
+    const events = await collect(prov.streamChat(REQ, new AbortController().signal))
+    expect(events.slice(0, 3)).toEqual([
+      { type: 'reasoning', text: 'DeepSeek 式' },
+      { type: 'reasoning', text: '新规范式' },
+      { type: 'chunk', text: '正文' },
+    ])
+  })
+
   test('端点不回 usage 时按估算兜底并打 estimated 标记', async () => {
     const fx = track(() => {
       const body = sseFrame(openaiChunk('Zebby')) + sseFrame(openaiChunk('部署')) + 'data: [DONE]\n\n'

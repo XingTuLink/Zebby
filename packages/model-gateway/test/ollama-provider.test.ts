@@ -60,6 +60,29 @@ describe('Ollama 适配', () => {
     ])
   })
 
+  test('thinking 分片 → reasoning 事件，与正文 chunk 分流', async () => {
+    const fx = track(
+      () =>
+        new Response(
+          ndjson({ message: { role: 'assistant', content: '', thinking: '先' } }) +
+          ndjson({ message: { role: 'assistant', content: '', thinking: '想' } }) +
+          ndjson({ message: { role: 'assistant', content: '答' } }) +
+          ndjson({ done: true, prompt_eval_count: 5, eval_count: 3 }),
+          { headers: JSON_HEADERS },
+        ),
+    )
+
+    const prov = new OllamaProvider({ baseUrl: fx.url, modelName: 'q2' })
+    const events = await collect(prov.streamChat(REQ, new AbortController().signal))
+    expect(events).toEqual([
+      { type: 'reasoning', text: '先' },
+      { type: 'reasoning', text: '想' },
+      { type: 'chunk', text: '答' },
+      { type: 'usage', tokensIn: 5, tokensOut: 3, estimated: false },
+      { type: 'done' },
+    ])
+  })
+
   test('末帧缺计数 → 估算 usage', async () => {
     const fx = track(
       () =>

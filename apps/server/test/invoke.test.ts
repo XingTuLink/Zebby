@@ -1,0 +1,401 @@
+import { describe, expect, test, afterEach } from 'bun:test'
+import { rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import type { Hono } from 'hono'
+import { createCipher, type FetchLike } from '@zebby/model-gateway'
+import {
+  createRepositories,
+  openDatabase,
+  type OpenedDatabase,
+  type Repositories,
+} from '@zebby/db'
+import { createApp } from '../src/app.js'
+import { ensureDefaults } from '../src/domain.js'
+import { RoomHub } from '../src/ws/room-channel.js'
+import { InvokeService } from '../src/speech/invoke.js'
+
+/* ------------------------------- 模型端 mock ------------------------------ */
+
+interface MockOptions {
+  /** 不同 modelName 回不同内容 */
+  replies?: Record<string, string>
+  /** 不同 modelName 回不同思考过程（先发 reasoning_content 两帧，再发正文） */
+  reasoning?: Record<string, string[]>
+  /** slow 模型挂起流直到 abort，并记录底层 signal 是否触发（连接真关闭） */
+  slowSignal?: { aborted: boolean }
+  capturedBodies?: any[]
+}
+
+function mockFetch(opts: MockOptions = {}): FetchLike {
+  return (_input, init) => {
+    const body = JSON.parse(String(init?.body ?? '{}'))
+    opts.capturedBodies?.push(body)
+    const model: string = body.model
+    const encoder = new TextEncoder()
+
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const send = (frame: unknown) =>
+          controller.enqueue(
+            encoder.encode(`data: ${typeof frame === 'string' ? frame : JSON.stringify(frame)}\n\n`),
+          )
+        if (model === 'slow') {
+          // 挂起流：网关中止时通过 reader.cancel() 释放底层连接，cancel 即连接关闭证据
+          return
+        }
+        for (const piece of opts.reasoning?.[model] ?? []) {
+          send({ choices: [{ delta: { reasoning_content: piece } }] })
+        }
+        send({ choices: [{ delta: { content: opts.replies?.[model] ?? '默认回复' } }] })
+        send({ usage: { prompt_tokens: 10, completion_tokens: 4 } })
+        send('[DONE]')
+        controller.close()
+      },
+      // 响应头到达后中止走 body reader.cancel()（fetch signal 已按网关设计解绑）
+      cancel() {
+        if (opts.slowSignal) opts.slowSignal.aborted = true
+      },
+    })
+    return Promise.resolve(
+      new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+    )
+  }
+}
+
+/* -------------------------------- 夹具 -------------------------------- */
+
+interface Harness {
+  app: Hono
+  hub: RoomHub
+  repos: Repositories
+  port: number
+}
+
+let opened: OpenedDatabase | null = null
+let dbPath = ''
+let live: { stop: (c?: boolean) => void } | null = null
+
+async function setup(fetchImpl: FetchLike): Promise<Harness> {
+  dbPath = join(tmpdir(), `zebby-invoke-${randomUUID()}.db`)
+  opened = openDatabase({ path: dbPath })
+  const repos = createRepositories(opened.db)
+  const cipher = createCipher(Buffer.from('k'.repeat(32)))
+  const hub = new RoomHub(repos)
+  const invoker = new InvokeService(repos, cipher, hub, fetchImpl)
+  const app = createApp({ repos, cipher, avatarsDir: tmpdir(), manager: hub.manager, invoker })
+  ensureDefaults(repos)
+
+  const server = Bun.serve({
+    port: 0,
+    fetch(req, srv) {
+      const url = new URL(req.url)
+      if (url.pathname.startsWith('/ws/room/')) {
+        const id = decodeURIComponent(url.pathname.slice('/ws/room/'.length).split('/')[0] ?? '')
+        const up = hub.handleUpgrade(req, srv, id)
+        return up === undefined ? undefined : up
+      }
+      return app.fetch(req)
+    },
+    websocket: hub.handler,
+  })
+  live = server
+  return { app, hub, repos, port: server.port! }
+}
+
+async function makePersona(
+  app: Hono,
+  modelName: string,
+  name: string,
+  prices?: { in: number; out: number },
+): Promise<{ personaId: string; personaName: string }> {
+  const personaName = `${name}-${randomUUID().slice(0, 6)}`
+  const cfgRes = await app.request('/api/model-configs', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      name: `cfg-${modelName}`,
+      protocol: 'openai_compatible',
+      baseUrl: 'http://mock.local/v1',
+      modelName,
+      ...(prices ? { priceInputPerMtok: prices.in, priceOutputPerMtok: prices.out } : {}),
+    }),
+  })
+  const cfg = (await cfgRes.json()) as any
+  const pRes = await app.request('/api/personas', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ modelConfigId: cfg.id, name: personaName, personality: '直言不讳' }),
+  })
+  const persona = (await pRes.json()) as any
+  return { personaId: persona.id as string, personaName }
+}
+
+async function openRoom(app: Hono, personaIds: string[], title = '评审室'): Promise<string> {
+  const res = await app.request('/api/rooms', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ title, personaIds }),
+  })
+  return ((await res.json()) as any).room.id
+}
+
+async function postHuman(app: Hono, roomId: string, text: string): Promise<void> {
+  await app.request(`/api/rooms/${roomId}/messages`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ text }),
+  })
+}
+
+function watch(roomId: string, port: number) {
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/room/${roomId}`)
+  const events: any[] = []
+  ws.addEventListener('message', (e) => events.push(JSON.parse(e.data as string)))
+  return {
+    ws,
+    events,
+    async hello(lastEventId?: number) {
+      if (ws.readyState !== WebSocket.OPEN) {
+        await new Promise<void>((r) => ws.addEventListener('open', () => r(), { once: true }))
+      }
+      ws.send(JSON.stringify({ op: 'hello', clientTs: Date.now(), ...(lastEventId ? { lastEventId } : {}) }))
+    },
+  }
+}
+
+async function waitEvent(events: any[], pred: (e: any) => boolean, timeoutMs = 3000): Promise<any> {
+  const start = Date.now()
+  for (;;) {
+    const hit = events.find(pred)
+    if (hit) return hit
+    if (Date.now() - start > timeoutMs) throw new Error('等待事件超时')
+    await new Promise((r) => setTimeout(r, 10))
+  }
+}
+
+async function invoke(app: Hono, roomId: string, body: unknown): Promise<Response> {
+  return app.request(`/api/rooms/${roomId}/invoke`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+}
+
+afterEach(async () => {
+  live?.stop(true)
+  live = null
+  opened?.close()
+  opened = null
+  for (const suffix of ['', '-wal', '-shm']) {
+    try {
+      rmSync(dbPath + suffix, { force: true })
+    } catch {
+      // Windows 句柄延迟：忽略
+    }
+  }
+  await new Promise((r) => setTimeout(r, 20))
+})
+
+/* --------------------------------- 用例 --------------------------------- */
+
+describe('发言主链路', () => {
+  test('@分身：created→delta→done，正文落库且按配置价格记账', async () => {
+    const h = await setup(mockFetch({ replies: { echo: '我觉得可行' } }))
+    const { personaId } = await makePersona(h.app, 'echo', '回声', { in: 1, out: 2 })
+    const roomId = await openRoom(h.app, [personaId])
+
+    const client = watch(roomId, h.port)
+    await client.hello()
+    await waitEvent(client.events, (e) => e.event === 'snapshot')
+
+    await postHuman(h.app, roomId, '这个方案怎么样？')
+    const res = await invoke(h.app, roomId, { target: 'personas', personaIds: [personaId] })
+    expect(res.status).toBe(202)
+    expect(((await res.json()) as any).invokeIds).toHaveLength(1)
+
+    await waitEvent(client.events, (e) => e.event === 'message.created')
+    await waitEvent(client.events, (e) => e.event === 'message.delta')
+    const done = await waitEvent(client.events, (e) => e.event === 'message.done')
+    expect(done.payload).toMatchObject({ tokensIn: 10, tokensOut: 4, costEstimated: false })
+    // 10/1e6*1 + 4/1e6*2 = 18e-6
+    expect(done.payload.cost).toBeCloseTo(0.000018, 10)
+
+    const ai = h.repos.messages.listLatest(roomId, 10).find((m) => m.senderKind === 'persona')!
+    expect(ai.status).toBe('done')
+    expect(JSON.parse(ai.payloadJson).text).toBe('我觉得可行')
+    expect(ai.tokensIn).toBe(10)
+    expect(ai.cost).toBeCloseTo(0.000018, 10)
+    client.ws.close()
+  })
+
+  test('一起回答：并行分身上下文物理隔离（互不可见，只共享触发前历史）', async () => {
+    const capturedBodies: any[] = []
+    const h = await setup(
+      mockFetch({
+        replies: { pa: '这是甲的独家判断AAA', pb: '这是乙的独家判断BBB' },
+        capturedBodies,
+      }),
+    )
+    const a = await makePersona(h.app, 'pa', '甲')
+    const b = await makePersona(h.app, 'pb', '乙')
+    const roomId = await openRoom(h.app, [a.personaId, b.personaId])
+    await postHuman(h.app, roomId, '共同的议题')
+
+    // 先订阅再触发，避免极快的 mock 流在握手前结束导致漏事件
+    const client = watch(roomId, h.port)
+    await client.hello()
+    await waitEvent(client.events, (e) => e.event === 'snapshot')
+
+    const res = await invoke(h.app, roomId, { target: 'all' })
+    expect(res.status).toBe(202)
+
+    const doneIds = new Set<string>()
+    await waitEvent(client.events, (e) => {
+      if (e.event === 'message.done') {
+        doneIds.add(e.payload.messageId)
+        return doneIds.size === 2
+      }
+      return false
+    })
+    // 两次上游调用全部完成
+    for (let i = 0; i < 100 && capturedBodies.length < 2; i++) {
+      await new Promise((r) => setTimeout(r, 10))
+    }
+    expect(capturedBodies).toHaveLength(2)
+
+    for (const body of capturedBodies) {
+      const ctx = JSON.stringify(body.messages)
+      expect(ctx).toContain('共同的议题')
+      // 互不可见对方的作答（不变量 9：上下文物理隔离）
+      expect(ctx).not.toContain('AAA')
+      expect(ctx).not.toContain('BBB')
+    }
+    client.ws.close()
+  })
+
+  test('思考过程：reasoning 实时广播、随消息落库，但不进入后续模型上下文', async () => {
+    const capturedBodies: any[] = []
+    const h = await setup(
+      mockFetch({
+        reasoning: { thinker: ['内心盘算', '一下下'] },
+        replies: { thinker: '公开结论SECRET正文', echo: '我看到了' },
+        capturedBodies,
+      }),
+    )
+    const thinker = await makePersona(h.app, 'thinker', '沉思者')
+    const other = await makePersona(h.app, 'echo', '回声')
+    const roomId = await openRoom(h.app, [thinker.personaId, other.personaId])
+
+    const client = watch(roomId, h.port)
+    await client.hello()
+    await waitEvent(client.events, (e) => e.event === 'snapshot')
+
+    await invoke(h.app, roomId, { target: 'personas', personaIds: [thinker.personaId] })
+    await waitEvent(client.events, (e) => e.event === 'message.done')
+
+    // 思考增量实时广播，顺序在正文/完成之前
+    const thoughtEvents = client.events.filter((e) => e.event === 'message.reasoning')
+    expect(thoughtEvents.map((e) => e.payload.textDelta).join('')).toBe('内心盘算一下下')
+    expect(client.events.indexOf(thoughtEvents[0])).toBeLessThan(
+      client.events.findIndex((e) => e.event === 'message.delta'),
+    )
+
+    // 落库：payload.reasoning 与 text 分流；REST DTO 同样带出 reasoning
+    const ai = h.repos.messages.listLatest(roomId, 10).find((m) => m.senderKind === 'persona')!
+    const payload = JSON.parse(ai.payloadJson)
+    expect(payload.reasoning).toBe('内心盘算一下下')
+    expect(payload.text).toBe('公开结论SECRET正文')
+    const history = (await (await h.app.request(`/api/rooms/${roomId}/messages`)).json()) as any
+    const dto = history.messages.find((m: any) => m.senderKind === 'persona')
+    expect(dto.payload.reasoning).toBe('内心盘算一下下')
+
+    // 第二轮：另一分身上下文只见到正文，见不到思考内容
+    await invoke(h.app, roomId, { target: 'personas', personaIds: [other.personaId] })
+    for (let i = 0; i < 100 && capturedBodies.length < 2; i++) {
+      await new Promise((r) => setTimeout(r, 10))
+    }
+    const secondCtx = JSON.stringify(capturedBodies[1]!.messages)
+    expect(secondCtx).toContain('公开结论SECRET正文')
+    expect(secondCtx).not.toContain('内心盘算')
+    client.ws.close()
+  })
+
+  test('真中止：底层连接 signal 触发、消息置 aborted、不发 done', async () => {
+    const slowSignal = { aborted: false }
+    const h = await setup(mockFetch({ slowSignal }))
+    const { personaId } = await makePersona(h.app, 'slow', '慢吞吞')
+    const roomId = await openRoom(h.app, [personaId])
+
+    const client = watch(roomId, h.port)
+    await client.hello()
+    await waitEvent(client.events, (e) => e.event === 'snapshot')
+
+    const res = await invoke(h.app, roomId, { target: 'all' })
+    const accepted = (await res.json()) as any
+    const invokeId = accepted.invokeIds[0].invokeId
+    await waitEvent(client.events, (e) => e.event === 'message.created')
+    // 等底层 fetch 挂起
+    await new Promise((r) => setTimeout(r, 100))
+
+    client.ws.send(JSON.stringify({ op: 'abort', invokeId }))
+    const abortedEvt = await waitEvent(client.events, (e) => e.event === 'message.aborted')
+    expect(abortedEvt.payload.partialKept).toBe(false)
+    // 不变量 1：中止信号确实透传到底层连接
+    expect(slowSignal.aborted).toBe(true)
+    expect(client.events.some((e) => e.event === 'message.done')).toBe(false)
+
+    const ai = h.repos.messages.listLatest(roomId, 10).find((m) => m.senderKind === 'persona')!
+    expect(ai.status).toBe('aborted')
+    client.ws.close()
+  })
+
+  test('POST /abort：REST 真中止同样透传并收口', async () => {
+    const slowSignal = { aborted: false }
+    const h = await setup(mockFetch({ slowSignal }))
+    const { personaId } = await makePersona(h.app, 'slow', '慢吞吞2')
+    const roomId = await openRoom(h.app, [personaId])
+
+    const client = watch(roomId, h.port)
+    await client.hello()
+    await waitEvent(client.events, (e) => e.event === 'snapshot')
+
+    const res = await invoke(h.app, roomId, { target: 'all' })
+    const invokeId = ((await res.json()) as any).invokeIds[0].invokeId
+    await waitEvent(client.events, (e) => e.event === 'message.created')
+    await new Promise((r) => setTimeout(r, 100))
+
+    const abortRes = await h.app.request(`/api/rooms/${roomId}/abort`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ invokeId }),
+    })
+    expect(abortRes.status).toBe(200)
+    expect(((await abortRes.json()) as any).aborted).toEqual([invokeId])
+    await waitEvent(client.events, (e) => e.event === 'message.aborted')
+    expect(slowSignal.aborted).toBe(true)
+    client.ws.close()
+  })
+
+  test('keyword 命中；点未在席分身 → 400；关闭房间 → 409', async () => {
+    const h = await setup(mockFetch({ replies: { echo: '在' } }))
+    const { personaId, personaName } = await makePersona(h.app, 'echo', '阿辩')
+    const roomId = await openRoom(h.app, [personaId])
+
+    const ok = await invoke(h.app, roomId, { target: 'keyword', keyword: `@${personaName}` })
+    expect(ok.status).toBe(202)
+
+    const missing = await invoke(h.app, roomId, { target: 'personas', personaIds: ['nobody-id'] })
+    expect(missing.status).toBe(400)
+    expect(((await missing.json()) as any).error.messageKey).toBe('room.personaUnavailable')
+
+    await h.app.request(`/api/rooms/${roomId}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ status: 'closed' }),
+    })
+    const closed = await invoke(h.app, roomId, { target: 'all' })
+    expect(closed.status).toBe(409)
+  })
+})

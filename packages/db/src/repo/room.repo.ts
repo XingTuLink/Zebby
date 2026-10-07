@@ -35,6 +35,13 @@ export class RoomRepository {
       .all()
   }
 
+  /** 物理删除（成员/消息外键级联）；正常业务流转走 setStatus，仅补偿与管理场景使用 */
+  delete(id: string): boolean {
+    return (
+      this.db.delete(rooms).where(eq(rooms.id, id)).returning().get() !== undefined
+    )
+  }
+
   patch(id: string, patch: RoomPatch): RoomRow | null {
     try {
       return this.db.update(rooms).set(patch).where(eq(rooms.id, id)).returning().get()

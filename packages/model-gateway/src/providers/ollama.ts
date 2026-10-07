@@ -25,7 +25,7 @@ export interface OllamaOptions {
 
 interface OllamaFrame {
   model?: string
-  message?: { role?: string; content?: string }
+  message?: { role?: string; content?: string; thinking?: string }
   done?: boolean
   /** 末帧：输入 token（prompt 评估数） */
   prompt_eval_count?: number
@@ -93,6 +93,11 @@ export class OllamaProvider implements ModelProvider {
         if (frame.error) {
           yield { type: 'error', errorKey: 'model.upstream_error' }
           return
+        }
+        // 推理模型（如 gpt-oss）的思考过程走独立增量字段，与正文分流
+        const thought = frame.message?.thinking
+        if (thought) {
+          yield { type: 'reasoning', text: thought }
         }
         const piece = frame.message?.content
         if (piece) {

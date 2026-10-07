@@ -4,6 +4,8 @@ import type {
   modelConfigs,
   personas,
   rooms,
+  roomMembers,
+  messages,
 } from '../schema/index.js'
 
 export type WorkspaceRow = typeof workspaces.$inferSelect
@@ -33,4 +35,17 @@ export type RoomRow = typeof rooms.$inferSelect
 export type NewRoom = typeof rooms.$inferInsert
 export type RoomPatch = Partial<
   Omit<RoomRow, 'id' | 'workspaceId' | 'createdAt'>
+>
+
+export type RoomMemberRow = typeof roomMembers.$inferSelect
+export type NewRoomMember = typeof roomMembers.$inferInsert
+
+export type MessageRow = typeof messages.$inferSelect
+export type NewMessage = typeof messages.$inferInsert
+/** 流式推进/完成时允许更新的消息列 */
+export type MessagePatch = Partial<
+  Pick<
+    MessageRow,
+    'payloadJson' | 'status' | 'tokensIn' | 'tokensOut' | 'cost' | 'costEstimated'
+  >
 >
