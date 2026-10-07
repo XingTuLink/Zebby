@@ -15,6 +15,13 @@
       "when": 1791364209629,
       "tag": "0001_unknown_the_hood",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1791364800000,
+      "tag": "0002_messages_fts",
+      "breakpoints": true
     }
   ]
 }
