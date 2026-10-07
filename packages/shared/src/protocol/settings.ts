@@ -1,0 +1,138 @@
+import { z } from 'zod'
+
+/** 设置域通用约束（前后端共用，后端入库前再 parse 一次） */
+export const NAME_MAX = 40
+const URL_MAX = 300
+const MODEL_NAME_MAX = 120
+const BIO_MAX = 500
+const CONTACT_MAX = 200
+const PERSONALITY_MAX = 4000
+const PRICE_MAX = 10_000_000
+
+export const protocolSchema = z.enum(['openai_compatible', 'ollama'])
+export const avatarKindSchema = z.enum(['default', 'upload'])
+export const contactVisibilitySchema = z.enum(['workspace', 'private'])
+
+/* ---------------------------------- 本人资料 ---------------------------------- */
+
+export const profileSchema = z.object({
+  id: z.string(),
+  displayName: z.string(),
+  avatarKind: avatarKindSchema,
+  /** 默认头像为内置资源键（default:<key>），上传为 asset:<id> */
+  avatarRef: z.string().nullable(),
+  bio: z.string(),
+  contact: z.string(),
+  contactVisibility: contactVisibilitySchema,
+})
+export type Profile = z.infer<typeof profileSchema>
+
+export const profileUpdateSchema = z
+  .object({
+    displayName: z.string().trim().max(NAME_MAX).optional(),
+    avatarKind: avatarKindSchema.optional(),
+    avatarRef: z.string().max(200).nullable().optional(),
+    bio: z.string().max(BIO_MAX).optional(),
+    contact: z.string().max(CONTACT_MAX).optional(),
+    contactVisibility: contactVisibilitySchema.optional(),
+  })
+  .strict()
+export type ProfileUpdate = z.infer<typeof profileUpdateSchema>
+
+/* --------------------------------- 模型配置 --------------------------------- */
+
+export const modelConfigSchema = z.object({
+  id: z.string(),
+  workspaceId: z.string(),
+  name: z.string(),
+  protocol: protocolSchema,
+  baseUrl: z.string(),
+  modelName: z.string(),
+  /** 每百万 token 单价（输入/输出） */
+  priceInputPerMtok: z.number(),
+  priceOutputPerMtok: z.number(),
+  enabled: z.boolean(),
+  createdAt: z.number().int(),
+})
+export type ModelConfig = z.infer<typeof modelConfigSchema>
+
+const price = z.number().min(0).max(PRICE_MAX)
+const baseUrl = z.string().trim().min(1).max(URL_MAX)
+const modelName = z.string().trim().min(1).max(MODEL_NAME_MAX)
+
+export const modelConfigCreateSchema = z
+  .object({
+    name: z.string().trim().min(1).max(NAME_MAX),
+    protocol: protocolSchema,
+    baseUrl,
+    modelName,
+    /** 明文密钥仅出现在写请求；空串/null 表示无密钥 */
+    apiKey: z.string().max(400).nullish(),
+    priceInputPerMtok: price.default(0),
+    priceOutputPerMtok: price.default(0),
+    enabled: z.boolean().default(true),
+  })
+  .strict()
+export type ModelConfigCreate = z.infer<typeof modelConfigCreateSchema>
+
+export const modelConfigPatchSchema = z
+  .object({
+    name: z.string().trim().min(1).max(NAME_MAX).optional(),
+    protocol: protocolSchema.optional(),
+    baseUrl: baseUrl.optional(),
+    modelName: modelName.optional(),
+    /** 给出非空串=更换密钥；null=清除；字段缺省=保持不变 */
+    apiKey: z.string().max(400).nullish(),
+    priceInputPerMtok: price.optional(),
+    priceOutputPerMtok: price.optional(),
+    enabled: z.boolean().optional(),
+  })
+  .strict()
+export type ModelConfigPatch = z.infer<typeof modelConfigPatchSchema>
+
+/* ---------------------------------- 分身 ---------------------------------- */
+
+export const personaSchema = z.object({
+  id: z.string(),
+  workspaceId: z.string(),
+  modelConfigId: z.string(),
+  name: z.string(),
+  nameKey: z.string(),
+  avatarKind: avatarKindSchema,
+  avatarRef: z.string().nullable(),
+  personality: z.string(),
+  archivedAt: z.number().int().nullable(),
+})
+export type Persona = z.infer<typeof personaSchema>
+
+export const personaCreateSchema = z
+  .object({
+    modelConfigId: z.string().min(1),
+    name: z.string().trim().min(1).max(NAME_MAX),
+    avatarKind: avatarKindSchema.default('default'),
+    avatarRef: z.string().max(200).nullable().default(null),
+    personality: z.string().max(PERSONALITY_MAX).default(''),
+  })
+  .strict()
+export type PersonaCreate = z.infer<typeof personaCreateSchema>
+
+export const personaPatchSchema = z
+  .object({
+    modelConfigId: z.string().min(1).optional(),
+    name: z.string().trim().min(1).max(NAME_MAX).optional(),
+    avatarKind: avatarKindSchema.optional(),
+    avatarRef: z.string().max(200).nullable().optional(),
+    personality: z.string().max(PERSONALITY_MAX).optional(),
+  })
+  .strict()
+export type PersonaPatchInput = z.infer<typeof personaPatchSchema>
+
+/* ---------------------------------- 头像资源 ---------------------------------- */
+
+export const avatarAssetSchema = z.object({
+  id: z.string(),
+  /** 前端直接用于 <img src> 的地址 */
+  url: z.string(),
+  size: z.number().int(),
+})
+export type AvatarAsset = z.infer<typeof avatarAssetSchema>

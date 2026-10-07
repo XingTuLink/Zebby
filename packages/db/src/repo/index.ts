@@ -4,6 +4,7 @@ import { UserProfileRepository } from './user-profile.repo.js'
 import { ModelConfigRepository } from './model-config.repo.js'
 import { PersonaRepository } from './persona.repo.js'
 import { RoomRepository } from './room.repo.js'
+import { FileAssetRepository } from './asset.repo.js'
 
 export interface Repositories {
   workspaces: WorkspaceRepository
@@ -11,6 +12,7 @@ export interface Repositories {
   modelConfigs: ModelConfigRepository
   personas: PersonaRepository
   rooms: RoomRepository
+  fileAssets: FileAssetRepository
 }
 
 export function createRepositories(db: Db): Repositories {
@@ -20,6 +22,7 @@ export function createRepositories(db: Db): Repositories {
     modelConfigs: new ModelConfigRepository(db),
     personas: new PersonaRepository(db),
     rooms: new RoomRepository(db),
+    fileAssets: new FileAssetRepository(db),
   }
 }
 
@@ -28,5 +31,7 @@ export { UserProfileRepository } from './user-profile.repo.js'
 export { ModelConfigRepository, toSafeModelConfig } from './model-config.repo.js'
 export { PersonaRepository, normalizePersonaName } from './persona.repo.js'
 export { RoomRepository } from './room.repo.js'
+export { FileAssetRepository } from './asset.repo.js'
 export { UniqueViolationError, ForeignKeyViolationError } from './errors.js'
 export type * from './types.js'
+export type { FileAssetRow, NewFileAsset } from './asset.repo.js'

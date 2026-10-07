@@ -40,7 +40,8 @@ function setup() {
   dbPaths.push(dbPath)
   const repos = createRepositories(opened.db)
   const cipher: SecretCipher = createCipher(Buffer.from('k'.repeat(32)))
-  const app = createApp({ repos, cipher })
+  const avatarsDir = join(tmpdir(), `zebby-avatars-${randomUUID()}`)
+  const app = createApp({ repos, cipher, avatarsDir })
   const ws = repos.workspaces.create({ name: '测试工作区' })
 
   const makeConfig = (params: {

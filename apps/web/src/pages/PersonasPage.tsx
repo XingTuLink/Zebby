@@ -1,0 +1,359 @@
+import { useEffect, useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Cherry, Pencil, Plus, Tags, Trash2, Users } from 'lucide-react'
+import { useTranslation } from 'react-i18next'
+import type { Persona } from '@zebby/shared'
+import { api, ApiError } from '../lib/api.js'
+import { Avatar, AvatarPicker } from '../components/Avatar.js'
+import {
+  Badge,
+  Button,
+  EmptyState,
+  Field,
+  Input,
+  Modal,
+  Select,
+  Spinner,
+  TextArea,
+} from '../components/ui.js'
+import { PageHeader } from '../App.js'
+
+function errKeyOf(e: unknown): string {
+  return e instanceof ApiError ? e.messageKey : 'error.generic'
+}
+
+export function PersonasPage() {
+  const { t } = useTranslation()
+  const tt = t as (key: string, options?: Record<string, unknown>) => string
+  const queryClient = useQueryClient()
+  const personasQuery = useQuery({
+    queryKey: ['personas'],
+    queryFn: api.listPersonas,
+  })
+  const modelsQuery = useQuery({ queryKey: ['models'], queryFn: api.listModels })
+
+  const [editing, setEditing] = useState<Persona | null>(null)
+  const [creating, setCreating] = useState(false)
+
+  const invalidate = () =>
+    queryClient.invalidateQueries({ queryKey: ['personas'] })
+  const archive = useMutation({ mutationFn: api.archivePersona })
+
+  async function handleArchive(p: Persona) {
+    if (!window.confirm(tt('personas.deleteConfirm', { name: p.name }))) return
+    try {
+      await archive.mutateAsync(p.id)
+      await invalidate()
+    } catch (e) {
+      window.alert(tt(errKeyOf(e)))
+    }
+  }
+
+  const modelName = (id: string) =>
+    modelsQuery.data?.find((m) => m.id === id)?.name
+
+  return (
+    <>
+      <PageHeader
+        title={t('personas.title')}
+        subtitle={t('personas.subtitle')}
+        action={
+          <Button onClick={() => setCreating(true)}>
+            <Plus size={15} strokeWidth={1.5} />
+            {t('personas.add')}
+          </Button>
+        }
+      />
+
+      {personasQuery.isLoading ? (
+        <div className="flex justify-center py-24 text-secondary">
+          <Spinner />
+        </div>
+      ) : personasQuery.data && personasQuery.data.length > 0 ? (
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          {personasQuery.data.map((p) => (
+            <div key={p.id} className="zb-card flex items-center gap-4 p-4">
+              <Avatar avatarRef={p.avatarRef} size={52} />
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2">
+                  <span className="truncate font-medium">{p.name}</span>
+                  {p.archivedAt ? (
+                    <Badge tone="muted">{t('personas.archived')}</Badge>
+                  ) : null}
+                </div>
+                <div className="mt-0.5 truncate text-xs text-tertiary">
+                  {modelName(p.modelConfigId) ?? p.modelConfigId}
+                </div>
+                {p.personality ? (
+                  <p className="mt-1 line-clamp-2 text-xs text-secondary">
+                    {p.personality}
+                  </p>
+                ) : null}
+              </div>
+              <div className="flex shrink-0 items-center gap-1">
+                <Button
+                  variant="ghost"
+                  className="px-2"
+                  onClick={() => setEditing(p)}
+                  aria-label={t('common.edit')}
+                >
+                  <Pencil size={15} strokeWidth={1.5} />
+                </Button>
+                <Button
+                  variant="ghost"
+                  className="px-2 text-danger hover:text-danger"
+                  onClick={() => void handleArchive(p)}
+                  aria-label={t('common.delete')}
+                >
+                  <Trash2 size={15} strokeWidth={1.5} />
+                </Button>
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <EmptyState
+          icon={<Users size={28} strokeWidth={1.5} />}
+          text={t('personas.empty')}
+          action={
+            <Button onClick={() => setCreating(true)}>
+              <Plus size={15} strokeWidth={1.5} />
+              {t('personas.add')}
+            </Button>
+          }
+        />
+      )}
+
+      {creating ? (
+        <PersonaFormModal
+          title={t('personas.add')}
+          onClose={() => setCreating(false)}
+          onSaved={() => {
+            setCreating(false)
+            void invalidate()
+          }}
+        />
+      ) : null}
+      {editing ? (
+        <PersonaFormModal
+          title={t('personas.edit')}
+          persona={editing}
+          onClose={() => setEditing(null)}
+          onSaved={() => {
+            setEditing(null)
+            void invalidate()
+          }}
+        />
+      ) : null}
+    </>
+  )
+}
+
+interface PersonaForm {
+  modelConfigId: string
+  name: string
+  personality: string
+  avatarKind: Persona['avatarKind']
+  avatarRef: string | null
+}
+
+function PersonaFormModal({
+  title,
+  persona,
+  onClose,
+  onSaved,
+}: {
+  title: string
+  persona?: Persona
+  onClose: () => void
+  onSaved: () => void
+}) {
+  const { t } = useTranslation()
+  const tt = t as (key: string) => string
+  const modelsQuery = useQuery({ queryKey: ['models'], queryFn: api.listModels })
+
+  const [form, setForm] = useState<PersonaForm>({
+    modelConfigId: persona?.modelConfigId ?? '',
+    name: persona?.name ?? '',
+    personality: persona?.personality ?? '',
+    avatarKind: persona?.avatarKind ?? 'default',
+    avatarRef: persona?.avatarRef ?? 'default:zebra-1',
+  })
+  const [errorKey, setErrorKey] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!persona && !form.modelConfigId && modelsQuery.data?.[0]) {
+      setForm((f) => ({ ...f, modelConfigId: modelsQuery.data![0]!.id }))
+    }
+    // 仅在模型列表首次到达时补默认值
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [modelsQuery.data])
+
+  const set = <K extends keyof PersonaForm>(key: K, value: PersonaForm[K]) =>
+    setForm((f) => ({ ...f, [key]: value }))
+
+  const save = useMutation({
+    mutationFn: async () => {
+      if (!form.modelConfigId) {
+        setErrorKey('personas.modelRequired')
+        return
+      }
+      if (persona) {
+        await api.patchPersona(persona.id, {
+          modelConfigId: form.modelConfigId,
+          name: form.name,
+          personality: form.personality,
+          avatarKind: form.avatarKind,
+          avatarRef: form.avatarRef,
+        })
+      } else {
+        await api.createPersona({
+          modelConfigId: form.modelConfigId,
+          name: form.name,
+          personality: form.personality,
+          avatarKind: form.avatarKind,
+          avatarRef: form.avatarRef,
+        })
+      }
+    },
+    onSuccess: () => {
+      if (form.modelConfigId) onSaved()
+    },
+    onError: (e) => setErrorKey(errKeyOf(e)),
+  })
+
+  const modelLabel =
+    modelsQuery.data?.find((m) => m.id === form.modelConfigId)?.name ?? ''
+
+  return (
+    <Modal
+      open
+      wide
+      title={title}
+      onClose={onClose}
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose}>
+            {t('common.cancel')}
+          </Button>
+          <Button onClick={() => save.mutate()} disabled={save.isPending}>
+            {save.isPending ? <Spinner /> : null}
+            {t('common.save')}
+          </Button>
+        </>
+      }
+    >
+      <div className="grid grid-cols-1 gap-5 md:grid-cols-[1fr_220px]">
+        <div className="flex flex-col gap-4">
+          <Field label={t('personas.model')} required htmlFor="p-model">
+            <Select
+              id="p-model"
+              value={form.modelConfigId}
+              onChange={(e) => set('modelConfigId', e.target.value)}
+            >
+              <option value="" disabled>
+                {t('personas.modelRequired')}
+              </option>
+              {modelsQuery.data?.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name}
+                </option>
+              ))}
+            </Select>
+          </Field>
+
+          <Field label={t('personas.name')} required htmlFor="p-name">
+            <Input
+              id="p-name"
+              value={form.name}
+              maxLength={40}
+              placeholder={t('personas.namePlaceholder')}
+              onChange={(e) => set('name', e.target.value)}
+            />
+          </Field>
+
+          <Field label={t('personas.avatar')}>
+            <AvatarPicker
+              value={form.avatarRef}
+              onChange={({ kind, ref }) => {
+                set('avatarKind', kind)
+                set('avatarRef', ref)
+              }}
+              onError={setErrorKey}
+            />
+          </Field>
+
+          <Field label={t('personas.personality')} htmlFor="p-personality">
+            <TextArea
+              id="p-personality"
+              rows={5}
+              maxLength={4000}
+              value={form.personality}
+              placeholder={t('personas.personalityPlaceholder')}
+              onChange={(e) => set('personality', e.target.value)}
+            />
+          </Field>
+
+          {errorKey ? (
+            <span className="text-[13px] text-danger">{tt(errorKey)}</span>
+          ) : null}
+        </div>
+
+        <PersonaCardPreview
+          name={form.name}
+          modelLabel={modelLabel}
+          avatarRef={form.avatarRef}
+          personality={form.personality}
+        />
+      </div>
+    </Modal>
+  )
+}
+
+/** 分身名片：花茄计数位 + 标签位（评审数据接入前为空位） */
+function PersonaCardPreview({
+  name,
+  modelLabel,
+  avatarRef,
+  personality,
+}: {
+  name: string
+  modelLabel: string
+  avatarRef: string | null
+  personality: string
+}) {
+  const { t } = useTranslation()
+  return (
+    <div className="flex flex-col">
+      <div className="mb-2 text-xs font-medium text-tertiary">
+        {t('personas.cardPreview')}
+      </div>
+      <div className="zb-card flex flex-1 flex-col items-center gap-3 p-5 text-center">
+        <Avatar avatarRef={avatarRef} size={64} />
+        <div className="text-[15px] font-semibold">
+          {name || '—'}
+        </div>
+        {modelLabel ? <Badge tone="accent">{modelLabel}</Badge> : null}
+        {personality ? (
+          <p className="line-clamp-3 text-xs text-secondary">{personality}</p>
+        ) : null}
+
+        <div className="mt-auto flex w-full items-center justify-between border-t border-line pt-3 text-xs text-tertiary">
+          <span className="inline-flex items-center gap-1">
+            <Cherry size={13} strokeWidth={1.5} />
+            {t('personas.cardEggplants')} · 0
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <Tags size={13} strokeWidth={1.5} />
+            {t('personas.cardTags')}
+          </span>
+        </div>
+        <div className="flex w-full flex-wrap justify-center gap-1.5">
+          <span className="rounded-tag border border-dashed border-line px-2 py-0.5 text-[11px] text-tertiary">
+            {t('personas.cardTagsHint')}
+          </span>
+        </div>
+      </div>
+    </div>
+  )
+}

@@ -1,42 +1,123 @@
-import { useEffect, useState } from 'react'
-import { healthResponseSchema, type HealthResponse } from '@zebby/shared'
+import { NavLink, Outlet } from 'react-router-dom'
+import { useTranslation } from 'react-i18next'
+import { Cpu, Monitor, Moon, Sun, UserRound, Users } from 'lucide-react'
+import { LANGS, LANG_LABELS } from './i18n/index.js'
+import { useThemeMode, type ThemeMode } from './lib/theme.js'
+import { cn, Select } from './components/ui.js'
 
-type HealthState =
-  | { kind: 'loading' }
-  | { kind: 'ok'; data: HealthResponse }
-  | { kind: 'error'; message: string }
+const NAV = [
+  { to: '/settings/profile', icon: UserRound, key: 'nav.profile' as const },
+  { to: '/settings/models', icon: Cpu, key: 'nav.models' as const },
+  { to: '/settings/personas', icon: Users, key: 'nav.personas' as const },
+]
+
+const THEME_MODES: ThemeMode[] = ['system', 'light', 'dark']
 
 export function App() {
-  const [state, setState] = useState<HealthState>({ kind: 'loading' })
-
-  useEffect(() => {
-    fetch('/api/health')
-      .then((r) => r.json())
-      // 前后端共用同一份 zod schema：协议漂移在运行时直接暴露
-      .then((json) => setState({ kind: 'ok', data: healthResponseSchema.parse(json) }))
-      .catch((e: unknown) => setState({ kind: 'error', message: e instanceof Error ? e.message : String(e) }))
-  }, [])
+  const { t, i18n } = useTranslation()
+  const { mode, setMode } = useThemeMode()
 
   return (
-    <main className="card">
-      <h1>Zebby</h1>
-      <p className="muted">多模型评审室</p>
-      {state.kind === 'loading' && <p className="muted">正在连接核心服务…</p>}
-      {state.kind === 'ok' && (
-        <p>
-          <span className="ok">● 服务在线</span>
-          <span className="muted">
-            {' '}
-            — {state.data.service}，协议 v{state.data.protocolVersion}
-          </span>
-        </p>
-      )}
-      {state.kind === 'error' && (
-        <p>
-          <span className="bad">● 服务不可达</span>
-          <span className="muted"> — {state.message}</span>
-        </p>
-      )}
-    </main>
+    <div className="mx-auto flex min-h-full w-full max-w-5xl">
+      <aside className="sticky top-0 flex h-screen w-52 shrink-0 flex-col gap-1 border-r border-line px-3 py-6">
+        <div className="px-2 pb-5">
+          <div className="text-lg font-semibold tracking-tight">
+            {t('app.name')}
+          </div>
+          <div className="mt-0.5 text-xs text-tertiary">{t('app.tagline')}</div>
+        </div>
+
+        <nav className="flex flex-col gap-0.5">
+          {NAV.map(({ to, icon: Icon, key }) => (
+            <NavLink
+              key={to}
+              to={to}
+              className={({ isActive }) =>
+                cn(
+                  'flex items-center gap-2.5 rounded-button px-3 py-2 text-[13px] font-medium transition-colors duration-[180ms]',
+                  isActive
+                    ? 'bg-accent-soft text-accent'
+                    : 'text-secondary hover:bg-muted hover:text-content',
+                )
+              }
+            >
+              <Icon size={17} strokeWidth={1.5} />
+              {t(key)}
+            </NavLink>
+          ))}
+        </nav>
+
+        <div className="mt-auto flex flex-col gap-3 px-1 pt-4">
+          <label className="flex flex-col gap-1">
+            <span className="text-xs text-tertiary">{t('prefs.language')}</span>
+            <Select
+              value={i18n.language}
+              onChange={(e) => void i18n.changeLanguage(e.target.value)}
+              className="py-1.5 text-[13px]"
+            >
+              {LANGS.map((l) => (
+                <option key={l} value={l}>
+                  {LANG_LABELS[l]}
+                </option>
+              ))}
+            </Select>
+          </label>
+          <div className="flex flex-col gap-1">
+            <span className="text-xs text-tertiary">{t('prefs.theme')}</span>
+            <div
+              role="radiogroup"
+              className="flex rounded-button bg-muted p-0.5"
+            >
+              {THEME_MODES.map((m) => {
+                const Icon =
+                  m === 'system' ? Monitor : m === 'light' ? Sun : Moon
+                return (
+                  <button
+                    key={m}
+                    type="button"
+                    role="radio"
+                    aria-checked={mode === m}
+                    title={t(`prefs.theme${m === 'system' ? 'System' : m === 'light' ? 'Light' : 'Dark'}`)}
+                    onClick={() => setMode(m)}
+                    className={cn(
+                      'flex flex-1 items-center justify-center rounded-[8px] py-1.5 transition-colors duration-[180ms]',
+                      mode === m
+                        ? 'bg-surface text-accent shadow-card'
+                        : 'text-tertiary hover:text-content',
+                    )}
+                  >
+                    <Icon size={15} strokeWidth={1.5} />
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      <main className="min-w-0 flex-1 px-8 py-8">
+        <Outlet />
+      </main>
+    </div>
+  )
+}
+
+export function PageHeader({
+  title,
+  subtitle,
+  action,
+}: {
+  title: string
+  subtitle: string
+  action?: React.ReactNode
+}) {
+  return (
+    <header className="mb-6 flex items-end justify-between gap-4">
+      <div>
+        <h1 className="text-[22px]">{title}</h1>
+        <p className="mt-1 text-[13px] text-secondary">{subtitle}</p>
+      </div>
+      {action}
+    </header>
   )
 }

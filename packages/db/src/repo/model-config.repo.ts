@@ -65,4 +65,22 @@ export class ModelConfigRepository {
       rethrowConstraintError(err)
     }
   }
+
+  /**
+   * 物理删除配置；仍被分身引用时数据库以外键拒绝
+   * （分身侧应先改配或归档），归一化为 ForeignKeyViolationError。
+   */
+  delete(id: string): boolean {
+    try {
+      return (
+        this.db
+          .delete(modelConfigs)
+          .where(eq(modelConfigs.id, id))
+          .returning()
+          .get() !== undefined
+      )
+    } catch (err) {
+      rethrowConstraintError(err)
+    }
+  }
 }
