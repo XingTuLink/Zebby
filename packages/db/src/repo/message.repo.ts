@@ -97,6 +97,66 @@ export class MessageRepository {
       .reverse()
   }
 
+  /** 线程全部回复（按插入序）；上限内一次取齐 */
+  listThread(roomId: string, threadRootId: string, limit: number): MessageRow[] {
+    return this.db
+      .select()
+      .from(messages)
+      .where(and(eq(messages.roomId, roomId), eq(messages.threadRootId, threadRootId)))
+      .orderBy(sql`rowid ASC`)
+      .limit(limit)
+      .all()
+  }
+
+  /** 房间内各线程根的回复条数（含不在最近消息窗口内的回复） */
+  threadCounts(roomId: string): Record<string, number> {
+    const rows = this.db
+      .select({ rootId: messages.threadRootId, count: sql<number>`count(*)` })
+      .from(messages)
+      .where(and(eq(messages.roomId, roomId), sql`${messages.threadRootId} is not null`))
+      .groupBy(messages.threadRootId)
+      .all()
+    const out: Record<string, number> = {}
+    for (const r of rows) {
+      if (r.rootId) out[r.rootId] = r.count
+    }
+    return out
+  }
+
+  /**
+   * 终态规范化：替换载荷与引用关系并重建 FTS（同一事务）。
+   * 供 AI 结构化引用在生成结束时落定 quote 载荷；旧 refs 整组替换。
+   */
+  setPayloadWithRefs(
+    id: string,
+    payloadJson: string,
+    searchText: string,
+    refs: Array<{ refMessageId: string; excerpt: string }>,
+  ): MessageRow | null {
+    const row = this.get(id)
+    if (!row) return null
+    try {
+      return this.db.transaction((tx) => {
+        const updated = tx
+          .update(messages)
+          .set({ payloadJson, type: refs.length > 0 ? 'quote' : 'text' })
+          .where(eq(messages.id, id))
+          .returning()
+          .get()
+        tx.delete(messageRefs).where(eq(messageRefs.messageId, id)).run()
+        for (const ref of refs) {
+          tx.insert(messageRefs)
+            .values({ id: randomUUID(), messageId: id, ...ref })
+            .run()
+        }
+        syncFts(tx, { id, roomId: row.roomId, text: searchText })
+        return updated
+      })
+    } catch (err) {
+      rethrowConstraintError(err)
+    }
+  }
+
   /** 流式窗口落盘：正文与 FTS 索引一起推进，断线重连可见半截 */
   persistContent(id: string, payloadJson: string, searchText: string): MessageRow | null {
     const row = this.get(id)

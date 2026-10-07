@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { errorPayloadSchema } from './common.js'
-import { messageDtoSchema } from './message.js'
+import { messageDtoSchema, messageRefSchema } from './message.js'
 import { roomDtoSchema, roomMemberDtoSchema } from './room.js'
 
 /**
@@ -46,6 +46,8 @@ const snapshotPayloadSchema = z
     room: roomDtoSchema,
     members: z.array(roomMemberDtoSchema),
     messages: z.array(messageDtoSchema),
+    /** 房间内各线程根消息的回复总数（含不在本页消息窗口内的回复） */
+    threadCounts: z.record(z.string(), z.number().int().nonnegative()),
   })
   .strict()
 
@@ -73,6 +75,10 @@ const broadcastEventSchema = z.discriminatedUnion('event', [
         tokensOut: z.number().int(),
         cost: z.number(),
         costEstimated: z.boolean(),
+        /** 终态规范文本（AI 引用标记块剥离后的正文）；缺省表示沿用流式文本 */
+        text: z.string().optional(),
+        /** 终态引用；存在时消息落为 quote 类型 */
+        refs: z.array(messageRefSchema).optional(),
       })
       .strict(),
   ),

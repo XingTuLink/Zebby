@@ -21,6 +21,8 @@ import { InvokeService } from '../src/speech/invoke.js'
 interface MockOptions {
   /** 不同 modelName 回不同内容 */
   replies?: Record<string, string>
+  /** 运行期可变回复：优先级高于 replies（按轮改回复内容） */
+  replyOverrides?: Map<string, string>
   /** 不同 modelName 回不同思考过程（先发 reasoning_content 两帧，再发正文） */
   reasoning?: Record<string, string[]>
   /** slow 模型挂起流直到 abort，并记录底层 signal 是否触发（连接真关闭） */
@@ -48,7 +50,8 @@ function mockFetch(opts: MockOptions = {}): FetchLike {
         for (const piece of opts.reasoning?.[model] ?? []) {
           send({ choices: [{ delta: { reasoning_content: piece } }] })
         }
-        send({ choices: [{ delta: { content: opts.replies?.[model] ?? '默认回复' } }] })
+        const reply = opts.replyOverrides?.get(model) ?? opts.replies?.[model] ?? '默认回复'
+        send({ choices: [{ delta: { content: reply } }] })
         send({ usage: { prompt_tokens: 10, completion_tokens: 4 } })
         send('[DONE]')
         controller.close()
@@ -319,6 +322,114 @@ describe('发言主链路', () => {
     const secondCtx = JSON.stringify(capturedBodies[1]!.messages)
     expect(secondCtx).toContain('公开结论SECRET正文')
     expect(secondCtx).not.toContain('内心盘算')
+    client.ws.close()
+  })
+
+  test('AI 结构化引用：合法引用落 quote、摘录服务端重取；伪造引用丢弃并剥离标记块', async () => {
+    const replyOverrides = new Map<string, string>()
+    const h = await setup(mockFetch({ replyOverrides }))
+    const { personaId } = await makePersona(h.app, 'citer', '引经据典')
+    const roomId = await openRoom(h.app, [personaId])
+    // 他室消息：即使 ID 被模型吐出也必须拒绝
+    const otherRoom = await openRoom(h.app, [], '别室')
+    await postHuman(h.app, otherRoom, '他室的机密原文')
+    const foreign = h.repos.messages.listLatest(otherRoom, 5).find((m) => m.senderKind === 'human')!
+
+    const client = watch(roomId, h.port)
+    await client.hello()
+    await waitEvent(client.events, (e) => e.event === 'snapshot')
+
+    await postHuman(h.app, roomId, '本室的真实原文AAA')
+    const mine = h.repos.messages.listLatest(roomId, 5).find((m) => m.senderKind === 'human')!
+
+    const fence = (ids: string[]) =>
+      `同意这个判断。\n\n\`\`\`zebby-refs\n${JSON.stringify(
+        ids.map((id) => ({ messageId: id, excerpt: '模型伪造的摘录' })),
+      )}\n\`\`\``
+
+    // 第一轮：一个本室合法 + 一个他室伪造 → 只留合法
+    replyOverrides.set('citer', fence([mine.id, foreign.id]))
+    await invoke(h.app, roomId, { target: 'personas', personaIds: [personaId] })
+    const done1 = await waitEvent(client.events, (e) => e.event === 'message.done')
+    expect(done1.payload.text).toBe('同意这个判断。')
+    expect(done1.payload.refs).toEqual([
+      { kind: 'human', messageId: mine.id, excerpt: '本室的真实原文AAA' },
+    ])
+    const ai1 = h.repos.messages
+      .listLatest(roomId, 10)
+      .find((m) => m.senderKind === 'persona')!
+    const payload1 = JSON.parse(ai1.payloadJson)
+    expect(payload1.type).toBe('quote')
+    expect(payload1.text).toBe('同意这个判断。')
+    expect(payload1.refs[0].excerpt).toBe('本室的真实原文AAA')
+    const rows = (opened!.raw as unknown as {
+      query: (sql: string) => { all: (...args: unknown[]) => Array<{ rid: string }> }
+    })
+      .query('SELECT ref_message_id AS rid FROM message_refs WHERE message_id = ?1')
+      .all(ai1.id)
+    expect(rows).toEqual([{ rid: mine.id }])
+
+    // 第二轮：全部伪造 → 降级纯文本，标记块剥离，done 文本干净
+    replyOverrides.set('citer', fence(['not-exist-id']))
+    const doneCountBefore = client.events.filter((e) => e.event === 'message.done').length
+    await invoke(h.app, roomId, { target: 'personas', personaIds: [personaId] })
+    for (let i = 0; i < 300; i++) {
+      if (client.events.filter((e) => e.event === 'message.done').length > doneCountBefore) break
+      await new Promise((r) => setTimeout(r, 10))
+    }
+    const doneEvents = client.events.filter((e) => e.event === 'message.done')
+    const done2 = doneEvents[doneEvents.length - 1]!
+    expect(done2.payload.text).toBe('同意这个判断。')
+    expect(done2.payload.refs).toBeUndefined()
+    const ai2 = h.repos.messages
+      .listLatest(roomId, 20)
+      .filter((m) => m.senderKind === 'persona')
+      .at(-1)!
+    const payload2 = JSON.parse(ai2.payloadJson)
+    expect(payload2.type).toBe('text')
+    expect(payload2.text).toBe('同意这个判断。')
+    expect(payload2.text).not.toContain('zebby-refs')
+    client.ws.close()
+  })
+
+  test('AI 结构化引用：围栏短横 Unicode 变体仍解析；损坏 JSON 块剥离但不裸奔', async () => {
+    const replyOverrides = new Map<string, string>()
+    const h = await setup(mockFetch({ replyOverrides }))
+    const { personaId } = await makePersona(h.app, 'dasher', '破折号君')
+    const roomId = await openRoom(h.app, [personaId])
+
+    const client = watch(roomId, h.port)
+    await client.hello()
+    await waitEvent(client.events, (e) => e.event === 'snapshot')
+
+    await postHuman(h.app, roomId, '本室原文BBB')
+    const mine = h.repos.messages.listLatest(roomId, 5).find((m) => m.senderKind === 'human')!
+
+    // 模型把连字符写成 en dash（U+2013）——仍应正常解析为 quote
+    replyOverrides.set(
+      'dasher',
+      `同意。\n\n\`\`\`zebby–refs\n${JSON.stringify([
+        { messageId: mine.id, excerpt: 'whatever' },
+      ])}\n\`\`\``,
+    )
+    await invoke(h.app, roomId, { target: 'personas', personaIds: [personaId] })
+    const done1 = await waitEvent(client.events, (e) => e.event === 'message.done')
+    expect(done1.payload.text).toBe('同意。')
+    expect(done1.payload.refs).toEqual([
+      { kind: 'human', messageId: mine.id, excerpt: '本室原文BBB' },
+    ])
+
+    // 围栏内 JSON 损坏：降级纯文本且整块剥离，不把裸 JSON 留给读者
+    replyOverrides.set('dasher', '结论如下。\n\n```zebby–refs\n[这不是JSON\n```')
+    const doneCountBefore = client.events.filter((e) => e.event === 'message.done').length
+    await invoke(h.app, roomId, { target: 'personas', personaIds: [personaId] })
+    for (let i = 0; i < 300; i++) {
+      if (client.events.filter((e) => e.event === 'message.done').length > doneCountBefore) break
+      await new Promise((r) => setTimeout(r, 10))
+    }
+    const done2 = client.events.filter((e) => e.event === 'message.done').at(-1)!
+    expect(done2.payload.text).toBe('结论如下。')
+    expect(done2.payload.refs).toBeUndefined()
     client.ws.close()
   })
 

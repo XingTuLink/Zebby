@@ -9,15 +9,43 @@ export const HISTORY_LIMIT_MAX = 100
 
 /* --------------------------------- 载荷 --------------------------------- */
 
-/** 消息引用：人言引用与 AI 结构化引用同形，AI 引用由服务端校验归属 */
-export const messageRefSchema = z
+/** 人言引用：指向房间内一条消息；摘录由服务端从原文截取/兜底 */
+const humanRefSchema = z
   .object({
+    kind: z.literal('human'),
     messageId: z.string().min(1),
     /** 引用片段逐字摘录，由服务端从原文截取/兜底 */
     excerpt: z.string().max(EXCERPT_MAX),
   })
   .strict()
+
+/**
+ * 资料引用（工作区文件/知识库）：v0.1 只约定形状与卡片渲染，
+ * 没有数据生产方；文件权限链随知识库阶段落地。
+ */
+const kbRefSchema = z
+  .object({
+    kind: z.literal('kb'),
+    fileId: z.string().min(1),
+    fileName: z.string().min(1).max(200),
+    /** 段落/章节标题等定位提示 */
+    section: z.string().max(200).optional(),
+    /** 可跳转的来源定位（无权限打开时前端仍只展示卡片） */
+    anchor: z.string().max(500).optional(),
+  })
+  .strict()
+
+/** 旧形状（无 kind）按人言引用兼容解析 */
+export const messageRefSchema = z.preprocess((value) => {
+  if (value && typeof value === 'object' && !('kind' in value)) {
+    return { kind: 'human', ...(value as Record<string, unknown>) }
+  }
+  return value
+}, z.discriminatedUnion('kind', [humanRefSchema, kbRefSchema]))
 export type MessageRef = z.infer<typeof messageRefSchema>
+
+/** 真人发消息时提交的人言引用（只需 id，摘录一律由服务端截取） */
+export const humanRefInputSchema = z.object({ messageId: z.string().min(1) }).strict()
 
 /**
  * 载荷形状随 type 判别，渲染管线据此分发。
@@ -82,7 +110,7 @@ export type MessageDto = z.infer<typeof messageDtoSchema>
 export const messageCreateSchema = z
   .object({
     text: z.string().trim().min(1).max(MESSAGE_TEXT_MAX),
-    refs: z.array(messageRefSchema).max(20).optional(),
+    refs: z.array(humanRefInputSchema).max(20).optional(),
     threadRootId: z.string().min(1).nullable().optional(),
     replyToId: z.string().min(1).nullable().optional(),
     /** 消息内 @ 的分身 id；空/缺省=不触发，'all' 语义走 invoke 接口 */
@@ -108,3 +136,14 @@ export const messagePageSchema = z.object({
   nextBefore: z.string().nullable(),
 })
 export type MessagePage = z.infer<typeof messagePageSchema>
+
+/* --------------------------------- 线程 --------------------------------- */
+
+/** 线程浮层数据：根消息 + 全部回复（按插入序） */
+export const threadResponseSchema = z
+  .object({
+    root: messageDtoSchema,
+    replies: z.array(messageDtoSchema),
+  })
+  .strict()
+export type ThreadResponse = z.infer<typeof threadResponseSchema>

@@ -209,6 +209,64 @@ describe('房间消息 REST', () => {
     })
   })
 
+  test('回复线程：root 自动推导、回复的回复挂同一根、错根/他室拒绝', async () => {
+    const { app } = setup()
+    const roomA = await createRoom(app, '线程室')
+    const roomB = await createRoom(app, '别室')
+    const rootMsg: any = await (await postMessage(app, roomA, '根话题')).json()
+    const foreign: any = await (await postMessage(app, roomB, '别室话题')).json()
+
+    // 回复他室消息 → 400
+    expect((await replyMessage(app, roomA, '挂他室', { replyToId: foreign.id })).status).toBe(400)
+
+    // 首条回复：只给 replyToId，root 由服务端补成根消息
+    const r1 = await replyMessage(app, roomA, '第一层回复', { replyToId: rootMsg.id })
+    expect(r1.status).toBe(201)
+    const r1Body: any = await r1.json()
+    expect(r1Body.threadRootId).toBe(rootMsg.id)
+    expect(r1Body.replyToId).toBe(rootMsg.id)
+
+    // 回复一条回复：root 仍指向最初的根
+    const r2 = await replyMessage(app, roomA, '第二层回复', { replyToId: r1Body.id })
+    const r2Body: any = await (await r2).json()
+    expect(r2Body.threadRootId).toBe(rootMsg.id)
+    expect(r2Body.replyToId).toBe(r1Body.id)
+
+    // 显式 threadRootId 与推导不一致 → 400
+    const mismatch = await replyMessage(app, roomA, '错根', {
+      replyToId: r1Body.id,
+      threadRootId: foreign.id,
+    })
+    expect(mismatch.status).toBe(400)
+    expect((await mismatch.json() as any).error.messageKey).toBe('room.threadInvalid')
+  })
+
+  test('线程接口：取根与全部正序回复，他室 404', async () => {
+    const { app } = setup()
+    const roomA = await createRoom(app, '线程室')
+    const roomB = await createRoom(app, '别室')
+    const rootMsg: any = await (await postMessage(app, roomA, '根话题')).json()
+    await replyMessage(app, roomA, '回一', { replyToId: rootMsg.id })
+    const r2 = await replyMessage(app, roomA, '回二', { replyToId: rootMsg.id })
+    const r2Body: any = await (await r2).json()
+
+    const res = await app.request(`/api/rooms/${roomA}/threads/${rootMsg.id}`)
+    expect(res.status).toBe(200)
+    const body: any = await res.json()
+    expect(body.root.id).toBe(rootMsg.id)
+    expect(body.replies.map((m: any) => m.payload.text)).toEqual(['回一', '回二'])
+
+    // 用回复 id 查询也能归位到根
+    const viaReply: any = await (
+      await app.request(`/api/rooms/${roomA}/threads/${r2Body.id}`)
+    ).json()
+    expect(viaReply.root.id).toBe(rootMsg.id)
+    expect(viaReply.replies).toHaveLength(2)
+
+    const cross = await app.request(`/api/rooms/${roomB}/threads/${rootMsg.id}`)
+    expect(cross.status).toBe(404)
+  })
+
   test('游标分页：limit=2 取最近两页，nextBefore 逐页变 null', async () => {
     const { app } = setup()
     const roomId = await createRoom(app, '分页')
@@ -282,7 +340,20 @@ async function postMessage(
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
       text,
-      ...(refs ? { refs: refs.map((id) => ({ messageId: id, excerpt: '伪造摘录' })) } : {}),
+      ...(refs ? { refs: refs.map((id) => ({ messageId: id })) } : {}),
     }),
+  })
+}
+
+async function replyMessage(
+  app: Hono,
+  roomId: string,
+  text: string,
+  extra: { replyToId?: string; threadRootId?: string | null },
+): Promise<Response> {
+  return app.request(`/api/rooms/${roomId}/messages`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ text, ...extra }),
   })
 }

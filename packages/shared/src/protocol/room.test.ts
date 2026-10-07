@@ -106,3 +106,48 @@ test('hello 可携带 lastEventId 用于断点续传', () => {
   const h0 = clientOpSchema.parse({ op: 'hello', clientTs: 1 })
   expect(h0.op === 'hello' && h0.lastEventId).toBeUndefined()
 })
+
+test('引用双 kind：旧形状（无 kind）按人言引用兼容', () => {
+  const legacy = messageDtoSchema.parse({
+    ...fullMessage(),
+    payload: { type: 'quote', text: '结论', refs: [{ messageId: 'm0', excerpt: '旧摘录' }] },
+  })
+  const ref = legacy.payload.type === 'quote' ? legacy.payload.refs[0] : undefined
+  expect(ref).toMatchObject({ kind: 'human', messageId: 'm0', excerpt: '旧摘录' })
+})
+
+test('引用双 kind：资料引用形状可解析，未知 kind 被拒', () => {
+  const kb = messageDtoSchema.parse({
+    ...fullMessage(),
+    payload: {
+      type: 'quote',
+      text: '见资料',
+      refs: [{ kind: 'kb', fileId: 'f1', fileName: '架构说明.md', section: '第 2 节' }],
+    },
+  })
+  const ref = kb.payload.type === 'quote' ? kb.payload.refs[0] : undefined
+  expect(ref).toMatchObject({ kind: 'kb', fileName: '架构说明.md' })
+
+  expect(
+    messageDtoSchema.safeParse({
+      ...fullMessage(),
+      payload: { type: 'quote', text: 'x', refs: [{ kind: 'wat', id: 'z' }] },
+    }).success,
+  ).toBe(false)
+})
+
+test('真人入站引用只收 messageId，excerpt/kind 一律拒绝', () => {
+  expect(messageCreateSchema.safeParse({ text: 'x', refs: [{ messageId: 'm0' }] }).success).toBe(
+    true,
+  )
+  expect(
+    messageCreateSchema.safeParse({ text: 'x', refs: [{ kind: 'human', messageId: 'm0' }] })
+      .success,
+  ).toBe(false)
+  expect(
+    messageCreateSchema.safeParse({
+      text: 'x',
+      refs: [{ kind: 'kb', fileId: 'f1', fileName: 'f.md' }],
+    }).success,
+  ).toBe(false)
+})

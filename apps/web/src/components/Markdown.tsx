@@ -1,4 +1,4 @@
-import type { ComponentPropsWithoutRef } from 'react'
+import type { ComponentPropsWithoutRef, ReactNode } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 
@@ -10,7 +10,7 @@ import remarkGfm from 'remark-gfm'
 export function Markdown({ text }: { text: string }) {
   return (
     <div className="md-body">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={{ a: Anchor }}>
+      <ReactMarkdown remarkPlugins={[remarkGfm]} components={{ a: Anchor, pre: Pre }}>
         {text}
       </ReactMarkdown>
     </div>
@@ -24,4 +24,18 @@ function Anchor({ children, ...rest }: ComponentPropsWithoutRef<'a'>) {
       {children}
     </a>
   )
+}
+
+/**
+ * 结构化引用协议块（语言标记 zebby-refs）不面向读者：
+ * 流式期间模型逐字吐出时整块隐藏，终态由服务端剥离，避免 JSON 裸奔。
+ * 容忍模型把连字符替换成 en/em dash 等 Unicode 短横的常见偏差。
+ */
+const REF_BLOCK_RE = /language-zebby[-\u2010-\u2015\u2212\uFF0D]?refs/
+
+function Pre({ children }: { children?: ReactNode }) {
+  const className =
+    (children as { props?: { className?: string } } | undefined)?.props?.className ?? ''
+  if (REF_BLOCK_RE.test(className)) return null
+  return <pre>{children}</pre>
 }

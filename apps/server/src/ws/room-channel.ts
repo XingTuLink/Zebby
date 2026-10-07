@@ -161,6 +161,7 @@ export class RoomHub {
           room: toRoomDto(room),
           members: this.repos.roomMembers.listByRoom(roomId).map(toRoomMemberDto),
           messages: this.repos.messages.listLatest(roomId, SNAPSHOT_LIMIT).map(toMessageDto),
+          threadCounts: this.repos.messages.threadCounts(roomId),
         },
       })
     }

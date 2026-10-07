@@ -338,6 +338,82 @@ describe('MessageRepository', () => {
     // 幂等：再次执行没有残留
     expect(repos.messages.resetStreamingOnBoot()).toEqual([])
   })
+
+  test('线程：listThread 正序取回复，threadCounts 按根聚合且隔离房间', () => {
+    const repos = createRepositories(handle.db)
+    const room = makeRoom(repos)
+    const other = makeRoom(repos)
+    const root = post(repos, room.id, '根消息')
+    const r1 = repos.messages.create({
+      roomId: room.id,
+      senderKind: 'human',
+      senderId: 'local',
+      type: 'text',
+      payloadJson: JSON.stringify({ type: 'text', text: '回复一' }),
+      status: 'done',
+      threadRootId: root.id,
+      replyToId: root.id,
+      searchText: '回复一',
+    })
+    const r2 = repos.messages.create({
+      roomId: room.id,
+      senderKind: 'human',
+      senderId: 'local',
+      type: 'text',
+      payloadJson: JSON.stringify({ type: 'text', text: '回复二' }),
+      status: 'done',
+      threadRootId: root.id,
+      replyToId: r1.id,
+      searchText: '回复二',
+    })
+    // 别的房间的同根 id 回复（脏数据防御，正常 FK 房间隔离下不会出现）
+    post(repos, other.id, '别处')
+
+    expect(repos.messages.listThread(room.id, root.id, 50).map((m) => m.id)).toEqual([
+      r1.id,
+      r2.id,
+    ])
+    expect(repos.messages.threadCounts(room.id)).toEqual({ [root.id]: 2 })
+    expect(repos.messages.threadCounts(other.id)).toEqual({})
+  })
+
+  test('setPayloadWithRefs：载荷转 quote、整组替换 refs 并重建 FTS', () => {
+    const repos = createRepositories(handle.db)
+    const room = makeRoom(repos)
+    const a = post(repos, room.id, '被引原文：数据库选型')
+    const b = post(repos, room.id, '另一条')
+    const ai = repos.messages.create({
+      roomId: room.id,
+      senderKind: 'human',
+      senderId: 'local',
+      type: 'text',
+      payloadJson: JSON.stringify({ type: 'text', text: '我的结论' }),
+      status: 'done',
+      searchText: '我的结论',
+    })
+
+    repos.messages.setPayloadWithRefs(
+      ai.id,
+      JSON.stringify({ type: 'quote', text: '我的结论', refs: [{ kind: 'human', messageId: a.id, excerpt: '被引原文' }] }),
+      '我的结论',
+      [{ refMessageId: a.id, excerpt: '被引原文' }],
+    )
+    expect(repos.messages.get(ai.id)?.type).toBe('quote')
+
+    // 整组替换：旧引用消失、新引用落库
+    repos.messages.setPayloadWithRefs(
+      ai.id,
+      JSON.stringify({ type: 'quote', text: '改引另一条', refs: [{ kind: 'human', messageId: b.id, excerpt: '另一条' }] }),
+      '改引另一条',
+      [{ refMessageId: b.id, excerpt: '另一条' }],
+    )
+    const rows = handle.raw
+      .query('SELECT ref_message_id AS refId FROM message_refs WHERE message_id = ?1')
+      .all(ai.id) as Array<{ refId: string }>
+    expect(rows).toEqual([{ refId: b.id }])
+    const hits = searchRoomMessages(handle.raw, room.id, '改引')
+    expect(hits.map((h) => h.messageId)).toEqual([ai.id])
+  })
 })
 
 describe('RoomMemberRepository', () => {

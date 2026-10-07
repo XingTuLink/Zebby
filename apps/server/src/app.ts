@@ -113,15 +113,6 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker }: AppDe
   const detailMembers = (roomId: string) =>
     repos.roomMembers.listByRoom(roomId).map(toRoomMemberDto)
 
-  /** thread/reply 目标可选；给出时必须存在且归属同一房间 */
-  const ensureRoomMessage = (roomId: string, messageId: string | null | undefined): void => {
-    if (!messageId) return
-    const target = repos.messages.get(messageId)
-    if (!target || target.roomId !== roomId) {
-      throw new ResponseError(400, 'ref_invalid', 'room.refInvalid')
-    }
-  }
-
   app.get('/api/health', (c) =>
     c.json(
       healthResponseSchema.parse({
@@ -426,6 +417,22 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker }: AppDe
     })
   })
 
+  // 线程浮层：根消息 + 全部回复（独立于最近消息窗口，完整历史不压缩）
+  app.get('/api/rooms/:id/threads/:rootId', (c) => {
+    const room = requireRoom(c.req.param('id'))
+    const target = repos.messages.get(c.req.param('rootId'))
+    if (!target || target.roomId !== room.id) {
+      throw new ResponseError(404, 'not_found', 'error.notFound')
+    }
+    const rootId = target.threadRootId ?? target.id
+    const root = target.threadRootId ? repos.messages.get(target.threadRootId) : target
+    if (!root) throw new ResponseError(404, 'not_found', 'error.notFound')
+    return c.json({
+      root: toMessageDto(root),
+      replies: repos.messages.listThread(room.id, rootId, THREAD_LIMIT).map(toMessageDto),
+    })
+  })
+
   app.post('/api/rooms/:id/messages', async (c) => {
     const room = requireRoom(c.req.param('id'))
     if (room.status !== 'open') {
@@ -437,17 +444,35 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker }: AppDe
     }
     const d = parsed.data
 
-    // 引用/回复/线程必须归属同一房间；摘录一律由服务端从原文截取，防伪造
+    // 引用必须归属同一房间；摘录一律由服务端从原文截取，防伪造
     const refs: MessageRef[] = []
     for (const refId of dedupe((d.refs ?? []).map((r) => r.messageId))) {
       const source = repos.messages.get(refId)
       if (!source || source.roomId !== room.id) {
         throw new ResponseError(400, 'ref_invalid', 'room.refInvalid')
       }
-      refs.push({ messageId: source.id, excerpt: extractExcerpt(source.payloadJson) })
+      refs.push({ kind: 'human', messageId: source.id, excerpt: extractExcerpt(source.payloadJson) })
     }
-    ensureRoomMessage(room.id, d.threadRootId)
-    ensureRoomMessage(room.id, d.replyToId)
+
+    // 线程根推导：回复某消息时根 = 父消息的根（无则父自身）；
+    // 显式 threadRootId 只允许与推导结果一致，防止把回复挂到陌生线程
+    let threadRootId: string | null = null
+    if (d.replyToId) {
+      const parent = repos.messages.get(d.replyToId)
+      if (!parent || parent.roomId !== room.id) {
+        throw new ResponseError(400, 'ref_invalid', 'room.refInvalid')
+      }
+      threadRootId = parent.threadRootId ?? parent.id
+      if (d.threadRootId && d.threadRootId !== threadRootId) {
+        throw new ResponseError(400, 'thread_invalid', 'room.threadInvalid')
+      }
+    } else if (d.threadRootId) {
+      const root = repos.messages.get(d.threadRootId)
+      if (!root || root.roomId !== room.id) {
+        throw new ResponseError(400, 'ref_invalid', 'room.refInvalid')
+      }
+      threadRootId = root.threadRootId ?? root.id
+    }
 
     const type = refs.length > 0 ? ('quote' as const) : ('text' as const)
     const payload =
@@ -460,13 +485,15 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker }: AppDe
         senderId: LOCAL_PROFILE_ID,
         type,
         payloadJson: JSON.stringify(payload),
-        threadRootId: d.threadRootId ?? null,
+        threadRootId,
         replyToId: d.replyToId ?? null,
         status: 'done',
         modelConfigId: null,
         personaId: null,
         searchText: d.text,
-        refs: refs.map((r) => ({ refMessageId: r.messageId, excerpt: r.excerpt })),
+        refs: refs.flatMap((r) =>
+          r.kind === 'human' ? [{ refMessageId: r.messageId, excerpt: r.excerpt }] : [],
+        ),
       })
       // 房间有在连会话时同步时间线（无连接时事件无人接收，跳过即可）
       const session = manager?.get(room.id)
@@ -643,6 +670,9 @@ function safeSettingsJson(json: string): Record<string, unknown> {
 }
 
 const EXCERPT_MAX = 500
+
+/** 线程浮层一次取回复上限（v0.1 不分页） */
+const THREAD_LIMIT = 200
 
 /** 引用摘录由服务端从消息载荷原文截取（仅 text/quote 有正文） */
 function extractExcerpt(payloadJson: string): string {

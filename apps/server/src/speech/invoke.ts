@@ -13,6 +13,12 @@ import { buildPersonaContext } from './context.js'
 /** 半截正文落盘节流间隔：断线重连最多看到 250ms 前的内容 */
 const PERSIST_INTERVAL_MS = 250
 
+/** AI 单条消息最多挂的引用条数 */
+const MAX_AI_REFS = 20
+
+/** 引用摘录最大长度（与协议一致） */
+const EXCERPT_MAX = 500
+
 export interface InvokeTarget {
   persona: PersonaRow
   config: ModelConfigRow
@@ -176,6 +182,9 @@ export class InvokeService {
       return
     }
 
+    // 终态：剥离/校验结构化引用块，规范载荷落定
+    const { text: canonicalText, refs } = this.resolveRefs(room.id, text)
+
     const tokensIn = usage?.tokensIn ?? 0
     const tokensOut = usage?.tokensOut ?? 0
     const costEstimated = usage?.estimated ?? true
@@ -183,8 +192,26 @@ export class InvokeService {
       (tokensIn / 1_000_000) * target.config.priceInputPerMtok +
       (tokensOut / 1_000_000) * target.config.priceOutputPerMtok
 
-    // 终态落账：完整正文（含思考过程）+ 用量费用（价格取调用时配置快照）
-    this.repos.messages.persistContent(messageId, buildPayloadJson(text, reasoning), text)
+    const finalPayloadJson =
+      refs.length > 0
+        ? JSON.stringify({
+            type: 'quote',
+            text: canonicalText,
+            refs,
+            ...(reasoning.length > 0 ? { reasoning } : {}),
+          })
+        : buildPayloadJson(canonicalText, reasoning)
+
+    if (refs.length > 0) {
+      this.repos.messages.setPayloadWithRefs(
+        messageId,
+        finalPayloadJson,
+        canonicalText,
+        refs.map((r) => ({ refMessageId: r.messageId, excerpt: r.excerpt })),
+      )
+    } else {
+      this.repos.messages.persistContent(messageId, finalPayloadJson, canonicalText)
+    }
     this.repos.messages.finish(messageId, {
       status: 'done',
       tokensIn,
@@ -192,7 +219,51 @@ export class InvokeService {
       cost,
       costEstimated,
     })
-    sink.emit('message.done', { messageId, tokensIn, tokensOut, cost, costEstimated })
+    sink.emit('message.done', {
+      messageId,
+      tokensIn,
+      tokensOut,
+      cost,
+      costEstimated,
+      text: canonicalText,
+      ...(refs.length > 0 ? { refs } : {}),
+    })
+  }
+
+  /**
+   * 解析正文末尾的结构化引用块并逐条验真：
+   * 消息必须存在、属同房间、已 done 且为人/分身发言；摘录由服务端从原文重取。
+   * 任何一条不合法都整条丢弃（不回显模型给的摘录），全部非法则降级为纯文本。
+   */
+  private resolveRefs(
+    roomId: string,
+    rawText: string,
+  ): { text: string; refs: Array<{ kind: 'human'; messageId: string; excerpt: string }> } {
+    const parsed = parseTrailingRefBlock(rawText)
+    if (!parsed) return { text: rawText, refs: [] }
+
+    const seen = new Set<string>()
+    const refs: Array<{ kind: 'human'; messageId: string; excerpt: string }> = []
+    for (const item of parsed.items) {
+      if (seen.has(item.messageId)) continue
+      seen.add(item.messageId)
+      const source = this.repos.messages.get(item.messageId)
+      if (
+        !source ||
+        source.roomId !== roomId ||
+        source.status !== 'done' ||
+        (source.senderKind !== 'human' && source.senderKind !== 'persona')
+      ) {
+        continue
+      }
+      refs.push({
+        kind: 'human',
+        messageId: source.id,
+        excerpt: payloadExcerpt(source.payloadJson),
+      })
+      if (refs.length >= MAX_AI_REFS) break
+    }
+    return { text: parsed.text.trim(), refs }
   }
 
   private persistPartial(messageId: string, text: string, reasoning: string): void {
@@ -237,4 +308,57 @@ function buildPayloadJson(text: string, reasoning: string): string {
     text,
     ...(reasoning.length > 0 ? { reasoning } : {}),
   })
+}
+
+/**
+ * 提取消息载荷正文用于引用摘录（仅 text/quote 有正文）。
+ * 摘录一律由服务端重取，模型给的 excerpt 只当占位，不回显。
+ */
+function payloadExcerpt(payloadJson: string): string {
+  try {
+    const payload: unknown = JSON.parse(payloadJson)
+    if (payload && typeof payload === 'object' && 'text' in payload) {
+      return String((payload as { text: unknown }).text ?? '').slice(0, EXCERPT_MAX)
+    }
+  } catch {
+    // 落库载荷始终合法，坏数据按空摘录
+  }
+  return ''
+}
+
+/**
+ * 解析正文【末尾】唯一一个引用代码块（语言标签 zebby-refs）。
+ * 模型常见偏差（连字符替换为 en/em dash 等 Unicode 短横）予以容忍。
+ * - 无引用块：返回 null，正文原样保留；
+ * - 有引用块但内容损坏（JSON 非法/无有效条目）：仍剥离围栏，避免裸 JSON 泄到终态消息；
+ * - 正常：返回剥离后的正文与候选引用。
+ */
+function parseTrailingRefBlock(
+  raw: string,
+): { text: string; items: Array<{ messageId: string }> } | null {
+  const trimmed = raw.trimEnd()
+  const match =
+    /```zebby[-\u2010-\u2015\u2212\uFF0D]?refs[ \t]*\r?\n([\s\S]*?)```[ \t]*$/.exec(trimmed)
+  if (!match) return null
+  const text = trimmed.slice(0, match.index)
+  let data: unknown
+  try {
+    data = JSON.parse(match[1]!)
+  } catch {
+    return { text, items: [] }
+  }
+  if (!Array.isArray(data)) return { text, items: [] }
+  const items: Array<{ messageId: string }> = []
+  for (const entry of data) {
+    if (
+      entry &&
+      typeof entry === 'object' &&
+      'messageId' in entry &&
+      typeof (entry as { messageId: unknown }).messageId === 'string' &&
+      (entry as { messageId: string }).messageId.length > 0
+    ) {
+      items.push({ messageId: (entry as { messageId: string }).messageId })
+    }
+  }
+  return { text, items }
 }

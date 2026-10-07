@@ -16,6 +16,7 @@ import type {
   RoomCreate,
   RoomDetailDto,
   RoomList,
+  ThreadResponse,
 } from '@zebby/shared'
 
 /** 后端错误信封：messageKey 交给 i18n 渲染 */
@@ -120,11 +121,26 @@ export const api = {
     request<MessagePage>(
       `/api/rooms/${roomId}/messages${before ? `?before=${encodeURIComponent(before)}` : ''}`,
     ),
-  postMessage: (roomId: string, text: string) =>
+  postMessage: (
+    roomId: string,
+    input: {
+      text: string
+      refs?: string[]
+      threadRootId?: string | null
+      replyToId?: string | null
+    },
+  ) =>
     request<MessageDto>(`/api/rooms/${roomId}/messages`, {
       method: 'POST',
-      body: JSON.stringify({ text }),
+      body: JSON.stringify({
+        text: input.text,
+        ...(input.refs ? { refs: input.refs.map((messageId) => ({ messageId })) } : {}),
+        ...(input.threadRootId !== undefined ? { threadRootId: input.threadRootId } : {}),
+        ...(input.replyToId !== undefined ? { replyToId: input.replyToId } : {}),
+      }),
     }),
+  getThread: (roomId: string, rootId: string) =>
+    request<ThreadResponse>(`/api/rooms/${roomId}/threads/${encodeURIComponent(rootId)}`),
   invoke: (roomId: string, input: InvokeRequest) =>
     request<InvokeAccepted>(`/api/rooms/${roomId}/invoke`, {
       method: 'POST',
