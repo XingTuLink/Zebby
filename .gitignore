@@ -10,6 +10,10 @@ build/
 
 # 运行期数据
 data/
+*.db
+*.db-wal
+*.db-shm
+backups/
 
 # 日志
 *.log

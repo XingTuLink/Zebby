@@ -1,0 +1,2 @@
+DROP INDEX `personas_workspace_name_key_uq`;--> statement-breakpoint
+CREATE UNIQUE INDEX `personas_workspace_name_key_uq` ON `personas` (`workspace_id`,`name_key`) WHERE "personas"."archived_at" is null;

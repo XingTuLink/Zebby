@@ -1,0 +1,56 @@
+import { sql } from 'drizzle-orm'
+import { sqliteTable, text, integer, real, uniqueIndex } from 'drizzle-orm/sqlite-core'
+import { workspaces } from './workspace.js'
+
+/**
+ * 模型配置（连接层）。
+ * apiKeyEncrypted 只存密文，任何对外投影默认剔除该字段。
+ */
+export const modelConfigs = sqliteTable('model_configs', {
+  id: text('id').primaryKey(),
+  workspaceId: text('workspace_id')
+    .notNull()
+    .references(() => workspaces.id),
+  name: text('name').notNull(),
+  protocol: text('protocol', { enum: ['openai_compatible', 'ollama'] }).notNull(),
+  baseUrl: text('base_url').notNull(),
+  modelName: text('model_name').notNull(),
+  apiKeyEncrypted: text('api_key_encrypted'),
+  /** 主密钥版本号，支持密钥轮换后无感重加密 */
+  keyEncVersion: integer('key_enc_version').notNull().default(0),
+  /** 每百万 token 的输入/输出价格，按调用时快照写入费用记录 */
+  priceInputPerMtok: real('price_input_per_mtok').notNull().default(0),
+  priceOutputPerMtok: real('price_output_per_mtok').notNull().default(0),
+  enabled: integer('enabled', { mode: 'boolean' }).notNull().default(true),
+  createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
+})
+
+/**
+ * 分身（性格层）：一个模型配置可养多个分身。
+ * nameKey 为归一化后的名字，保证同工作区大小写不敏感唯一。
+ */
+export const personas = sqliteTable(
+  'personas',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id),
+    modelConfigId: text('model_config_id')
+      .notNull()
+      .references(() => modelConfigs.id),
+    name: text('name').notNull(),
+    nameKey: text('name_key').notNull(),
+    avatarKind: text('avatar_kind', { enum: ['default', 'upload'] }).notNull().default('default'),
+    avatarRef: text('avatar_ref'),
+    personality: text('personality').notNull().default(''),
+    createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
+    archivedAt: integer('archived_at', { mode: 'timestamp_ms' }),
+  },
+  (t) => [
+    // 唯一只约束未归档分身：归档后同名可以重建，历史行仍保留
+    uniqueIndex('personas_workspace_name_key_uq')
+      .on(t.workspaceId, t.nameKey)
+      .where(sql`${t.archivedAt} is null`),
+  ],
+)
