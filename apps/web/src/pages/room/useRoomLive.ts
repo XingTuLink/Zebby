@@ -1,0 +1,207 @@
+import { useCallback, useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
+import type {
+  BoardItemDto,
+  BroadcastEvent,
+  MessageDto,
+  RoomDto,
+  RoomMemberDto,
+} from '@zebby/shared'
+import { useRoomChannel } from '../../lib/useRoomChannel.js'
+import type { PresenceMap, RoomNotice } from './types.js'
+
+/**
+ * 房间实时态：WS snapshot/broadcast 驱动的集合全部收敛在这里，
+ * 页面只负责 REST 查询、动作回调与组件编排。
+ */
+export function useRoomLive(roomId: string | undefined) {
+  const queryClient = useQueryClient()
+  const [room, setRoom] = useState<RoomDto | null>(null)
+  const [members, setMembers] = useState<RoomMemberDto[]>([])
+  const [messages, setMessages] = useState<MessageDto[]>([])
+  const [presence, setPresence] = useState<PresenceMap>({})
+  const [notices, setNotices] = useState<RoomNotice[]>([])
+  const [queue, setQueue] = useState<{ speak: string[]; hands: string[] }>({ speak: [], hands: [] })
+  const [board, setBoard] = useState<BoardItemDto[]>([])
+  const [threadCounts, setThreadCounts] = useState<Record<string, number>>({})
+  const [summaryError, setSummaryError] = useState(false)
+  const clearSummaryError = useCallback(() => setSummaryError(false), [])
+
+  const upsertMessage = useCallback((incoming: MessageDto) => {
+    setMessages((prev) => {
+      const idx = prev.findIndex((m) => m.id === incoming.id)
+      if (idx === -1) {
+        // 按创建序插入（snapshot 已正序，迟到的 created 追加）
+        return [...prev, incoming].sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1))
+      }
+      const next = [...prev]
+      next[idx] = incoming
+      return next
+    })
+  }, [])
+
+  const onBroadcast = useCallback(
+    (event: BroadcastEvent) => {
+      switch (event.event) {
+        case 'room.updated':
+          setRoom(event.payload.room)
+          if (event.payload.room.status !== 'open') {
+            void queryClient.invalidateQueries({ queryKey: ['rooms'] })
+          }
+          break
+        case 'message.created':
+          upsertMessage(event.payload.message)
+          break
+        case 'message.delta':
+          setMessages((prev) =>
+            prev.map((m) => {
+              if (m.id !== event.payload.messageId) return m
+              if (m.payload.type !== 'text' && m.payload.type !== 'quote') return m
+              return {
+                ...m,
+                payload: { ...m.payload, text: m.payload.text + event.payload.textDelta },
+              }
+            }),
+          )
+          break
+        case 'message.reasoning':
+          setMessages((prev) =>
+            prev.map((m) => {
+              if (m.id !== event.payload.messageId) return m
+              if (m.payload.type !== 'text' && m.payload.type !== 'quote') return m
+              return {
+                ...m,
+                payload: {
+                  ...m.payload,
+                  reasoning: (m.payload.reasoning ?? '') + event.payload.textDelta,
+                },
+              }
+            }),
+          )
+          break
+        case 'message.done':
+          setMessages((prev) =>
+            prev.map((m) => {
+              if (m.id !== event.payload.messageId) return m
+              const p = event.payload
+              let nextPayload = m.payload
+              if (m.payload.type === 'text' || m.payload.type === 'quote') {
+                if (p.refs && p.refs.length > 0) {
+                  // 终态服务端确认引用：流式 text 载荷转为 quote 载荷
+                  nextPayload = {
+                    type: 'quote' as const,
+                    text: p.text ?? m.payload.text,
+                    refs: p.refs,
+                    ...(m.payload.reasoning ? { reasoning: m.payload.reasoning } : {}),
+                  }
+                } else if (p.text !== undefined) {
+                  nextPayload = { ...m.payload, text: p.text }
+                }
+              }
+              return {
+                ...m,
+                payload: nextPayload,
+                status: 'done' as const,
+                tokensIn: p.tokensIn,
+                tokensOut: p.tokensOut,
+                cost: p.cost,
+                costEstimated: p.costEstimated,
+              }
+            }),
+          )
+          break
+        case 'message.aborted':
+          setMessages((prev) =>
+            prev.map((m) => (m.id === event.payload.messageId ? { ...m, status: 'aborted' as const } : m)),
+          )
+          break
+        case 'message.failed':
+          setMessages((prev) =>
+            prev.map((m) => (m.id === event.payload.messageId ? { ...m, status: 'failed' as const } : m)),
+          )
+          break
+        case 'message.pinned':
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === event.payload.messageId ? { ...m, pinned: event.payload.pinned } : m,
+            ),
+          )
+          break
+        case 'presence':
+          setPresence((prev) => ({ ...prev, [event.payload.memberId]: event.payload.status }))
+          break
+        case 'room.event.batch': {
+          const p = event.payload
+          setNotices((prev) => [
+            ...prev,
+            {
+              key: `${p.at}-${p.joins.map((m) => m.memberId).join(',')}-${p.leaves.map((m) => m.memberId).join(',')}`,
+              at: p.at,
+              joins: p.joins.map((m) => m.displayName),
+              leaves: p.leaves.map((m) => m.displayName),
+            },
+          ])
+          break
+        }
+        case 'queue':
+          setQueue({ speak: event.payload.speak, hands: event.payload.hands })
+          break
+        case 'board.updated':
+          setBoard(event.payload.items)
+          break
+        case 'summary.updated':
+          void queryClient.invalidateQueries({ queryKey: ['summary', roomId] })
+          break
+        case 'summary.failed':
+          setSummaryError(true)
+          break
+        case 'decision.updated':
+          void queryClient.invalidateQueries({ queryKey: ['decisions', roomId] })
+          break
+        default:
+          break
+      }
+    },
+    [queryClient, roomId, upsertMessage],
+  )
+
+  const { connected, send } = useRoomChannel(roomId, {
+    onSnapshot: (payload) => {
+      setRoom(payload.room)
+      setMembers(payload.members)
+      setThreadCounts(payload.threadCounts ?? {})
+      setBoard(payload.board ?? [])
+      // 合并而非整体替换：已展开线程里加载的回复保留
+      setMessages((prev) => {
+        const byId = new Map(prev.map((m) => [m.id, m]))
+        for (const m of payload.messages) byId.set(m.id, m)
+        return [...byId.values()].sort(
+          (a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1),
+        )
+      })
+      const next: PresenceMap = {}
+      for (const m of payload.members) next[m.id] = m.online ? 'online' : 'offline'
+      setPresence(next)
+    },
+    onBroadcast,
+  })
+
+  return {
+    room,
+    setRoom,
+    members,
+    setMembers,
+    messages,
+    setMessages,
+    presence,
+    notices,
+    queue,
+    board,
+    threadCounts,
+    connected,
+    send,
+    upsertMessage,
+    summaryError,
+    clearSummaryError,
+  }
+}

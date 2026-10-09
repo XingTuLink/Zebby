@@ -2,46 +2,71 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import {
-  ArrowLeft,
-  Brain,
-  ChevronDown,
-  CircleStop,
-  MessagesSquare,
-  Quote as QuoteIcon,
-  Reply as ReplyIcon,
-  SendHorizontal,
-  Users,
-  X,
-} from 'lucide-react'
+import { FileSignature, ListTodo, MessagesSquare, ScrollText, UserCog } from 'lucide-react'
 import type {
-  BroadcastEvent,
+  BoardItemDto,
+  DecisionDto,
   MessageDto,
   Persona,
-  RoomDto,
-  RoomMemberDto,
+  SummaryBody,
+  SummaryVersionDto,
 } from '@zebby/shared'
 import { api, ApiError } from '../lib/api.js'
-import { useRoomChannel } from '../lib/useRoomChannel.js'
-import { Avatar } from '../components/Avatar.js'
-import { Markdown } from '../components/Markdown.js'
-import { QuoteCards, type HumanRefMeta } from '../components/QuoteCard.js'
-import { Badge, Button, EmptyState, TextArea } from '../components/ui.js'
-import { cn } from '../components/ui.js'
-
-type PresenceMap = Record<string, 'online' | 'offline' | 'typing'>
+import type { HumanRefMeta } from '../components/QuoteCard.js'
+import { Button, EmptyState } from '../components/ui.js'
+import { BoardPanel } from './room/BoardPanel.js'
+import { Composer, type ComposerChip } from './room/Composer.js'
+import { DecisionsPanel } from './room/DecisionsPanel.js'
+import { MessageBubble } from './room/MessageBubble.js'
+import { QueueBar, RoomHeader } from './room/RoomHeader.js'
+import { RightRail } from './room/RightRail.js'
+import { SeatsPanel } from './room/SeatsPanel.js'
+import { SummaryPanel, type SummaryDraft } from './room/SummaryPanel.js'
+import { ThreadPopover } from './room/ThreadPopover.js'
+import type { RailTab, RightTab, SeatRole, TimelineNode } from './room/types.js'
+import { useRoomLive } from './room/useRoomLive.js'
+import { resolveAvatar, resolveName } from './room/messageView.js'
 
 export function RoomPage() {
   const { roomId } = useParams<{ roomId: string }>()
   const { t } = useTranslation()
   const queryClient = useQueryClient()
 
-  const [room, setRoom] = useState<RoomDto | null>(null)
-  const [members, setMembers] = useState<RoomMemberDto[]>([])
-  const [messages, setMessages] = useState<MessageDto[]>([])
-  const [presence, setPresence] = useState<PresenceMap>({})
+  const {
+    room,
+    setRoom,
+    members,
+    setMembers,
+    messages,
+    setMessages,
+    presence,
+    notices,
+    queue,
+    board,
+    threadCounts,
+    connected,
+    send,
+    upsertMessage,
+    summaryError,
+    clearSummaryError,
+  } = useRoomLive(roomId)
+
+  // 仅属于页面交互的本地态
+  const [boardDraft, setBoardDraft] = useState('')
+  const [summaryEditing, setSummaryEditing] = useState(false)
+  const [summaryBusy, setSummaryBusy] = useState(false)
+  const [summaryDraft, setSummaryDraft] = useState<SummaryDraft>({
+    facts: '',
+    disagreements: '',
+    openQuestions: '',
+  })
+  const [decisionsBusy, setDecisionsBusy] = useState(false)
+  const [seatBusy, setSeatBusy] = useState(false)
+  // 右侧功能栏：null=收起为窄条；其余为当前展开的面板
+  const [rightTab, setRightTab] = useState<RightTab | null>(null)
+  const [objectionDrafts, setObjectionDrafts] = useState<Record<string, string>>({})
   const [error, setError] = useState<string | null>(null)
-  const [threadCounts, setThreadCounts] = useState<Record<string, number>>({})
+  const [draft, setDraft] = useState('')
   const [quoteTargetId, setQuoteTargetId] = useState<string | null>(null)
   const [replyTargetId, setReplyTargetId] = useState<string | null>(null)
   const [threadRootOpen, setThreadRootOpen] = useState<string | null>(null)
@@ -56,135 +81,26 @@ export function RoomPage() {
   const personasQuery = useQuery({ queryKey: ['personas'], queryFn: api.listPersonas })
   const profileQuery = useQuery({ queryKey: ['profile'], queryFn: api.getProfile })
 
+  const isMeetingRoom = room?.mode === 'meeting'
+  const summaryQuery = useQuery({
+    queryKey: ['summary', roomId],
+    queryFn: () => api.getSummary(roomId!),
+    enabled: Boolean(roomId) && isMeetingRoom,
+  })
+  const summary: SummaryVersionDto | null = summaryQuery.data?.current ?? null
+
+  const decisionsQuery = useQuery({
+    queryKey: ['decisions', roomId],
+    queryFn: () => api.listDecisions(roomId!),
+    enabled: Boolean(roomId) && isMeetingRoom,
+  })
+  const decisions: DecisionDto[] = decisionsQuery.data?.decisions ?? []
+
   const personaById = useMemo(() => {
     const map = new Map<string, Persona>()
     for (const p of personasQuery.data ?? []) map.set(p.id, p)
     return map
   }, [personasQuery.data])
-
-  const upsertMessage = useCallback((incoming: MessageDto) => {
-    setMessages((prev) => {
-      const idx = prev.findIndex((m) => m.id === incoming.id)
-      if (idx === -1) {
-        // 按创建序插入（snapshot 已正序，迟到的 created 追加）
-        return [...prev, incoming].sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1))
-      }
-      const next = [...prev]
-      next[idx] = incoming
-      return next
-    })
-  }, [])
-
-  const onBroadcast = useCallback(
-    (event: BroadcastEvent) => {
-      switch (event.event) {
-        case 'room.updated':
-          setRoom(event.payload.room)
-          if (event.payload.room.status !== 'open') {
-            void queryClient.invalidateQueries({ queryKey: ['rooms'] })
-          }
-          break
-        case 'message.created':
-          upsertMessage(event.payload.message)
-          break
-        case 'message.delta':
-          setMessages((prev) =>
-            prev.map((m) => {
-              if (m.id !== event.payload.messageId) return m
-              if (m.payload.type !== 'text' && m.payload.type !== 'quote') return m
-              return {
-                ...m,
-                payload: { ...m.payload, text: m.payload.text + event.payload.textDelta },
-              }
-            }),
-          )
-          break
-        case 'message.reasoning':
-          setMessages((prev) =>
-            prev.map((m) => {
-              if (m.id !== event.payload.messageId) return m
-              if (m.payload.type !== 'text' && m.payload.type !== 'quote') return m
-              return {
-                ...m,
-                payload: {
-                  ...m.payload,
-                  reasoning: (m.payload.reasoning ?? '') + event.payload.textDelta,
-                },
-              }
-            }),
-          )
-          break
-        case 'message.done':
-          setMessages((prev) =>
-            prev.map((m) => {
-              if (m.id !== event.payload.messageId) return m
-              const p = event.payload
-              let nextPayload = m.payload
-              if (m.payload.type === 'text' || m.payload.type === 'quote') {
-                if (p.refs && p.refs.length > 0) {
-                  // 终态服务端确认引用：流式 text 载荷转为 quote 载荷
-                  nextPayload = {
-                    type: 'quote' as const,
-                    text: p.text ?? m.payload.text,
-                    refs: p.refs,
-                    ...(m.payload.reasoning ? { reasoning: m.payload.reasoning } : {}),
-                  }
-                } else if (p.text !== undefined) {
-                  nextPayload = { ...m.payload, text: p.text }
-                }
-              }
-              return {
-                ...m,
-                payload: nextPayload,
-                status: 'done' as const,
-                tokensIn: p.tokensIn,
-                tokensOut: p.tokensOut,
-                cost: p.cost,
-                costEstimated: p.costEstimated,
-              }
-            }),
-          )
-          break
-        case 'message.aborted':
-          setMessages((prev) =>
-            prev.map((m) => (m.id === event.payload.messageId ? { ...m, status: 'aborted' as const } : m)),
-          )
-          break
-        case 'message.failed':
-          setMessages((prev) =>
-            prev.map((m) => (m.id === event.payload.messageId ? { ...m, status: 'failed' as const } : m)),
-          )
-          break
-        case 'presence':
-          setPresence((prev) => ({ ...prev, [event.payload.memberId]: event.payload.status }))
-          break
-        default:
-          // queue/board 等后续事件先忽略
-          break
-      }
-    },
-    [queryClient, upsertMessage],
-  )
-
-  const { connected, send } = useRoomChannel(roomId, {
-    onSnapshot: (payload) => {
-      setRoom(payload.room)
-      setMembers(payload.members)
-      setThreadCounts(payload.threadCounts ?? {})
-      // 合并而非整体替换：已展开线程里加载的回复保留
-      setMessages((prev) => {
-        const byId = new Map(prev.map((m) => [m.id, m]))
-        for (const m of payload.messages) byId.set(m.id, m)
-        return [...byId.values()].sort(
-          (a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1),
-        )
-      })
-      const next: PresenceMap = {}
-      for (const m of payload.members) next[m.id] = m.online ? 'online' : 'offline'
-      setPresence(next)
-    },
-    onBroadcast,
-  })
 
   // REST 详情在首个 snapshot 前兜底；snapshot 后以实时态为准
   useEffect(() => {
@@ -192,7 +108,12 @@ export function RoomPage() {
       setRoom(detailQuery.data.room)
       setMembers(detailQuery.data.members)
     }
-  }, [detailQuery.data, room])
+  }, [detailQuery.data, room, setRoom, setMembers])
+
+  // 新版本到达即清除上一次失败提示
+  useEffect(() => {
+    if (summary) clearSummaryError()
+  }, [summary, clearSummaryError])
 
   const messageById = useMemo(() => new Map(messages.map((m) => [m.id, m])), [messages])
 
@@ -222,10 +143,7 @@ export function RoomPage() {
   // 线程回复数：服务端 snapshot 计数与本地已加载回复取大
   const replyCountOf = useCallback(
     (rootId: string) => {
-      const local = messages.reduce(
-        (n, m) => (m.threadRootId === rootId ? n + 1 : n),
-        0,
-      )
+      const local = messages.reduce((n, m) => (m.threadRootId === rootId ? n + 1 : n), 0)
       return Math.max(threadCounts[rootId] ?? 0, local)
     },
     [messages, threadCounts],
@@ -237,6 +155,14 @@ export function RoomPage() {
   const threadScrollRef = useRef<HTMLDivElement>(null)
   const timeline = useMemo(() => messages.filter((m) => !m.threadRootId), [messages])
   const lastTimeline = timeline[timeline.length - 1]
+  /** 根消息与进出贴条按时间交错 */
+  const timelineItems = useMemo(() => {
+    const items: Array<{ at: number; key: string; node: TimelineNode }> = [
+      ...timeline.map((m) => ({ at: m.createdAt, key: `m-${m.id}`, node: { kind: 'msg' as const, msg: m } })),
+      ...notices.map((n) => ({ at: n.at, key: `n-${n.key}`, node: { kind: 'notice' as const, notice: n } })),
+    ]
+    return items.sort((a, b) => a.at - b.at || (a.key < b.key ? -1 : 1))
+  }, [timeline, notices])
   useEffect(() => {
     const el = timelineRef.current
     if (el) el.scrollTop = el.scrollHeight
@@ -244,11 +170,10 @@ export function RoomPage() {
     lastTimeline?.id,
     (lastTimeline as { payload?: { text?: string } } | undefined)?.payload?.text,
     (lastTimeline as { payload?: { reasoning?: string } } | undefined)?.payload?.reasoning,
+    notices.length,
   ])
 
-  const [draft, setDraft] = useState('')
-  const typingSent = useRef(false)
-  const flashError = (key: string) => setError(t(key))
+  const flashError = useCallback((key: string) => setError(t(key)), [t])
   useEffect(() => {
     if (!error) return
     const timer = setTimeout(() => setError(null), 4000)
@@ -266,26 +191,6 @@ export function RoomPage() {
     }
     requestAnimationFrame(() => requestAnimationFrame(doScroll))
   }, [])
-
-  const jumpToMessage = useCallback(
-    (targetId: string) => {
-      const target = messageById.get(targetId)
-      if (!target) return // 不在已加载范围：静默
-      setHighlightId(targetId)
-      if (target.threadRootId) {
-        void openThread(target.threadRootId, targetId)
-      } else {
-        scrollMessageIntoView(targetId, false)
-      }
-      window.setTimeout(
-        () => setHighlightId((cur) => (cur === targetId ? null : cur)),
-        2000,
-      )
-    },
-    // openThread 定义在下方，靠同一渲染周期闭包即可
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [messageById, scrollMessageIntoView],
-  )
 
   const openThread = useCallback(
     async (rootId: string, pendingId?: string) => {
@@ -309,6 +214,24 @@ export function RoomPage() {
     [roomId, upsertMessage, scrollMessageIntoView],
   )
 
+  const jumpToMessage = useCallback(
+    (targetId: string) => {
+      const target = messageById.get(targetId)
+      if (!target) return // 不在已加载范围：静默
+      setHighlightId(targetId)
+      if (target.threadRootId) {
+        void openThread(target.threadRootId, targetId)
+      } else {
+        scrollMessageIntoView(targetId, false)
+      }
+      window.setTimeout(
+        () => setHighlightId((cur) => (cur === targetId ? null : cur)),
+        2000,
+      )
+    },
+    [messageById, openThread, scrollMessageIntoView],
+  )
+
   // Esc 关闭线程浮层
   useEffect(() => {
     if (!threadRootOpen) return
@@ -318,6 +241,8 @@ export function RoomPage() {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [threadRootOpen])
+
+  /* ------------------------------- 动作回调 ------------------------------- */
 
   async function submitMessage(
     text: string,
@@ -342,8 +267,6 @@ export function RoomPage() {
     const text = draft.trim()
     if (!text || !roomId || isClosed) return
     setDraft('')
-    send({ op: 'typing', state: false })
-    typingSent.current = false
     const ok = await submitMessage(text, {
       refs: quoteTargetId ? [quoteTargetId] : undefined,
       replyToId: replyTargetId,
@@ -388,16 +311,213 @@ export function RoomPage() {
     }
   }
 
+  async function handleCreateBoard() {
+    if (!roomId) return
+    const content = boardDraft.trim()
+    if (!content) return
+    setBoardDraft('')
+    try {
+      await api.createBoardItem(roomId, { content })
+    } catch (err) {
+      setBoardDraft(content)
+      flashError(err instanceof ApiError ? err.messageKey : 'error.generic')
+    }
+  }
+
+  const patchBoard = useCallback(
+    async (itemId: string, patch: { status: BoardItemDto['status'] }) => {
+      if (!roomId) return
+      try {
+        await api.patchBoardItem(roomId, itemId, patch)
+      } catch (err) {
+        flashError(err instanceof ApiError ? err.messageKey : 'error.generic')
+      }
+    },
+    [roomId, flashError],
+  )
+
+  /** 摘要草稿 ↔ 三段式正文：分歧每行"一方：观点"，无冒号时归为"未注明" */
+  function draftToBody(): SummaryBody {
+    const lines = (s: string) =>
+      s.split('\n').map((x) => x.trim()).filter(Boolean)
+    const disagreements = lines(summaryDraft.disagreements).map((line) => {
+      const m = line.match(/^([^:：]+)[:：]([\s\S]+)$/)
+      return m
+        ? { party: m[1]!.trim().slice(0, 200), claim: m[2]!.trim().slice(0, 2000) }
+        : { party: '未注明', claim: line.slice(0, 2000) }
+    })
+    return {
+      facts: lines(summaryDraft.facts).map((x) => x.slice(0, 2000)),
+      disagreements,
+      openQuestions: lines(summaryDraft.openQuestions).map((x) => x.slice(0, 2000)),
+    }
+  }
+
+  function startSummaryEdit() {
+    clearSummaryError()
+    setSummaryDraft({
+      facts: (summary?.body.facts ?? []).join('\n'),
+      disagreements: (summary?.body.disagreements ?? []).map((d) => `${d.party}：${d.claim}`).join('\n'),
+      openQuestions: (summary?.body.openQuestions ?? []).join('\n'),
+    })
+    setSummaryEditing(true)
+  }
+
+  async function saveSummaryEdit() {
+    if (!roomId || summaryBusy) return
+    setSummaryBusy(true)
+    try {
+      await api.editSummary(roomId, { body: draftToBody() })
+      await queryClient.invalidateQueries({ queryKey: ['summary', roomId] })
+      setSummaryEditing(false)
+      clearSummaryError()
+    } catch (err) {
+      flashError(err instanceof ApiError ? err.messageKey : 'error.generic')
+    } finally {
+      setSummaryBusy(false)
+    }
+  }
+
+  async function refreshSummary() {
+    if (!roomId || summaryBusy) return
+    setSummaryBusy(true)
+    clearSummaryError()
+    try {
+      await api.refreshSummary(roomId)
+      await queryClient.invalidateQueries({ queryKey: ['summary', roomId] })
+    } catch (err) {
+      flashError(err instanceof ApiError ? err.messageKey : 'error.generic')
+    } finally {
+      setSummaryBusy(false)
+    }
+  }
+
+  async function draftDecision() {
+    if (!roomId || decisionsBusy) return
+    setDecisionsBusy(true)
+    try {
+      await api.draftDecision(roomId)
+      setRightTab('decisions')
+      await queryClient.invalidateQueries({ queryKey: ['decisions', roomId] })
+    } catch (err) {
+      flashError(err instanceof ApiError ? err.messageKey : 'error.generic')
+    } finally {
+      setDecisionsBusy(false)
+    }
+  }
+
+  async function objectDecision(decisionId: string) {
+    if (!roomId || decisionsBusy) return
+    const content = (objectionDrafts[decisionId] ?? '').trim()
+    if (!content) return
+    setDecisionsBusy(true)
+    try {
+      await api.objectDecision(roomId, decisionId, { content })
+      setObjectionDrafts((prev) => ({ ...prev, [decisionId]: '' }))
+      await queryClient.invalidateQueries({ queryKey: ['decisions', roomId] })
+    } catch (err) {
+      flashError(err instanceof ApiError ? err.messageKey : 'error.generic')
+    } finally {
+      setDecisionsBusy(false)
+    }
+  }
+
+  async function signDecision(decisionId: string) {
+    if (!roomId || decisionsBusy) return
+    setDecisionsBusy(true)
+    try {
+      await api.signDecision(roomId, decisionId)
+      await queryClient.invalidateQueries({ queryKey: ['decisions', roomId] })
+    } catch (err) {
+      flashError(err instanceof ApiError ? err.messageKey : 'error.generic')
+    } finally {
+      setDecisionsBusy(false)
+    }
+  }
+
+  async function changeSeat(memberId: string, seatRole: SeatRole | null) {
+    if (!roomId || seatBusy) return
+    setSeatBusy(true)
+    try {
+      await api.setMemberSeat(roomId, memberId, seatRole)
+      // 同房同席唯一：服务端可能卸任了其他人，直接重取详情对齐
+      const detail = await api.getRoom(roomId)
+      setMembers(detail.members)
+      setRoom(detail.room)
+    } catch (err) {
+      flashError(err instanceof ApiError ? err.messageKey : 'error.generic')
+    } finally {
+      setSeatBusy(false)
+    }
+  }
+
+  async function togglePin(messageId: string, pinned: boolean) {
+    if (!roomId) return
+    // 乐观更新，WS 事件会做权威对齐
+    setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, pinned } : m)))
+    try {
+      await api.pinMessage(roomId, messageId, pinned)
+    } catch (err) {
+      setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, pinned: !pinned } : m)))
+      flashError(err instanceof ApiError ? err.messageKey : 'error.generic')
+    }
+  }
+
+  /** 看板指派人显示名：席位职能走职能名，账号走成员名 */
+  const boardAssigneeName = useCallback(
+    (item: BoardItemDto): string | null => {
+      if (!item.assigneeKind || !item.assigneeRef) return null
+      if (item.assigneeKind === 'seat_role') {
+        const key =
+          item.assigneeRef === 'facilitator'
+            ? 'rooms.seatFacilitator'
+            : item.assigneeRef === 'clerk'
+              ? 'rooms.seatClerk'
+              : item.assigneeRef === 'draftsperson'
+                ? 'rooms.seatDraftsperson'
+                : null
+        return key ? t(key) : item.assigneeRef
+      }
+      return members.find((m) => m.id === item.assigneeRef)?.displayName ?? item.assigneeRef
+    },
+    [members, t],
+  )
+
+  /* ------------------------------- 派生数据 ------------------------------- */
+
   const personaMembers = members.filter((m) => m.memberKind === 'persona' && m.personaId)
+  const humanMember = members.find((m) => m.memberKind === 'human')
+  const speakNames = queue.speak
+    .map((pid) => personaMembers.find((m) => m.personaId === pid)?.displayName)
+    .filter((n): n is string => Boolean(n))
+  const handEntries = queue.hands
+    .map((id) => ({ id, name: members.find((m) => m.id === id)?.displayName ?? id }))
+  const myHandRaised = humanMember ? queue.hands.includes(humanMember.id) : false
+
+  /** 右栏功能页签；会议模式额外开放席位/摘要/决议 */
+  const railTabs: RailTab[] = [
+    { key: 'board', icon: ListTodo, label: t('rooms.board'), badge: board.length },
+    ...(isMeetingRoom
+      ? [
+          { key: 'seats' as const, icon: UserCog, label: t('rooms.seats') },
+          { key: 'summary' as const, icon: ScrollText, label: t('rooms.summary') },
+          { key: 'decisions' as const, icon: FileSignature, label: t('rooms.decisions'), badge: decisions.length },
+        ]
+      : []),
+  ]
+
   const chipTargetId = quoteTargetId ?? replyTargetId
   const chipMeta = chipTargetId ? resolveMeta(chipTargetId) : undefined
+  const composerChip: ComposerChip | null =
+    chipTargetId && chipMeta
+      ? { kind: quoteTargetId ? 'quote' : 'reply', name: chipMeta.name }
+      : null
+
   const threadRoot = threadRootOpen ? messageById.get(threadRootOpen) : undefined
   const threadReplies = useMemo(
     () =>
       threadRootOpen
-        ? messages
-            .filter((m) => m.threadRootId === threadRootOpen)
-            .sort((a, b) => a.createdAt - b.createdAt)
+        ? messages.filter((m) => m.threadRootId === threadRootOpen).sort((a, b) => a.createdAt - b.createdAt)
         : [],
     [messages, threadRootOpen],
   )
@@ -419,204 +539,184 @@ export function RoomPage() {
     )
   }
 
+  const bubbleCommon = {
+    members,
+    personaById,
+    humanAvatar: profileQuery.data?.avatarRef ?? null,
+    personaLabel: t('rooms.personaLabel'),
+  }
+
   return (
-    <div className="absolute inset-y-0 left-52 right-0 z-10 flex h-screen min-w-0 flex-col bg-page">
-      {/* 头部 */}
-      <header className="flex items-center gap-3 border-b border-line px-6 py-3.5">
-        <Link
-          to="/"
-          className="rounded-button p-1.5 text-secondary transition-colors hover:bg-muted hover:text-content"
-          aria-label={t('rooms.backToList')}
-        >
-          <ArrowLeft size={18} strokeWidth={1.5} />
-        </Link>
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
-            <h1 className="truncate text-[16px]">{room.title}</h1>
-            {isClosed ? (
-              <Badge>{t('rooms.statusClosed')}</Badge>
-            ) : (
-              <Badge tone="success">{t('rooms.statusOpen')}</Badge>
-            )}
-            {!connected ? <Badge tone="danger">{t('rooms.reconnecting')}</Badge> : null}
-          </div>
-          <div className="mt-1 flex flex-wrap items-center gap-1.5">
-            <Users size={13} strokeWidth={1.5} className="text-tertiary" />
-            {personaMembers.map((m) => {
-              const persona = m.personaId ? personaById.get(m.personaId) : undefined
-              const state = presence[m.id]
-              return (
-                <button
-                  key={m.id}
-                  type="button"
-                  disabled={isClosed}
-                  onClick={() => m.personaId && void handleInvoke(m.personaId)}
-                  title={t('rooms.invokePersona', { name: m.displayName })}
-                  className={cn(
-                    'flex items-center gap-1.5 rounded-pill border px-2 py-0.5 text-xs transition-colors duration-[180ms]',
-                    isClosed
-                      ? 'border-line text-tertiary'
-                      : 'border-line text-secondary hover:border-accent hover:text-accent',
-                  )}
-                >
-                  <Avatar avatarRef={persona?.avatarRef ?? null} size={18} />
-                  <span>{m.displayName}</span>
-                  <span
-                    className={cn(
-                      'h-1.5 w-1.5 rounded-full',
-                      state === 'typing'
-                        ? 'bg-accent'
-                        : state === 'online'
-                          ? 'bg-success'
-                          : 'bg-tertiary',
-                    )}
-                  />
-                </button>
-              )
-            })}
-          </div>
-        </div>
-        {streamingCount > 0 ? (
-          <Button variant="danger" onClick={() => void handleAbort()}>
-            <CircleStop size={15} strokeWidth={1.5} />
-            {t('rooms.abortAll')}
-          </Button>
-        ) : null}
-        {!isClosed ? (
-          <Button variant="ghost" onClick={() => void handleClose()}>
-            {t('rooms.closeRoom')}
-          </Button>
-        ) : null}
-      </header>
+    <div className="flex h-screen min-w-0 bg-page">
+      {/* 中列：头部 + 发言时间线 + 输入 */}
+      <main className="flex h-screen min-w-0 flex-1 flex-col">
+        <RoomHeader
+          title={room.title}
+          isClosed={isClosed}
+          connected={connected}
+          personaMembers={personaMembers}
+          personaById={personaById}
+          presence={presence}
+          streamingCount={streamingCount}
+          onInvokePersona={(id) => void handleInvoke(id)}
+          onAbort={() => void handleAbort()}
+          onClose={() => void handleClose()}
+        />
+        <QueueBar speakNames={speakNames} handEntries={handEntries} />
 
-      {/* 时间线（线程回复收拢，只显示根消息） */}
-      <div ref={timelineRef} className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
-        {timeline.length === 0 ? (
-          <EmptyState icon={<MessagesSquare size={30} strokeWidth={1.25} />} text={t('rooms.timelineEmpty')} />
-        ) : (
-          <div className="mx-auto flex max-w-3xl flex-col gap-4">
-            {timeline.map((m) => (
-              <MessageBubble
-                key={m.id}
-                message={m}
-                displayName={resolveName(m, members, personaById)}
-                avatarRef={resolveAvatar(m, personaById, profileQuery.data?.avatarRef ?? null)}
-                personaLabel={t('rooms.personaLabel')}
-                highlighted={highlightId === m.id}
-                cardHighlightId={highlightId}
-                replyToName={m.replyToId ? resolveMeta(m.replyToId)?.name ?? null : null}
-                resolveRefMeta={resolveMeta}
-                onJumpRef={jumpToMessage}
-                replyCount={replyCountOf(m.id)}
-                onOpenThread={() => void openThread(m.id)}
-                canAct={!isClosed}
-                onQuote={() => {
-                  setQuoteTargetId(m.id)
-                  setReplyTargetId(null)
-                }}
-                onReply={() => {
-                  setReplyTargetId(m.id)
-                  setQuoteTargetId(null)
-                }}
-              />
-            ))}
-          </div>
-        )}
-      </div>
-
-      {/* 错误提示 */}
-      {error ? (
-        <div className="mx-6 mb-2 rounded-button bg-danger-soft px-3 py-2 text-[13px] text-danger">
-          {error}
-        </div>
-      ) : null}
-
-      {/* 引用/回复目标 chip */}
-      {chipTargetId && chipMeta ? (
-        <div className="mx-auto w-full max-w-3xl px-6 pb-2">
-          <div className="flex items-center gap-2 rounded-tag bg-muted px-3 py-1.5 text-xs">
-          {quoteTargetId ? (
-            <QuoteIcon size={13} strokeWidth={1.6} className="shrink-0 text-accent" />
+        {/* 时间线（线程回复收拢，只显示根消息） */}
+        <div ref={timelineRef} className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
+          {timelineItems.length === 0 ? (
+            <EmptyState icon={<MessagesSquare size={30} strokeWidth={1.25} />} text={t('rooms.timelineEmpty')} />
           ) : (
-            <ReplyIcon size={13} strokeWidth={1.6} className="shrink-0 text-accent" />
+            <div className="mx-auto flex max-w-3xl flex-col gap-4">
+              {timelineItems.map((item) => {
+                if (item.node.kind === 'notice') {
+                  return (
+                    <div key={item.key} className="flex flex-col items-center gap-1">
+                      {item.node.notice.joins.length > 0 ? (
+                        <span className="rounded-pill bg-muted px-3 py-1 text-xs text-tertiary">
+                          {t('rooms.memberJoined', {
+                            name: item.node.notice.joins.join(t('common.nameSeparator')),
+                          })}
+                        </span>
+                      ) : null}
+                      {item.node.notice.leaves.length > 0 ? (
+                        <span className="rounded-pill bg-muted px-3 py-1 text-xs text-tertiary">
+                          {t('rooms.memberLeft', {
+                            name: item.node.notice.leaves.join(t('common.nameSeparator')),
+                          })}
+                        </span>
+                      ) : null}
+                    </div>
+                  )
+                }
+                const m: MessageDto = item.node.msg
+                return (
+                  <MessageBubble
+                    key={item.key}
+                    message={m}
+                    displayName={resolveName(m, members, personaById)}
+                    avatarRef={resolveAvatar(m, personaById, profileQuery.data?.avatarRef ?? null)}
+                    personaLabel={bubbleCommon.personaLabel}
+                    highlighted={highlightId === m.id}
+                    cardHighlightId={highlightId}
+                    replyToName={m.replyToId ? resolveMeta(m.replyToId)?.name ?? null : null}
+                    resolveRefMeta={resolveMeta}
+                    onJumpRef={jumpToMessage}
+                    replyCount={replyCountOf(m.id)}
+                    onOpenThread={() => void openThread(m.id)}
+                    canAct={!isClosed}
+                    onQuote={() => {
+                      setQuoteTargetId(m.id)
+                      setReplyTargetId(null)
+                    }}
+                    onReply={() => {
+                      setReplyTargetId(m.id)
+                      setQuoteTargetId(null)
+                    }}
+                    pinnable={m.status === 'done'}
+                    onPin={(pinned) => void togglePin(m.id, pinned)}
+                  />
+                )
+              })}
+            </div>
           )}
-          <span className="shrink-0 text-secondary">
-            {quoteTargetId
-              ? t('rooms.quoteChip', { name: chipMeta.name })
-              : t('rooms.replyChip', { name: chipMeta.name })}
-          </span>
-          <button
-            type="button"
-            className="ml-auto shrink-0 rounded-pill p-0.5 text-tertiary transition-colors hover:text-content"
-            aria-label={t('rooms.chipCancel')}
-            onClick={() => {
-              setQuoteTargetId(null)
-              setReplyTargetId(null)
-            }}
-          >
-            <X size={13} strokeWidth={1.6} />
-          </button>
-          </div>
         </div>
-      ) : null}
 
-      {/* 输入区 */}
-      <div className="border-t border-line px-6 py-4">
-        <div className="mx-auto flex max-w-3xl items-end gap-2">
-          <TextArea
-            value={draft}
-            rows={2}
-            disabled={isClosed}
-            placeholder={t('rooms.composerPlaceholder')}
-            onChange={(e) => {
-              setDraft(e.target.value)
-              if (!typingSent.current && e.target.value.trim()) {
-                typingSent.current = true
-                send({ op: 'typing', state: true })
-              }
-            }}
-            onBlur={() => {
-              if (typingSent.current) {
-                typingSent.current = false
-                send({ op: 'typing', state: false })
-              }
-            }}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                e.preventDefault()
-                void handleSend()
-              }
-            }}
-          />
-          <Button
-            onClick={() => void handleSend()}
-            disabled={isClosed || draft.trim().length === 0}
-            aria-label={t('rooms.send')}
-            className="h-[38px] w-[38px] !px-0"
-          >
-            <SendHorizontal size={17} strokeWidth={1.5} />
-          </Button>
-        </div>
-        {personaMembers.length > 0 && !isClosed ? (
-          <div className="mx-auto mt-2 flex max-w-3xl items-center gap-2">
-            <Button variant="secondary" onClick={() => void handleInvoke('all')} className="py-1.5 text-xs">
-              <MessagesSquare size={14} strokeWidth={1.5} />
-              {t('rooms.invokeAll')}
-            </Button>
-            <span className="text-xs text-tertiary">{t('rooms.invokeHint')}</span>
+        {/* 错误提示 */}
+        {error ? (
+          <div className="mx-6 mb-2 rounded-button bg-danger-soft px-3 py-2 text-[13px] text-danger">
+            {error}
           </div>
         ) : null}
-      </div>
+
+        <Composer
+          isClosed={isClosed}
+          draft={draft}
+          onDraftChange={setDraft}
+          myHandRaised={myHandRaised}
+          onSend={() => void handleSend()}
+          onTyping={(typing) => send({ op: 'typing', state: typing })}
+          onToggleHand={() => send({ op: myHandRaised ? 'lower_hand' : 'raise_hand' })}
+          showInvokeAll={personaMembers.length > 0 && !isClosed}
+          onInvokeAll={() => void handleInvoke('all')}
+          chip={composerChip}
+          onCancelChip={() => {
+            setQuoteTargetId(null)
+            setReplyTargetId(null)
+          }}
+        />
+      </main>
+
+      <RightRail
+        tabs={railTabs}
+        active={rightTab}
+        onSelect={setRightTab}
+        onClose={() => setRightTab(null)}
+        panels={{
+          board: (
+            <BoardPanel
+              board={board}
+              isClosed={isClosed}
+              draft={boardDraft}
+              onDraftChange={setBoardDraft}
+              onCreate={() => void handleCreateBoard()}
+              onPatch={(itemId, patch) => void patchBoard(itemId, patch)}
+              assigneeName={boardAssigneeName}
+            />
+          ),
+          seats: (
+            <SeatsPanel
+              members={personaMembers}
+              isClosed={isClosed}
+              busy={seatBusy}
+              onChange={(memberId, role) => void changeSeat(memberId, role)}
+            />
+          ),
+          summary: (
+            <SummaryPanel
+              summary={summary}
+              isClosed={isClosed}
+              editing={summaryEditing}
+              busy={summaryBusy}
+              error={summaryError}
+              draft={summaryDraft}
+              onDraftChange={(field, value) =>
+                setSummaryDraft((prev) => ({ ...prev, [field]: value }))
+              }
+              onStartEdit={startSummaryEdit}
+              onSave={() => void saveSummaryEdit()}
+              onCancel={() => setSummaryEditing(false)}
+              onRefresh={() => void refreshSummary()}
+            />
+          ),
+          decisions: (
+            <DecisionsPanel
+              decisions={decisions}
+              isClosed={isClosed}
+              busy={decisionsBusy}
+              drafts={objectionDrafts}
+              onDraftChange={(decisionId, value) =>
+                setObjectionDrafts((prev) => ({ ...prev, [decisionId]: value }))
+              }
+              onDraft={() => void draftDecision()}
+              onObject={(decisionId) => void objectDecision(decisionId)}
+              onSign={(decisionId) => void signDecision(decisionId)}
+            />
+          ),
+        }}
+      />
 
       {/* 线程浮层 */}
       {threadRootOpen && threadRoot ? (
         <ThreadPopover
           root={threadRoot}
           replies={threadReplies}
-          members={members}
-          personaById={personaById}
-          humanAvatar={profileQuery.data?.avatarRef ?? null}
-          personaLabel={t('rooms.personaLabel')}
+          members={bubbleCommon.members}
+          personaById={bubbleCommon.personaById}
+          humanAvatar={bubbleCommon.humanAvatar}
+          personaLabel={bubbleCommon.personaLabel}
           highlightId={highlightId}
           resolveRefMeta={resolveMeta}
           onJumpRef={jumpToMessage}
@@ -634,376 +734,4 @@ export function RoomPage() {
       ) : null}
     </div>
   )
-}
-
-/* ------------------------------- 消息气泡 ------------------------------- */
-
-interface MessageBubbleProps {
-  message: MessageDto
-  displayName: string
-  avatarRef: string | null
-  personaLabel: string
-  highlighted?: boolean
-  cardHighlightId?: string | null
-  replyToName?: string | null
-  resolveRefMeta: (id: string) => HumanRefMeta | undefined
-  onJumpRef: (id: string) => void
-  replyCount?: number
-  onOpenThread?: () => void
-  canAct?: boolean
-  onQuote?: () => void
-  onReply?: () => void
-}
-
-function MessageBubble({
-  message,
-  displayName,
-  avatarRef,
-  personaLabel,
-  highlighted,
-  cardHighlightId,
-  replyToName,
-  resolveRefMeta,
-  onJumpRef,
-  replyCount = 0,
-  onOpenThread,
-  canAct,
-  onQuote,
-  onReply,
-}: MessageBubbleProps) {
-  const { t } = useTranslation()
-  const isPersona = message.senderKind === 'persona'
-  const isSystem = message.senderKind === 'system'
-  const quotable =
-    canAct &&
-    onQuote &&
-    message.status === 'done' &&
-    (message.payload.type === 'text' || message.payload.type === 'quote')
-
-  if (isSystem) {
-    return (
-      <div id={`msg-${message.id}`} className="flex justify-center">
-        <span className="rounded-pill bg-muted px-3 py-1 text-xs text-tertiary">
-          {message.payload.type === 'text' || message.payload.type === 'system'
-            ? message.payload.text
-            : ''}
-        </span>
-      </div>
-    )
-  }
-
-  return (
-    <div id={`msg-${message.id}`} className={cn('group flex gap-2.5', isPersona ? 'flex-row' : 'flex-row-reverse')}>
-      <Avatar avatarRef={avatarRef} size={34} className="mt-0.5 shrink-0" />
-      <div className={cn('flex min-w-0 max-w-[78%] flex-col gap-1', isPersona ? 'items-start' : 'items-end')}>
-        <div className="flex items-center gap-1.5 text-xs text-tertiary">
-          <span className="font-medium text-secondary">{displayName}</span>
-          {isPersona ? <span className="rounded-tag bg-accent-soft px-1.5 text-[10px] text-accent">{personaLabel}</span> : null}
-          {message.status === 'streaming' ? <span className="animate-pulse text-accent">▍</span> : null}
-          {canAct && onReply ? (
-            <span className="flex items-center opacity-0 transition-opacity duration-[180ms] group-hover:opacity-100 group-focus-within:opacity-100">
-              {quotable ? (
-                <button
-                  type="button"
-                  onClick={onQuote}
-                  title={t('rooms.quote')}
-                  aria-label={t('rooms.quote')}
-                  className="rounded-pill p-0.5 transition-colors hover:bg-muted hover:text-accent focus-visible:opacity-100"
-                >
-                  <QuoteIcon size={12} strokeWidth={1.6} />
-                </button>
-              ) : null}
-              <button
-                type="button"
-                onClick={onReply}
-                title={t('rooms.reply')}
-                aria-label={t('rooms.reply')}
-                className="rounded-pill p-0.5 transition-colors hover:bg-muted hover:text-accent focus-visible:opacity-100"
-              >
-                <ReplyIcon size={12} strokeWidth={1.6} />
-              </button>
-            </span>
-          ) : null}
-        </div>
-        <div
-          className={cn(
-            'rounded-card px-3.5 py-2 text-[14px] leading-relaxed',
-            isPersona ? 'bg-surface shadow-card' : 'bg-bubble text-content',
-            message.status === 'aborted' && 'text-tertiary line-through opacity-70',
-            message.status === 'failed' && 'text-danger',
-            highlighted && 'msg-bubble--hl',
-          )}
-        >
-          {replyToName ? (
-            <div className="mb-1 flex items-center gap-1 text-[11px] text-tertiary">
-              <ReplyIcon size={11} strokeWidth={1.6} />
-              <span className="truncate">{t('rooms.replyChip', { name: replyToName })}</span>
-            </div>
-          ) : null}
-          {isPersona &&
-          (message.payload.type === 'text' || message.payload.type === 'quote') &&
-          message.payload.reasoning ? (
-            <ThoughtBlock
-              reasoning={message.payload.reasoning}
-              streaming={message.status === 'streaming'}
-            />
-          ) : null}
-          {message.payload.type === 'text' || message.payload.type === 'quote' ? (
-            <Markdown text={message.payload.text} />
-          ) : null}
-          {message.payload.type === 'quote' && message.payload.refs.length > 0 ? (
-            <QuoteCards
-              refs={message.payload.refs}
-              resolveHuman={resolveRefMeta}
-              onJump={onJumpRef}
-              highlightId={cardHighlightId}
-            />
-          ) : null}
-        </div>
-        {replyCount > 0 && onOpenThread ? (
-          <button
-            type="button"
-            onClick={onOpenThread}
-            className="flex items-center gap-1 rounded-pill px-1.5 py-0.5 text-[11px] text-tertiary transition-colors hover:bg-muted hover:text-accent"
-          >
-            <MessagesSquare size={12} strokeWidth={1.6} />
-            {t('rooms.repliesCount', { count: replyCount })}
-          </button>
-        ) : null}
-        {message.status === 'done' && (message.tokensIn > 0 || message.cost > 0) ? (
-          <span className="text-[10px] text-tertiary">
-            {message.tokensIn + message.tokensOut} tokens · ¥{message.cost.toFixed(6)}
-            {message.costEstimated ? ' ~' : ''}
-          </span>
-        ) : null}
-      </div>
-    </div>
-  )
-}
-
-/* ------------------------------- 线程浮层 ------------------------------- */
-
-function ThreadPopover({
-  root,
-  replies,
-  members,
-  personaById,
-  humanAvatar,
-  personaLabel,
-  highlightId,
-  resolveRefMeta,
-  onJumpRef,
-  popoverReplyId,
-  setPopoverReplyId,
-  canSend,
-  onClose,
-  onSubmit,
-  scrollRef,
-}: {
-  root: MessageDto
-  replies: MessageDto[]
-  members: RoomMemberDto[]
-  personaById: Map<string, Persona>
-  humanAvatar: string | null
-  personaLabel: string
-  highlightId: string | null
-  resolveRefMeta: (id: string) => HumanRefMeta | undefined
-  onJumpRef: (id: string) => void
-  popoverReplyId: string | null
-  setPopoverReplyId: (id: string | null) => void
-  canSend: boolean
-  onClose: () => void
-  onSubmit: (text: string, replyToId: string | null) => Promise<boolean>
-  scrollRef: React.RefObject<HTMLDivElement>
-}) {
-  const { t } = useTranslation()
-  const [draft, setDraft] = useState('')
-  const replyTarget = popoverReplyId ? resolveRefMeta(popoverReplyId) : undefined
-  const lastReplyId = replies[replies.length - 1]?.id
-
-  // 新回复到达时浮层滚到底
-  useEffect(() => {
-    const el = scrollRef.current
-    if (el) el.scrollTop = el.scrollHeight
-  }, [lastReplyId, scrollRef])
-
-  async function handleSend() {
-    const text = draft.trim()
-    if (!text) return
-    setDraft('')
-    const ok = await onSubmit(text, popoverReplyId ?? root.id)
-    if (!ok) setDraft(text)
-  }
-
-  return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center p-6">
-      <button
-        type="button"
-        aria-label={t('rooms.threadTitle')}
-        className="absolute inset-0 cursor-default bg-black/30"
-        onClick={onClose}
-      />
-      <div className="relative flex h-[72vh] w-full max-w-2xl flex-col overflow-hidden rounded-card bg-surface shadow-card">
-        <header className="flex items-center gap-2 border-b border-line px-4 py-3">
-          <MessagesSquare size={15} strokeWidth={1.6} className="text-accent" />
-          <span className="text-sm font-medium">{t('rooms.threadTitle')}</span>
-          <span className="text-xs text-tertiary">
-            {t('rooms.repliesCount', { count: replies.length })}
-          </span>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label={t('rooms.chipCancel')}
-            className="ml-auto rounded-pill p-1 text-tertiary transition-colors hover:bg-muted hover:text-content"
-          >
-            <X size={15} strokeWidth={1.6} />
-          </button>
-        </header>
-        <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
-          <div className="flex flex-col gap-4">
-            <MessageBubble
-              message={root}
-              displayName={resolveName(root, members, personaById)}
-              avatarRef={resolveAvatar(root, personaById, humanAvatar)}
-              personaLabel={personaLabel}
-              highlighted={highlightId === root.id}
-              cardHighlightId={highlightId}
-              replyToName={root.replyToId ? resolveRefMeta(root.replyToId)?.name ?? null : null}
-              resolveRefMeta={resolveRefMeta}
-              onJumpRef={onJumpRef}
-            />
-            {replies.length > 0 ? <div className="border-t border-line" /> : null}
-            {replies.map((m) => (
-              <MessageBubble
-                key={m.id}
-                message={m}
-                displayName={resolveName(m, members, personaById)}
-                avatarRef={resolveAvatar(m, personaById, humanAvatar)}
-                personaLabel={personaLabel}
-                highlighted={highlightId === m.id}
-                cardHighlightId={highlightId}
-                replyToName={m.replyToId ? resolveRefMeta(m.replyToId)?.name ?? null : null}
-                resolveRefMeta={resolveRefMeta}
-                onJumpRef={onJumpRef}
-                canAct={canSend}
-                onReply={() => setPopoverReplyId(m.id)}
-              />
-            ))}
-          </div>
-        </div>
-        <div className="border-t border-line px-4 py-3">
-          {popoverReplyId && replyTarget ? (
-            <div className="mb-2 flex items-center gap-2 rounded-tag bg-muted px-3 py-1.5 text-xs">
-              <ReplyIcon size={13} strokeWidth={1.6} className="shrink-0 text-accent" />
-              <span className="truncate text-secondary">
-                {t('rooms.replyChip', { name: replyTarget.name })}
-              </span>
-              <button
-                type="button"
-                className="ml-auto shrink-0 rounded-pill p-0.5 text-tertiary hover:text-content"
-                aria-label={t('rooms.chipCancel')}
-                onClick={() => setPopoverReplyId(null)}
-              >
-                <X size={13} strokeWidth={1.6} />
-              </button>
-            </div>
-          ) : null}
-          <div className="flex items-end gap-2">
-            <TextArea
-              value={draft}
-              rows={2}
-              disabled={!canSend}
-              placeholder={t('rooms.threadPlaceholder')}
-              onChange={(e) => setDraft(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                  e.preventDefault()
-                  void handleSend()
-                }
-              }}
-            />
-            <Button
-              onClick={() => void handleSend()}
-              disabled={!canSend || draft.trim().length === 0}
-              aria-label={t('rooms.send')}
-              className="h-[38px] w-[38px] !px-0"
-            >
-              <SendHorizontal size={17} strokeWidth={1.5} />
-            </Button>
-          </div>
-        </div>
-      </div>
-    </div>
-  )
-}
-
-/**
- * 推理模型思考区：生成中实时展开（头部"思考中"脉冲），
- * 生成结束自动折叠为一行"思考过程"，可随时点开回看。
- */
-function ThoughtBlock({ reasoning, streaming }: { reasoning: string; streaming: boolean }) {
-  const { t } = useTranslation()
-  const [open, setOpen] = useState(true)
-  const wasStreaming = useRef(streaming)
-  useEffect(() => {
-    if (wasStreaming.current && !streaming) {
-      wasStreaming.current = false
-      setOpen(false)
-    }
-  }, [streaming])
-
-  return (
-    <div className="mb-1.5 rounded-tag border border-line bg-muted/70 no-underline">
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-xs text-secondary transition-colors hover:text-content"
-      >
-        {streaming ? (
-          <Brain size={13} strokeWidth={1.5} className="animate-pulse text-accent" />
-        ) : (
-          <ChevronDown
-            size={13}
-            strokeWidth={1.5}
-            className={cn('transition-transform duration-[180ms]', open ? '' : '-rotate-90')}
-          />
-        )}
-        <span>{streaming ? t('rooms.thinking') : t('rooms.thought')}</span>
-        {streaming ? <span className="animate-pulse text-accent">▍</span> : null}
-      </button>
-      {open ? (
-        <div className="max-h-72 overflow-y-auto px-2.5 pb-2 text-[12.5px] leading-relaxed text-tertiary [&_.md-body]:leading-relaxed">
-          <Markdown text={reasoning} />
-        </div>
-      ) : null}
-    </div>
-  )
-}
-
-function resolveName(
-  m: MessageDto,
-  members: RoomMemberDto[],
-  personaById: Map<string, { name: string }>,
-): string {
-  if (m.senderKind === 'human') {
-    return members.find((x) => x.userId === m.senderId)?.displayName ?? ''
-  }
-  if (m.personaId) {
-    return (
-      members.find((x) => x.personaId === m.personaId)?.displayName ??
-      personaById.get(m.personaId)?.name ??
-      ''
-    )
-  }
-  return ''
-}
-
-function resolveAvatar(
-  m: MessageDto,
-  personaById: Map<string, { avatarRef: string | null }>,
-  humanAvatar: string | null,
-): string | null {
-  if (m.senderKind === 'human') return humanAvatar
-  if (m.personaId) return personaById.get(m.personaId)?.avatarRef ?? null
-  return null
 }

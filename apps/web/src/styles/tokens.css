@@ -115,6 +115,25 @@
     border-color: var(--color-border);
   }
 
+  /* 所有可点击交互统一显示小手；禁用态恢复默认 */
+  button:not(:disabled),
+  select:not(:disabled),
+  a[href],
+  [role='button']:not([aria-disabled='true']),
+  [role='radio']:not([aria-disabled='true']),
+  label[for],
+  summary,
+  input[type='checkbox'],
+  input[type='radio'] {
+    cursor: pointer;
+  }
+
+  button:disabled,
+  select:disabled,
+  [aria-disabled='true'] {
+    cursor: default;
+  }
+
   :focus-visible {
     outline: 2px solid var(--color-accent);
     outline-offset: 2px;

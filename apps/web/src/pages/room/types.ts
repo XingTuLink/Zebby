@@ -1,0 +1,29 @@
+import type { MessageDto } from '@zebby/shared'
+import type { LucideIcon } from 'lucide-react'
+
+export type PresenceMap = Record<string, 'online' | 'offline' | 'typing' | 'reconnecting'>
+
+/** 右侧功能栏可展开的面板 */
+export type RightTab = 'board' | 'seats' | 'summary' | 'decisions'
+
+export type SeatRole = 'facilitator' | 'clerk' | 'draftsperson'
+
+/** 发言边界合并后的进出贴条（仅本会话内展示，审计真相在服务端事件流） */
+export interface RoomNotice {
+  key: string
+  at: number
+  joins: string[]
+  leaves: string[]
+}
+
+export type TimelineNode =
+  | { kind: 'msg'; msg: MessageDto }
+  | { kind: 'notice'; notice: RoomNotice }
+
+/** 右栏页签定义 */
+export interface RailTab {
+  key: RightTab
+  icon: LucideIcon
+  label: string
+  badge?: number
+}
