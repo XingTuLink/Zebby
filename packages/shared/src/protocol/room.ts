@@ -75,12 +75,27 @@ export type RoomList = z.infer<typeof roomListSchema>
 
 /* ------------------------------ 创建 / 修改 ------------------------------ */
 
+/**
+ * 会议房职能席位指派：键为席位，值为在席分身 id（须包含在 personaIds 内）。
+ * 同一个分身最多占一个席位；未指派的席位留空（职能块不执行、边界播报/起草不触发）。
+ */
+export const seatRolesInputSchema = z
+  .object({
+    facilitator: z.string().min(1).nullable().optional(),
+    clerk: z.string().min(1).nullable().optional(),
+    draftsperson: z.string().min(1).nullable().optional(),
+  })
+  .strict()
+export type SeatRolesInput = z.infer<typeof seatRolesInputSchema>
+
 export const roomCreateSchema = z
   .object({
     title: z.string().trim().min(1).max(ROOM_TITLE_MAX),
     mode: roomModeSchema.default('free'),
     /** 入座分身 id 列表（须为未归档分身） */
     personaIds: z.array(z.string().min(1)).max(50).default([]),
+    /** 会议房职能席位（仅 mode=meeting 生效） */
+    seatRoles: seatRolesInputSchema.optional(),
     budgetTokens: z.number().int().positive().nullable().optional(),
     budgetCost: z.number().positive().nullable().optional(),
     maxRounds: z.number().int().positive().nullable().optional(),
@@ -104,6 +119,12 @@ export const roomPatchSchema = z
   })
   .strict()
 export type RoomPatch = z.infer<typeof roomPatchSchema>
+
+/** PATCH /api/rooms/:id/members/:memberId；null=卸任（普通在席分身） */
+export const roomMemberSeatPatchSchema = z
+  .object({ seatRole: seatRoleSchema.nullable() })
+  .strict()
+export type RoomMemberSeatPatch = z.infer<typeof roomMemberSeatPatchSchema>
 
 /** 房间详情：元信息 + 在线席位 */
 export const roomDetailDtoSchema = z.object({

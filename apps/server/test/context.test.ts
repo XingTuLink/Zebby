@@ -1,0 +1,210 @@
+import { describe, expect, test, afterEach } from 'bun:test'
+import { rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { createRepositories, openDatabase, type OpenedDatabase } from '@zebby/db'
+import { buildPersonaContext } from '../src/speech/context.js'
+
+let opened: OpenedDatabase | null = null
+let dbPath = ''
+
+afterEach(() => {
+  opened?.close()
+  opened = null
+  for (const suffix of ['', '-wal', '-shm']) {
+    try {
+      rmSync(dbPath + suffix, { force: true })
+    } catch {
+      // Windows 句柄延迟：忽略
+    }
+  }
+})
+
+function setup(mode: 'free' | 'meeting') {
+  dbPath = join(tmpdir(), `zebby-ctx-${randomUUID()}.db`)
+  opened = openDatabase({ path: dbPath })
+  const repos = createRepositories(opened.db)
+  const ws = repos.workspaces.create({ name: '本地' })
+  const cfg = repos.modelConfigs.create({
+    workspaceId: ws.id,
+    name: 'cfg',
+    protocol: 'ollama',
+    baseUrl: 'http://127.0.0.1:11434',
+    modelName: 'm',
+  })
+  const room = repos.rooms.create({
+    workspaceId: ws.id,
+    title: '评审室',
+    mode,
+    createdBy: 'local',
+  })
+  const persona = repos.personas.create({
+    workspaceId: ws.id,
+    modelConfigId: cfg.id,
+    name: '刺刺',
+    personality: '尖锐质疑',
+  })
+  const humanSeat = repos.roomMembers.create({
+    roomId: room.id,
+    memberKind: 'human',
+    userId: 'local',
+    displayName: '栈上月明',
+    costOwnerKind: 'config',
+    costOwnerRef: cfg.id,
+  })
+  const personaSeat = repos.roomMembers.create({
+    roomId: room.id,
+    memberKind: 'persona',
+    personaId: persona.id,
+    displayName: '刺刺',
+    costOwnerKind: 'config',
+    costOwnerRef: cfg.id,
+  })
+
+  function say(
+    who: 'human' | 'persona',
+    text: string,
+    extra: {
+      pinned?: boolean
+      status?: 'done' | 'streaming'
+      at?: number
+    } = {},
+  ) {
+    const row = repos.messages.create({
+      roomId: room.id,
+      senderKind: who,
+      senderId: who === 'human' ? 'local' : persona.id,
+      personaId: who === 'persona' ? persona.id : null,
+      type: 'text',
+      payloadJson: JSON.stringify({ type: 'text', text }),
+      status: extra.status ?? 'done',
+      searchText: text,
+      ...(extra.at !== undefined ? { createdAt: new Date(extra.at) } : {}),
+    })
+    if (extra.pinned) repos.messages.setPinned(row.id, true)
+    return row
+  }
+
+  return { repos, room, persona, humanSeat, personaSeat, say, ws, cfg }
+}
+
+describe('ContextBuilder 双轨', () => {
+  test('自由模式：只有核心层 + 窗口原文，不含钉住/看板区块', () => {
+    const { repos, room, persona, say } = setup('free')
+    say('human', '先说一句')
+    const pinned = say('persona', '被钉的关键结论', { pinned: true })
+
+    const msgs = buildPersonaContext(repos, room, persona, Date.now())
+    const joined = msgs.map((m) => m.content).join('\n')
+    expect(joined).toContain('先说一句')
+    expect(joined).toContain(pinned.id)
+    expect(joined).not.toContain('【钉住发言')
+    expect(joined).not.toContain('【待决看板】')
+    // 自由模式不注入真人逐字保护（压缩规则仅会议轨需要）
+    expect(joined).not.toContain('真人发言是逐字证据')
+  })
+
+  test('会议模式：看板入情境区块；钉住原文独立区块且不与窗口重复', () => {
+    const { repos, room, persona, say } = setup('meeting')
+    // 造 35 条把首条挤出 30 条窗口
+    const old = say('human', '关键数字：QPS 上限 800，这是底线')
+    repos.messages.setPinned(old.id, true)
+    for (let i = 0; i < 35; i++) say('human', `讨论第 ${i} 轮`)
+    const recentPinned = say('persona', '最近钉的一条：结论 A', { pinned: true })
+    repos.boardItems.create({
+      roomId: room.id,
+      content: '会后补压测报告',
+      raisedBy: 'host',
+      assigneeKind: 'account',
+      assigneeRef: null,
+    })
+
+    const msgs = buildPersonaContext(repos, room, persona, Date.now() + 10, {
+      currentSpeakOrder: [persona.id],
+    })
+    const joined = msgs.map((m) => m.content).join('\n')
+
+    // 滑出窗口的钉住原文仍逐字在场
+    expect(joined).toContain('QPS 上限 800')
+    expect(joined).toContain('钉住发言')
+    // 看板与队列
+    expect(joined).toContain('待决看板')
+    expect(joined).toContain('补压测报告')
+    expect(joined).toContain('发言队列')
+    expect(joined).toContain('刺刺')
+
+    // 钉住项不在窗口区块重复：整条历史行只出现一次
+    const occurrences = msgs
+      .map((m) => m.content.split('\n'))
+      .flat()
+      .filter((line) => line.includes(`[${recentPinned.id}]`)).length
+    expect(occurrences).toBe(1)
+    // 老钉住只在钉住区块（已被挤出窗口）
+    expect(joined).toContain(recentPinned.id)
+  })
+
+  test('物理隔离：triggerTs 之后的消息与 streaming 消息不可见', () => {
+    const { repos, room, persona, say } = setup('meeting')
+    say('human', '触发前的发言', { at: 1000 })
+    const cutTs = 2000
+    say('persona', '触发后的同批分身发言', { at: 3000 })
+    say('human', '流式真人话', { status: 'streaming', at: 1500 })
+
+    const joined = buildPersonaContext(repos, room, persona, cutTs)
+      .map((m) => m.content)
+      .join('\n')
+    expect(joined).toContain('触发前的发言')
+    expect(joined).not.toContain('触发后的同批分身发言')
+    expect(joined).not.toContain('流式真人话')
+  })
+
+  test('摘要版本经指针注入，并声明原文优先', () => {
+    const { repos, room, persona, say } = setup('meeting')
+    say('human', '讨论')
+    repos.summaryVersions.createVersion({
+      roomId: room.id,
+      source: 'auto',
+      bodyJson: JSON.stringify({
+        facts: ['已确认：暂无'],
+        disagreements: [],
+        openQuestions: [],
+      }),
+      createdBy: 'clerk',
+    })
+
+    const joined = buildPersonaContext(repos, room, persona, Date.now())
+      .map((m) => m.content)
+      .join('\n')
+    expect(joined).toContain('当前会议摘要')
+    expect(joined).toContain('已确认：暂无')
+  })
+
+  test('职能层 prompt 仅注入给坐对应职能席的分身', () => {
+    const { repos, room, ws, cfg, persona, say } = setup('meeting')
+    const fac = repos.personas.create({ workspaceId: ws.id, modelConfigId: cfg.id, name: '点点' })
+    repos.roomMembers.create({
+      roomId: room.id,
+      memberKind: 'persona',
+      personaId: fac.id,
+      displayName: '点点',
+      seatRole: 'facilitator',
+      costOwnerKind: 'config',
+      costOwnerRef: cfg.id,
+    })
+    say('human', '开始讨论')
+
+    const facCtx = buildPersonaContext(repos, room, fac, Date.now())
+      .map((m) => m.content)
+      .join('\n')
+    expect(facCtx).toContain('你的会议职能')
+    expect(facCtx).toContain('zebby-fac')
+    expect(facCtx).toContain('correct_bias')
+
+    // 同室无职能席位的分身不注入职能层
+    const plainCtx = buildPersonaContext(repos, room, persona, Date.now())
+      .map((m) => m.content)
+      .join('\n')
+    expect(plainCtx).not.toContain('zebby-fac')
+  })
+})

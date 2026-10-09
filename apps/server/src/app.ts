@@ -6,11 +6,16 @@ import {
   HISTORY_LIMIT_DEFAULT,
   PROTOCOL_VERSION,
   avatarAssetSchema,
+  boardCreateRequestSchema,
+  boardPatchRequestSchema,
+  decisionListResponseSchema,
+  decisionObjectionRequestSchema,
   healthResponseSchema,
   historyQuerySchema,
   abortRequestSchema,
   invokeRequestSchema,
   messageCreateSchema,
+  messagePinRequestSchema,
   modelConfigCreateSchema,
   modelConfigPatchSchema,
   modelProbeResultSchema,
@@ -18,7 +23,9 @@ import {
   personaPatchSchema,
   profileUpdateSchema,
   roomCreateSchema,
+  roomMemberSeatPatchSchema,
   roomPatchSchema,
+  summaryManualEditRequestSchema,
   type MessageRef,
 } from '@zebby/shared'
 import {
@@ -37,6 +44,8 @@ import {
 } from './assets.js'
 import { DEFAULT_WORKSPACE_ID, LOCAL_PROFILE_ID } from './domain.js'
 import {
+  toBoardItemDto,
+  loadDecisionDto,
   toMessageDto,
   toModelConfigDto,
   toPersonaDto,
@@ -44,9 +53,12 @@ import {
   toRoomDto,
   toRoomMemberDto,
   toRoomSummaryDto,
+  toSummaryVersionDto,
 } from './serializers.js'
 import type { RoomSessionManager } from './session/room-session.js'
 import type { InvokeService, InvokeTarget } from './speech/invoke.js'
+import type { SummaryService } from './speech/summarize.js'
+import type { DraftService } from './speech/decision.js'
 
 export interface AppDeps {
   repos: Repositories
@@ -56,6 +68,10 @@ export interface AppDeps {
   manager?: RoomSessionManager
   /** 发言主链路服务；缺失时 invoke 路由返回 503 */
   invoker?: InvokeService
+  /** 会议压缩服务；缺失时摘要触发返回 503 */
+  summarizer?: SummaryService
+  /** 决议起草服务；缺失时起草路由返回 503 */
+  drafter?: DraftService
 }
 
 type EnvelopeDetail = unknown
@@ -93,7 +109,7 @@ async function readJson(c: Context): Promise<unknown> {
   }
 }
 
-export function createApp({ repos, cipher, avatarsDir, manager, invoker }: AppDeps): Hono {
+export function createApp({ repos, cipher, avatarsDir, manager, invoker, summarizer, drafter }: AppDeps): Hono {
   const app = new Hono()
 
   app.onError((err, c) => {
@@ -302,15 +318,37 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker }: AppDe
       return p
     })
 
+    // 会议房职能席位：只接受已入座分身，且同一分身最多占一席
+    const seatRoles = new Map<string, 'facilitator' | 'clerk' | 'draftsperson'>()
+    if (d.mode === 'meeting' && d.seatRoles) {
+      for (const [role, pid] of Object.entries(d.seatRoles) as Array<
+        ['facilitator' | 'clerk' | 'draftsperson', string | null | undefined]
+      >) {
+        if (!pid) continue
+        if (!personas.some((p) => p.id === pid)) {
+          throw new ResponseError(400, 'seat_persona_not_seated', 'room.badRequest')
+        }
+        if (seatRoles.has(pid)) {
+          throw new ResponseError(400, 'seat_persona_conflict', 'room.badRequest')
+        }
+        seatRoles.set(pid, role)
+      }
+    }
+    const personaSeat = (role: 'facilitator' | 'clerk' | 'draftsperson') =>
+      [...seatRoles.entries()].find(([, r]) => r === role)?.[0] ?? null
+    const facilitatorPersonaId = personaSeat('facilitator')
+    const clerkPersonaId = personaSeat('clerk')
+    const draftspersonPersonaId = personaSeat('draftsperson')
+
     const room = repos.rooms.create({
       workspaceId: DEFAULT_WORKSPACE_ID,
       title: d.title,
       mode: d.mode,
       template: null,
-      enabledClerk: false,
-      enabledFacilitator: false,
-      enabledDraftsperson: false,
-      facilitatorPersonaId: null,
+      enabledClerk: clerkPersonaId !== null,
+      enabledFacilitator: facilitatorPersonaId !== null,
+      enabledDraftsperson: draftspersonPersonaId !== null,
+      facilitatorPersonaId,
       budgetTokens: d.budgetTokens ?? null,
       budgetCost: d.budgetCost ?? null,
       maxRounds: d.maxRounds ?? null,
@@ -340,7 +378,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker }: AppDe
           personaId: p.id,
           userId: null,
           displayName: p.name,
-          seatRole: null,
+          seatRole: seatRoles.get(p.id) ?? null,
           isTempVisitor: false,
           online: false,
           costOwnerKind: 'config',
@@ -401,6 +439,37 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker }: AppDe
     return c.json({ room: toRoomDto(updated), members: detailMembers(room.id) })
   })
 
+  // 会议房职能席位调整：仅分身在席成员可被指派；同房同席唯一，改派自动卸任前任
+  app.patch('/api/rooms/:id/members/:memberId', async (c) => {
+    const room = requireRoom(c.req.param('id'))
+    if (room.mode !== 'meeting') {
+      throw new ResponseError(409, 'not_meeting_room', 'error.badRequest')
+    }
+    const member = repos.roomMembers.get(c.req.param('memberId'))
+    if (!member || member.roomId !== room.id || member.leftAt) {
+      throw new ResponseError(404, 'not_found', 'error.notFound')
+    }
+    if (member.memberKind !== 'persona') {
+      throw new ResponseError(400, 'human_seat_unsupported', 'error.badRequest')
+    }
+    const parsed = roomMemberSeatPatchSchema.safeParse(await readJson(c))
+    if (!parsed.success) {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
+    }
+    const updated = repos.roomMembers.assignSeatRole(room.id, member.id, parsed.data.seatRole)
+    // 房间职能开关与主持人指针随席位同步（其余链路以成员 seatRole 为准）
+    const members = repos.roomMembers.listByRoom(room.id)
+    repos.rooms.patch(room.id, {
+      enabledFacilitator: members.some((m) => m.seatRole === 'facilitator'),
+      enabledClerk: members.some((m) => m.seatRole === 'clerk'),
+      enabledDraftsperson: members.some((m) => m.seatRole === 'draftsperson'),
+      facilitatorPersonaId:
+        members.find((m) => m.seatRole === 'facilitator')?.personaId ?? null,
+    })
+    manager?.broadcastRoomUpdated(room.id)
+    return c.json({ member: toRoomMemberDto(updated!) })
+  })
+
   app.get('/api/rooms/:id/messages', (c) => {
     const room = requireRoom(c.req.param('id'))
     const parsed = historyQuerySchema.safeParse(c.req.query())
@@ -431,6 +500,211 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker }: AppDe
       root: toMessageDto(root),
       replies: repos.messages.listThread(room.id, rootId, THREAD_LIMIT).map(toMessageDto),
     })
+  })
+
+  // ------------------------------- 待决看板 -------------------------------
+
+  app.get('/api/rooms/:id/board', (c) => {
+    const room = requireRoom(c.req.param('id'))
+    const items = repos.boardItems.listByRoom(room.id)
+    return c.json({ items: items.map(toBoardItemDto) })
+  })
+
+  app.post('/api/rooms/:id/board', async (c) => {
+    const room = requireRoom(c.req.param('id'))
+    if (room.status !== 'open') {
+      throw new ResponseError(409, 'room_not_open', 'room.notOpen')
+    }
+    const parsed = boardCreateRequestSchema.safeParse(await readJson(c))
+    if (!parsed.success) {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
+    }
+    const d = parsed.data
+    const members = repos.roomMembers.listByRoom(room.id)
+    const me = members.find((m) => m.userId === LOCAL_PROFILE_ID)
+    if (!me) throw new ResponseError(409, 'not_a_member', 'room.refInvalid')
+
+    if (d.sourceMessageId) {
+      const source = repos.messages.get(d.sourceMessageId)
+      if (!source || source.roomId !== room.id) {
+        throw new ResponseError(400, 'ref_invalid', 'room.refInvalid')
+      }
+    }
+    if (d.assigneeKind === 'account' && !members.some((m) => m.id === d.assigneeRef)) {
+      throw new ResponseError(400, 'assignee_invalid', 'error.badRequest')
+    }
+    if (
+      d.assigneeKind === 'seat_role' &&
+      !['facilitator', 'clerk', 'draftsperson'].includes(d.assigneeRef!)
+    ) {
+      throw new ResponseError(400, 'assignee_invalid', 'error.badRequest')
+    }
+
+    const row = repos.boardItems.create({
+      roomId: room.id,
+      content: d.content,
+      sourceMessageId: d.sourceMessageId ?? null,
+      raisedBy: me.id,
+      status: 'pending',
+      assigneeKind: d.assigneeKind ?? null,
+      assigneeRef: d.assigneeRef ?? null,
+    })
+    manager?.get(room.id)?.emitBoard()
+    return c.json(toBoardItemDto(row), 201)
+  })
+
+  app.patch('/api/rooms/:id/board/:itemId', async (c) => {
+    const room = requireRoom(c.req.param('id'))
+    const parsed = boardPatchRequestSchema.safeParse(await readJson(c))
+    if (!parsed.success) {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
+    }
+    const item = repos.boardItems.get(c.req.param('itemId'))
+    if (!item || item.roomId !== room.id) {
+      throw new ResponseError(404, 'not_found', 'error.notFound')
+    }
+    const d = parsed.data
+    if (
+      d.assigneeKind === 'account' &&
+      !repos.roomMembers.listByRoom(room.id).some((m) => m.id === d.assigneeRef)
+    ) {
+      throw new ResponseError(400, 'assignee_invalid', 'error.badRequest')
+    }
+    const row = repos.boardItems.patch(item.id, {
+      ...(d.status !== undefined ? { status: d.status } : {}),
+      ...(d.status === 'decided' ? { decidedAt: new Date() } : {}),
+      ...(d.note !== undefined ? { note: d.note } : {}),
+      ...(d.assigneeKind !== undefined
+        ? { assigneeKind: d.assigneeKind, assigneeRef: d.assigneeRef }
+        : {}),
+    })
+    manager?.get(room.id)?.emitBoard()
+    return c.json(toBoardItemDto(row!))
+  })
+
+  // ------------------------------- 会议摘要 -------------------------------
+
+  app.get('/api/rooms/:id/summary', (c) => {
+    const room = requireRoom(c.req.param('id'))
+    const current = repos.summaryVersions.getCurrent(room.id)
+    return c.json({ current: current ? toSummaryVersionDto(current) : null })
+  })
+
+  // 手动触发一次压缩（仍由秘书/主持人模型产出，source=auto）
+  app.post('/api/rooms/:id/summary/refresh', async (c) => {
+    const room = requireRoom(c.req.param('id'))
+    if (room.status !== 'open') {
+      throw new ResponseError(409, 'room_not_open', 'room.notOpen')
+    }
+    if (!summarizer) return errorEnvelope(c, 503, 'summary_unavailable', 'error.internal')
+    const row = await summarizer.compress(room)
+    if (!row) {
+      // 无可用模型（无分身）或产出两次校验失败：后者已广播 summary.failed
+      throw new ResponseError(503, 'summary_failed', 'error.internal')
+    }
+    return c.json(toSummaryVersionDto(row), 201)
+  })
+
+  // 房主直接编辑摘要：保存即新版本，立即成为后续 AI 上下文（不变量 2）
+  app.put('/api/rooms/:id/summary', async (c) => {
+    const room = requireRoom(c.req.param('id'))
+    const parsed = summaryManualEditRequestSchema.safeParse(await readJson(c))
+    if (!parsed.success) {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
+    }
+    if (!summarizer) return errorEnvelope(c, 503, 'summary_unavailable', 'error.internal')
+    const row = summarizer.saveManualEdit(room, parsed.data.body)
+    return c.json(toSummaryVersionDto(row))
+  })
+
+  // ------------------------------- 决议 -------------------------------
+
+  const requireDecision = (room: RoomRow, decisionId: string) => {
+    const row = repos.decisions.get(decisionId)
+    if (!row || row.roomId !== room.id) {
+      throw new ResponseError(404, 'not_found', 'error.notFound')
+    }
+    return row
+  }
+
+  /** 惰性结算：异议窗口到期后由 draft 落为 consensus/partial_consensus */
+  const settleDecision = (row: ReturnType<typeof requireDecision>) => {
+    if (row.status === 'signed' || !row.windowExpiresAt) return row
+    if (row.windowExpiresAt.getTime() > Date.now()) return row
+    const status = repos.decisions.countObjections(row.id) > 0 ? 'partial_consensus' : 'consensus'
+    return status === row.status ? row : repos.decisions.patch(row.id, { status })!
+  }
+
+  const emitDecisionUpdated = (roomId: string, decisionId: string, status: string) => {
+    manager?.sink(roomId).emit('decision.updated', { decisionId, status })
+  }
+
+  app.get('/api/rooms/:id/decisions', (c) => {
+    const room = requireRoom(c.req.param('id'))
+    const decisions = repos.decisions
+      .listByRoom(room.id)
+      .map((d) => loadDecisionDto(repos, settleDecision(d), room.id))
+    return c.json(decisionListResponseSchema.parse({ decisions }))
+  })
+
+  // 房主确认起草：调起草人模型产出草案，进入异议窗口（草案同时上墙）
+  app.post('/api/rooms/:id/decisions/draft', async (c) => {
+    const room = requireRoom(c.req.param('id'))
+    if (room.status !== 'open' || room.mode !== 'meeting') {
+      throw new ResponseError(409, 'room_not_meeting', 'room.notOpen')
+    }
+    if (!drafter) return errorEnvelope(c, 503, 'draft_unavailable', 'error.internal')
+    const row = await drafter.draft(room)
+    if (!row) throw new ResponseError(503, 'draft_failed', 'error.internal')
+    return c.json(loadDecisionDto(repos, row, room.id), 201)
+  })
+
+  // 提出异议：原文逐字保留；窗口关闭/已签字则拒绝
+  app.post('/api/rooms/:id/decisions/:decisionId/objections', async (c) => {
+    const room = requireRoom(c.req.param('id'))
+    const current = settleDecision(requireDecision(room, c.req.param('decisionId')))
+    if (room.status !== 'open') {
+      throw new ResponseError(409, 'room_not_open', 'room.notOpen')
+    }
+    if (current.status === 'signed') {
+      throw new ResponseError(409, 'decision_signed', 'error.badRequest')
+    }
+    if (!current.windowExpiresAt || current.windowExpiresAt.getTime() <= Date.now()) {
+      throw new ResponseError(409, 'objection_window_closed', 'error.badRequest')
+    }
+    const parsed = decisionObjectionRequestSchema.safeParse(await readJson(c))
+    if (!parsed.success) {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
+    }
+    repos.decisions.addObjection({
+      decisionId: current.id,
+      raiserKind: 'human',
+      raiserId: LOCAL_PROFILE_ID,
+      content: parsed.data.content,
+      createdAt: new Date(),
+    })
+    const updated = repos.decisions.patch(current.id, { status: 'partial_consensus' })!
+    emitDecisionUpdated(room.id, updated.id, updated.status)
+    return c.json(loadDecisionDto(repos, updated, room.id), 201)
+  })
+
+  // 房主签字归档：立即关闭异议窗口；存在异议的决议带异议原文归档，分歧不得写成共识
+  app.post('/api/rooms/:id/decisions/:decisionId/sign', (c) => {
+    const room = requireRoom(c.req.param('id'))
+    const current = settleDecision(requireDecision(room, c.req.param('decisionId')))
+    if (current.status === 'signed') {
+      throw new ResponseError(409, 'decision_signed', 'error.badRequest')
+    }
+    const now = new Date()
+    const updated = repos.decisions.patch(current.id, {
+      windowExpiresAt: now,
+      status: 'signed',
+      signedBy: LOCAL_PROFILE_ID,
+      signedAt: now,
+    })!
+    // 窗口期间的异议原文始终保留在异议列表中，部分共识由 objections.length 呈现
+    emitDecisionUpdated(room.id, updated.id, updated.status)
+    return c.json(loadDecisionDto(repos, updated, room.id))
   })
 
   app.post('/api/rooms/:id/messages', async (c) => {
@@ -503,12 +777,38 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker }: AppDe
         const me = repos.roomMembers
           .listByRoom(room.id)
           .find((m) => m.userId === LOCAL_PROFILE_ID)
-        if (me) session.setTyping(me.id, false)
+        if (me) {
+          session.setTyping(me.id, false)
+          // 发言即收回举手
+          session.clearHand(me.id)
+        }
       }
       return c.json(toMessageDto(row), 201)
     } catch (err) {
       throw mapConstraint(err)
     }
+  })
+
+  // 钉住/取消钉住关键发言：仅本室房主（单机版即本机真人）；钉住项不参与压缩
+  app.post('/api/rooms/:id/messages/:messageId/pin', async (c) => {
+    const room = requireRoom(c.req.param('id'))
+    const parsed = messagePinRequestSchema.safeParse(await readJson(c))
+    if (!parsed.success) {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
+    }
+    const target = repos.messages.get(c.req.param('messageId'))
+    if (!target || target.roomId !== room.id) {
+      throw new ResponseError(404, 'not_found', 'error.notFound')
+    }
+    if (target.status !== 'done' || (target.type !== 'text' && target.type !== 'quote')) {
+      throw new ResponseError(409, 'pin_not_allowed', 'error.badRequest')
+    }
+    const row = repos.messages.setPinned(target.id, parsed.data.pinned)
+    manager?.sink(room.id).emit('message.pinned', {
+      messageId: target.id,
+      pinned: parsed.data.pinned,
+    })
+    return c.json(toMessageDto(row!))
   })
 
   app.post('/api/rooms/:id/invoke', async (c) => {

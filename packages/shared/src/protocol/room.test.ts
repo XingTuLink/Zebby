@@ -19,6 +19,30 @@ test('roomCreate 补默认值且拒绝多余字段', () => {
   expect(roomCreateSchema.safeParse({ title: '' }).success).toBe(false)
 })
 
+test('roomCreate 会议房接受 seatRoles，未知席位/空 id 被拒', () => {
+  const ok = roomCreateSchema.parse({
+    title: '会议',
+    mode: 'meeting',
+    personaIds: ['p1', 'p2'],
+    seatRoles: { facilitator: 'p1', clerk: 'p2', draftsperson: null },
+  })
+  expect(ok.seatRoles).toEqual({ facilitator: 'p1', clerk: 'p2', draftsperson: null })
+  expect(
+    roomCreateSchema.safeParse({
+      title: 'x',
+      mode: 'meeting',
+      seatRoles: { kingmaker: 'p1' },
+    }).success,
+  ).toBe(false)
+  expect(
+    roomCreateSchema.safeParse({
+      title: 'x',
+      mode: 'meeting',
+      seatRoles: { facilitator: '' },
+    }).success,
+  ).toBe(false)
+})
+
 test('roomPatch 只允许 open→closed，不接受 archived', () => {
   expect(roomPatchSchema.parse({ status: 'closed' }).status).toBe('closed')
   expect(roomPatchSchema.safeParse({ status: 'open' }).success).toBe(false)
@@ -57,6 +81,7 @@ const fullMessage = (): MessageDto =>
     type: 'quote',
     payload: { type: 'quote', text: '结论', refs: [{ messageId: 'm0', excerpt: '原文片段' }] },
     status: 'done',
+    pinned: false,
     threadRootId: null,
     replyToId: null,
     tokensIn: 100,

@@ -6,6 +6,10 @@ import { PersonaRepository } from './persona.repo.js'
 import { RoomRepository } from './room.repo.js'
 import { RoomMemberRepository } from './member.repo.js'
 import { MessageRepository } from './message.repo.js'
+import { EventLogRepository } from './event-log.repo.js'
+import { BoardItemRepository } from './board.repo.js'
+import { SummaryVersionRepository } from './summary.repo.js'
+import { DecisionRepository } from './decision.repo.js'
 import { FileAssetRepository } from './asset.repo.js'
 
 export interface Repositories {
@@ -16,6 +20,10 @@ export interface Repositories {
   rooms: RoomRepository
   roomMembers: RoomMemberRepository
   messages: MessageRepository
+  eventLogs: EventLogRepository
+  boardItems: BoardItemRepository
+  summaryVersions: SummaryVersionRepository
+  decisions: DecisionRepository
   fileAssets: FileAssetRepository
 }
 
@@ -28,6 +36,10 @@ export function createRepositories(db: Db): Repositories {
     rooms: new RoomRepository(db),
     roomMembers: new RoomMemberRepository(db),
     messages: new MessageRepository(db),
+    eventLogs: new EventLogRepository(db),
+    boardItems: new BoardItemRepository(db),
+    summaryVersions: new SummaryVersionRepository(db),
+    decisions: new DecisionRepository(db),
     fileAssets: new FileAssetRepository(db),
   }
 }
@@ -39,6 +51,12 @@ export { PersonaRepository, normalizePersonaName } from './persona.repo.js'
 export { RoomRepository } from './room.repo.js'
 export { RoomMemberRepository } from './member.repo.js'
 export { MessageRepository } from './message.repo.js'
+export { EventLogRepository } from './event-log.repo.js'
+export { BoardItemRepository, ACTIVE_BOARD_STATUSES } from './board.repo.js'
+export { SummaryVersionRepository } from './summary.repo.js'
+export type { CreateVersionInput } from './summary.repo.js'
+export { DecisionRepository } from './decision.repo.js'
+export type { EventLogWithRowId, AppendEventInput } from './event-log.repo.js'
 export type { NewMessageInput } from './message.repo.js'
 export { FileAssetRepository } from './asset.repo.js'
 export { UniqueViolationError, ForeignKeyViolationError } from './errors.js'

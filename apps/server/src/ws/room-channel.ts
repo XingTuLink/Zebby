@@ -1,18 +1,23 @@
 import type { Server, ServerWebSocket, WebSocketHandler } from 'bun'
+import { randomUUID } from 'node:crypto'
 import type { Repositories } from '@zebby/db'
 import {
   clientOpSchema,
   type BroadcastEvent,
   type ClientOp,
+  type LifecycleMember,
 } from '@zebby/shared'
 import { RoomSessionManager, type RoomEventSink } from '../session/room-session.js'
 import { LOCAL_PROFILE_ID } from '../domain.js'
-import { toMessageDto, toRoomDto, toRoomMemberDto } from '../serializers.js'
+import { toBoardItemDto, toMessageDto, toRoomDto, toRoomMemberDto } from '../serializers.js'
 
 /** 单连接挂载数据 */
 export interface WSData {
   roomId: string
+  connId: string
   helloed: boolean
+  /** 握手后归属的席位；未握手为 undefined */
+  member?: LifecycleMember
   pingTimer?: ReturnType<typeof setInterval>
 }
 
@@ -46,7 +51,7 @@ export class RoomHub {
   /** HTTP 面升级入口：/ws/room/:roomId；返回 undefined 表示已接管升级 */
   handleUpgrade(req: Request, server: Server<WSData>, roomId: string): Response | undefined {
     if (!roomId) return new Response('room id required', { status: 400 })
-    if (server.upgrade(req, { data: { roomId, helloed: false } satisfies WSData })) {
+    if (server.upgrade(req, { data: { roomId, connId: randomUUID(), helloed: false } satisfies WSData })) {
       return undefined
     }
     return new Response('websocket upgrade failed', { status: 400 })
@@ -82,14 +87,21 @@ export class RoomHub {
             this.onHello(ws, op)
             break
           case 'typing':
-            this.withHumanMember(ws.data.roomId, (memberId) =>
-              this.manager.get(ws.data.roomId)?.setTyping(memberId, op.state),
-            )
+            if (ws.data.member) {
+              this.manager
+                .get(ws.data.roomId)
+                ?.setTyping(ws.data.member.memberId, op.state)
+            }
             break
           case 'raise_hand':
-            this.withHumanMember(ws.data.roomId, (memberId) =>
-              this.manager.get(ws.data.roomId)?.raiseHand(memberId),
-            )
+            if (ws.data.member) {
+              this.manager.get(ws.data.roomId)?.raiseHand(ws.data.member.memberId)
+            }
+            break
+          case 'lower_hand':
+            if (ws.data.member) {
+              this.manager.get(ws.data.roomId)?.lowerHand(ws.data.member.memberId)
+            }
             break
           case 'abort':
             this.onAbort(ws, op)
@@ -104,8 +116,8 @@ export class RoomHub {
       }
     },
 
-    close: (ws) => {
-      this.onLeave(ws)
+    close: (ws, code) => {
+      this.onLeave(ws, code)
     },
   }
 
@@ -125,18 +137,18 @@ export class RoomHub {
 
     this.startHeartbeat(ws)
 
-    // 本地真人上线
-    const member = this.repos.roomMembers
+    // 本地真人上线（引用计数 + 重连宽限由会话统一裁定）
+    const memberRow = this.repos.roomMembers
       .listByRoom(roomId)
       .find((m) => m.userId === LOCAL_PROFILE_ID)
-    if (member) {
-      this.repos.roomMembers.setOnline(member.id, true)
-      this.dispatch(roomId, 'presence', {
-        memberId: member.id,
-        status: 'online',
-        memberKind: 'human',
-        displayName: member.displayName,
-      })
+    if (memberRow) {
+      const member: LifecycleMember = {
+        memberId: memberRow.id,
+        memberKind: memberRow.memberKind,
+        displayName: memberRow.displayName,
+      }
+      ws.data.member = member
+      session.attachConnection(member, ws.data.connId)
     }
 
     const last = op.lastEventId
@@ -162,12 +174,13 @@ export class RoomHub {
           members: this.repos.roomMembers.listByRoom(roomId).map(toRoomMemberDto),
           messages: this.repos.messages.listLatest(roomId, SNAPSHOT_LIMIT).map(toMessageDto),
           threadCounts: this.repos.messages.threadCounts(roomId),
+          board: this.repos.boardItems.listByRoom(roomId).map(toBoardItemDto),
         },
       })
     }
   }
 
-  private onLeave(ws: ServerWebSocket<WSData>): void {
+  private onLeave(ws: ServerWebSocket<WSData>, code: number): void {
     if (ws.data.pingTimer) {
       clearInterval(ws.data.pingTimer)
       ws.data.pingTimer = undefined
@@ -177,17 +190,11 @@ export class RoomHub {
     const channel = this.channels.get(roomId)
     channel?.sockets.delete(ws)
 
-    const member = this.repos.roomMembers
-      .listByRoom(roomId)
-      .find((m) => m.userId === LOCAL_PROFILE_ID)
-    if (member) {
-      this.repos.roomMembers.setOnline(member.id, false)
-      this.dispatch(roomId, 'presence', {
-        memberId: member.id,
-        status: 'offline',
-        memberKind: 'human',
-        displayName: member.displayName,
-      })
+    // 1000 正常关闭 / 1001 端点离开按主动离席；其余关闭码（1006 异常断连等）进重连宽限
+    const abnormal = code !== 1000 && code !== 1001
+    const session = this.manager.get(roomId)
+    if (ws.data.member && session) {
+      session.detachConnection(ws.data.member, ws.data.connId, abnormal)
     }
   }
 
@@ -297,12 +304,5 @@ export class RoomHub {
   private nextId(channel: ChannelRoom): number {
     channel.seq += 1
     return channel.seq
-  }
-
-  private withHumanMember(roomId: string, fn: (memberId: string) => void): void {
-    const member = this.repos.roomMembers
-      .listByRoom(roomId)
-      .find((m) => m.userId === LOCAL_PROFILE_ID)
-    if (member) fn(member.id)
   }
 }

@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto'
-import { and, asc, eq, isNull } from 'drizzle-orm'
+import { and, asc, eq, isNull, ne } from 'drizzle-orm'
 import type { Db } from '../client.js'
 import { roomMembers } from '../schema/index.js'
 import type { NewRoomMember, RoomMemberRow } from './types.js'
 import { rethrowConstraintError } from './errors.js'
+
+type SeatRoleValue = 'facilitator' | 'clerk' | 'draftsperson' | null
 
 export class RoomMemberRepository {
   constructor(private readonly db: Db) {}
@@ -68,5 +70,33 @@ export class RoomMemberRepository {
     } catch (err) {
       rethrowConstraintError(err)
     }
+  }
+
+  /**
+   * 指派/卸任职能席位（一个席位同房仅一人，一个分身最多占一席）。
+   * 事务内：先腾空同房内占该席位的其他人，再把目标成员改到新席位
+   * （同一成员从另一席位改任时，其旧席位随行更新自然释放）。
+   */
+  assignSeatRole(roomId: string, memberId: string, seatRole: SeatRoleValue): RoomMemberRow | null {
+    return this.db.transaction((tx) => {
+      if (seatRole) {
+        tx.update(roomMembers)
+          .set({ seatRole: null })
+          .where(
+            and(
+              eq(roomMembers.roomId, roomId),
+              eq(roomMembers.seatRole, seatRole),
+              ne(roomMembers.id, memberId),
+            ),
+          )
+          .run()
+      }
+      return tx
+        .update(roomMembers)
+        .set({ seatRole })
+        .where(and(eq(roomMembers.id, memberId), eq(roomMembers.roomId, roomId)))
+        .returning()
+        .get()
+    })
   }
 }

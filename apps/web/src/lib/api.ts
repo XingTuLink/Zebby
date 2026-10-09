@@ -1,5 +1,11 @@
 import type {
   AvatarAsset,
+  BoardCreateRequest,
+  BoardItemDto,
+  BoardPatchRequest,
+  DecisionDto,
+  DecisionListResponse,
+  DecisionObjectionRequest,
   InvokeAccepted,
   InvokeRequest,
   MessageDto,
@@ -15,7 +21,11 @@ import type {
   ProfileUpdate,
   RoomCreate,
   RoomDetailDto,
+  RoomMemberDto,
   RoomList,
+  SummaryCurrentResponse,
+  SummaryManualEditRequest,
+  SummaryVersionDto,
   ThreadResponse,
 } from '@zebby/shared'
 
@@ -116,6 +126,15 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify({ status: 'closed' as const }),
     }),
+  setMemberSeat: (
+    roomId: string,
+    memberId: string,
+    seatRole: 'facilitator' | 'clerk' | 'draftsperson' | null,
+  ) =>
+    request<{ member: RoomMemberDto }>(`/api/rooms/${roomId}/members/${memberId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ seatRole }),
+    }),
 
   listMessages: (roomId: string, before?: string) =>
     request<MessagePage>(
@@ -139,6 +158,11 @@ export const api = {
         ...(input.replyToId !== undefined ? { replyToId: input.replyToId } : {}),
       }),
     }),
+  pinMessage: (roomId: string, messageId: string, pinned: boolean) =>
+    request<MessageDto>(`/api/rooms/${roomId}/messages/${messageId}/pin`, {
+      method: 'POST',
+      body: JSON.stringify({ pinned }),
+    }),
   getThread: (roomId: string, rootId: string) =>
     request<ThreadResponse>(`/api/rooms/${roomId}/threads/${encodeURIComponent(rootId)}`),
   invoke: (roomId: string, input: InvokeRequest) =>
@@ -150,5 +174,42 @@ export const api = {
     request<{ aborted: string[] }>(`/api/rooms/${roomId}/abort`, {
       method: 'POST',
       body: JSON.stringify(invokeId ? { invokeId } : {}),
+    }),
+
+  listBoard: (roomId: string) =>
+    request<{ items: BoardItemDto[] }>(`/api/rooms/${roomId}/board`),
+  createBoardItem: (roomId: string, input: BoardCreateRequest) =>
+    request<BoardItemDto>(`/api/rooms/${roomId}/board`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  patchBoardItem: (roomId: string, itemId: string, patch: BoardPatchRequest) =>
+    request<BoardItemDto>(`/api/rooms/${roomId}/board/${itemId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+
+  getSummary: (roomId: string) =>
+    request<SummaryCurrentResponse>(`/api/rooms/${roomId}/summary`),
+  editSummary: (roomId: string, input: SummaryManualEditRequest) =>
+    request<SummaryVersionDto>(`/api/rooms/${roomId}/summary`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    }),
+  refreshSummary: (roomId: string) =>
+    request<SummaryVersionDto>(`/api/rooms/${roomId}/summary/refresh`, { method: 'POST' }),
+
+  listDecisions: (roomId: string) =>
+    request<DecisionListResponse>(`/api/rooms/${roomId}/decisions`),
+  draftDecision: (roomId: string) =>
+    request<DecisionDto>(`/api/rooms/${roomId}/decisions/draft`, { method: 'POST' }),
+  objectDecision: (roomId: string, decisionId: string, input: DecisionObjectionRequest) =>
+    request<DecisionDto>(`/api/rooms/${roomId}/decisions/${decisionId}/objections`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  signDecision: (roomId: string, decisionId: string) =>
+    request<DecisionDto>(`/api/rooms/${roomId}/decisions/${decisionId}/sign`, {
+      method: 'POST',
     }),
 }

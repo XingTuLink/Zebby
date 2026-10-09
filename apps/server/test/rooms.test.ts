@@ -12,6 +12,8 @@ import {
 import { createCipher, type SecretCipher } from '@zebby/model-gateway'
 import { createApp } from '../src/app.js'
 import { ensureDefaults } from '../src/domain.js'
+import { RoomHub } from '../src/ws/room-channel.js'
+import { SummaryService } from '../src/speech/summarize.js'
 import type { Hono } from 'hono'
 
 let opened: OpenedDatabase | null = null
@@ -22,7 +24,15 @@ function setup(): { app: Hono; raw: OpenedDatabase['raw'] } {
   opened = openDatabase({ path: dbPath })
   const repos = createRepositories(opened.db)
   const cipher: SecretCipher = createCipher(Buffer.from('k'.repeat(32)))
-  const app = createApp({ repos, cipher, avatarsDir: join(tmpdir(), `av-${randomUUID()}`) })
+  const hub = new RoomHub(repos)
+  const summarizer = new SummaryService(repos, cipher, hub)
+  const app = createApp({
+    repos,
+    cipher,
+    avatarsDir: join(tmpdir(), `av-${randomUUID()}`),
+    manager: hub.manager,
+    summarizer,
+  })
   ensureDefaults(repos)
   return { app, raw: opened.raw }
 }
@@ -305,6 +315,370 @@ describe('房间消息 REST', () => {
     const roomId = await createRoom(app, '校验')
     expect((await postMessage(app, roomId, '   ')).status).toBe(400)
     expect((await postMessage(app, roomId, 'x'.repeat(20_001))).status).toBe(400)
+  })
+})
+
+describe('待决看板 REST', () => {
+  async function postBoardItem(app: Hono, roomId: string, body: unknown) {
+    return app.request(`/api/rooms/${roomId}/board`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+  }
+
+  test('创建事项：raisedBy 为本机成员；列表可读；指派校验', async () => {
+    const { app } = setup()
+    const roomId = await createRoom(app, '看板')
+
+    // 指派给不存在的成员 → 400
+    const badAssignee = await postBoardItem(app, roomId, {
+      content: 'x',
+      assigneeKind: 'account',
+      assigneeRef: 'nope',
+    })
+    expect(badAssignee.status).toBe(400)
+
+    // 指派给席位职能 → 成功
+    const seatRes = await postBoardItem(app, roomId, {
+      content: '主持人控场',
+      assigneeKind: 'seat_role',
+      assigneeRef: 'facilitator',
+    })
+    expect(seatRes.status).toBe(201)
+    const seatItem: any = await seatRes.json()
+    expect(seatItem.assigneeKind).toBe('seat_role')
+    expect(seatItem.raisedBy).toBeTruthy()
+
+    // 无指派普通事项
+    const plainRes = await postBoardItem(app, roomId, { content: '补充预算数据' })
+    expect(plainRes.status).toBe(201)
+    const plainItem: any = await plainRes.json()
+    expect(plainItem.status).toBe('pending')
+    expect(plainItem.assigneeKind).toBeNull()
+
+    const list: any = await (await app.request(`/api/rooms/${roomId}/board`)).json()
+    expect(list.items).toHaveLength(2)
+    expect(list.items[0].content).toBe('主持人控场')
+
+    // kind/ref 只给一个 → 400
+    const mismatched = await postBoardItem(app, roomId, { content: 'x', assigneeKind: 'account' })
+    expect(mismatched.status).toBe(400)
+  })
+
+  test('更新事项：决定写 decidedAt；他室事项 404', async () => {
+    const { app } = setup()
+    const roomId = await createRoom(app, '看板')
+    const otherId = await createRoom(app, '另一间')
+    const created: any = await (
+      await postBoardItem(app, roomId, { content: '待决议' })
+    ).json()
+
+    const patchRes = await app.request(`/api/rooms/${roomId}/board/${created.id}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ status: 'in_progress' }),
+    })
+    expect(patchRes.status).toBe(200)
+    expect((await patchRes.json() as any).status).toBe('in_progress')
+
+    const decideRes = await app.request(`/api/rooms/${roomId}/board/${created.id}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ status: 'decided', note: '会上拍板' }),
+    })
+    const decided: any = await decideRes.json()
+    expect(decided.status).toBe('decided')
+    expect(decided.decidedAt).toBeGreaterThan(0)
+
+    // 决定后默认列表不再包含
+    const list: any = await (await app.request(`/api/rooms/${roomId}/board`)).json()
+    expect(list.items).toHaveLength(0)
+
+    // 用他室路径访问同一事项 → 404
+    const cross = await app.request(`/api/rooms/${otherId}/board/${created.id}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ note: 'x' }),
+    })
+    expect(cross.status).toBe(404)
+  })
+
+  test('关闭房间后不能新建事项 → 409', async () => {
+    const { app } = setup()
+    const roomId = await createRoom(app, '关')
+    await patchRoom(app, roomId, { status: 'closed' })
+    const res = await postBoardItem(app, roomId, { content: 'x' })
+    expect(res.status).toBe(409)
+  })
+})
+
+describe('发言钉住 REST', () => {
+  test('钉住/取消返回最新消息态；他室消息 404', async () => {
+    const { app } = setup()
+    const roomId = await createRoom(app, '钉')
+    const otherId = await createRoom(app, '另一间')
+    const msg: any = await (await postMessage(app, roomId, '关键结论')).json()
+    expect(msg.pinned).toBe(false)
+
+    const pinRes = await app.request(
+      `/api/rooms/${roomId}/messages/${msg.id}/pin`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ pinned: true }),
+      },
+    )
+    expect(pinRes.status).toBe(200)
+    expect((await pinRes.json() as any).pinned).toBe(true)
+
+    const unpinRes = await app.request(
+      `/api/rooms/${roomId}/messages/${msg.id}/pin`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ pinned: false }),
+      },
+    )
+    expect((await unpinRes.json() as any).pinned).toBe(false)
+
+    // 他室路径 → 404
+    const cross = await app.request(`/api/rooms/${otherId}/messages/${msg.id}/pin`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ pinned: true }),
+    })
+    expect(cross.status).toBe(404)
+
+    // 非法体 → 400
+    const bad = await app.request(`/api/rooms/${roomId}/messages/${msg.id}/pin`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({}),
+    })
+    expect(bad.status).toBe(400)
+  })
+})
+
+describe('会议摘要 REST', () => {
+  test('无摘要 current=null；房主 PUT 编辑立即生效并出版本；坏三段式 400', async () => {
+    const { app } = setup()
+    const roomId = await createRoom(app, '摘要')
+
+    const empty: any = await (await app.request(`/api/rooms/${roomId}/summary`)).json()
+    expect(empty.current).toBeNull()
+
+    const edit = {
+      body: {
+        facts: ['事实 A'],
+        disagreements: [{ party: '甲', claim: '观点一' }],
+        openQuestions: ['问题一'],
+      },
+    }
+    const putRes = await app.request(`/api/rooms/${roomId}/summary`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(edit),
+    })
+    expect(putRes.status).toBe(200)
+    const saved: any = await putRes.json()
+    expect(saved.version).toBe(1)
+    expect(saved.source).toBe('manual')
+    expect(saved.body.facts).toEqual(['事实 A'])
+    expect(saved.createdBy).toBe('local')
+
+    const after: any = await (await app.request(`/api/rooms/${roomId}/summary`)).json()
+    expect(after.current.version).toBe(1)
+
+    // 再编辑 → 新版本
+    const put2 = await app.request(`/api/rooms/${roomId}/summary`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ body: { facts: ['事实 B'], disagreements: [], openQuestions: [] } }),
+    })
+    expect((await put2.json() as any).version).toBe(2)
+
+    const bad = await app.request(`/api/rooms/${roomId}/summary`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ body: { facts: '不是数组' } }),
+    })
+    expect(bad.status).toBe(400)
+  })
+
+  test('无分身可执行压缩时手动 refresh → 503', async () => {
+    const { app } = setup()
+    const roomId = await createRoom(app, '摘要')
+    const res = await app.request(`/api/rooms/${roomId}/summary/refresh`, { method: 'POST' })
+    expect(res.status).toBe(503)
+  })
+})
+
+describe('会议职能席位 REST', () => {
+  async function createMeeting(
+    app: Hono,
+    seatRoles?: Record<string, string | null>,
+    personaIds?: string[],
+  ): Promise<{ roomId: string; members: any[] }> {
+    const res = await app.request('/api/rooms', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        title: '会议房',
+        mode: 'meeting',
+        personaIds,
+        ...(seatRoles ? { seatRoles } : {}),
+      }),
+    })
+    const body: any = await res.json()
+    return { roomId: body.room.id, members: body.members }
+  }
+
+  const patchSeat = (app: Hono, roomId: string, memberId: string, seatRole: string | null) =>
+    app.request(`/api/rooms/${roomId}/members/${memberId}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ seatRole }),
+    })
+
+  test('创建会议房带席位：成员 seatRole 落库，房间职能开关与主持人指针同步', async () => {
+    const { app } = setup()
+    const a = await createPersona(app, '阿主')
+    const b = await createPersona(app, '阿书')
+    const c = await createPersona(app, '阿草')
+    const { roomId, members } = await createMeeting(
+      app,
+      { facilitator: a.personaId, clerk: b.personaId, draftsperson: c.personaId },
+      [a.personaId, b.personaId, c.personaId],
+    )
+    const seatOf = (pid: string) => members.find((m) => m.personaId === pid)?.seatRole
+    expect(seatOf(a.personaId)).toBe('facilitator')
+    expect(seatOf(b.personaId)).toBe('clerk')
+    expect(seatOf(c.personaId)).toBe('draftsperson')
+
+    const detail: any = await (await app.request(`/api/rooms/${roomId}`)).json()
+    expect(detail.room.enabledFacilitator).toBe(true)
+    expect(detail.room.enabledClerk).toBe(true)
+    expect(detail.room.enabledDraftsperson).toBe(true)
+    expect(detail.room.facilitatorPersonaId).toBe(a.personaId)
+  })
+
+  test('同一分身占两个席位 → 400；指派未入座分身 → 400', async () => {
+    const { app } = setup()
+    const a = await createPersona(app, '阿主')
+    const b = await createPersona(app, '阿书')
+
+    const conflict = await app.request('/api/rooms', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        title: '冲突房',
+        mode: 'meeting',
+        personaIds: [a.personaId],
+        seatRoles: { facilitator: a.personaId, clerk: a.personaId },
+      }),
+    })
+    expect(conflict.status).toBe(400)
+    expect((await conflict.json() as any).error.code).toBe('seat_persona_conflict')
+
+    const notSeated = await app.request('/api/rooms', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        title: '空席位房',
+        mode: 'meeting',
+        personaIds: [a.personaId],
+        seatRoles: { facilitator: b.personaId },
+      }),
+    })
+    expect(notSeated.status).toBe(400)
+    expect((await notSeated.json() as any).error.code).toBe('seat_persona_not_seated')
+  })
+
+  test('自由房带 seatRoles 不生效（全部无席位）', async () => {
+    const { app } = setup()
+    const a = await createPersona(app, '阿闲')
+    const res = await app.request('/api/rooms', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        title: '自由房',
+        mode: 'free',
+        personaIds: [a.personaId],
+        seatRoles: { facilitator: a.personaId },
+      }),
+    })
+    expect(res.status).toBe(201)
+    const body: any = await res.json()
+    expect(body.room.mode).toBe('free')
+    expect(body.members.find((m: any) => m.personaId === a.personaId).seatRole).toBeNull()
+    expect(body.room.enabledFacilitator).toBe(false)
+  })
+
+  test('PATCH 改派：同席唯一自动卸任前任；分身可改任；卸任 null 生效', async () => {
+    const { app } = setup()
+    const a = await createPersona(app, '阿主')
+    const b = await createPersona(app, '阿二')
+    const { roomId, members } = await createMeeting(
+      app,
+      { facilitator: a.personaId },
+      [a.personaId, b.personaId],
+    )
+    const memberA = members.find((m: any) => m.personaId === a.personaId)
+    const memberB = members.find((m: any) => m.personaId === b.personaId)
+
+    // B 改派为主持人 → A 自动卸任
+    const r1 = await patchSeat(app, roomId, memberB.id, 'facilitator')
+    expect(r1.status).toBe(200)
+    let detail: any = await (await app.request(`/api/rooms/${roomId}`)).json()
+    expect(detail.members.find((m: any) => m.id === memberB.id).seatRole).toBe('facilitator')
+    expect(detail.members.find((m: any) => m.id === memberA.id).seatRole).toBeNull()
+
+    // B 从主持人改任书记：主持人席位空出，书记为 B
+    expect((await patchSeat(app, roomId, memberB.id, 'clerk')).status).toBe(200)
+    detail = await (await app.request(`/api/rooms/${roomId}`)).json()
+    expect(detail.members.find((m: any) => m.id === memberB.id).seatRole).toBe('clerk')
+    expect(detail.room.enabledFacilitator).toBe(false)
+    expect(detail.room.enabledClerk).toBe(true)
+
+    // 卸任
+    expect((await patchSeat(app, roomId, memberB.id, null)).status).toBe(200)
+    detail = await (await app.request(`/api/rooms/${roomId}`)).json()
+    expect(detail.members.find((m: any) => m.id === memberB.id).seatRole).toBeNull()
+    expect(detail.room.enabledClerk).toBe(false)
+  })
+
+  test('PATCH 边界：自由房 409、真人成员 400、不存在成员 404、坏载荷 400', async () => {
+    const { app } = setup()
+    const a = await createPersona(app, '阿会')
+    const meeting = await createMeeting(app, { facilitator: a.personaId }, [a.personaId])
+    const freeId = await createRoom(app, '自由房')
+    const freeDetail: any = await (await app.request(`/api/rooms/${freeId}`)).json()
+    const humanInFree = freeDetail.members.find((m: any) => m.memberKind === 'human')
+    const meetingDetail: any = await (
+      await app.request(`/api/rooms/${meeting.roomId}`)
+    ).json()
+    const humanInMeeting = meetingDetail.members.find((m: any) => m.memberKind === 'human')
+
+    const inFree = await patchSeat(app, freeId, humanInFree.id, 'facilitator')
+    expect(inFree.status).toBe(409)
+
+    const onHuman = await patchSeat(app, meeting.roomId, humanInMeeting.id, 'facilitator')
+    expect(onHuman.status).toBe(400)
+
+    const missing = await patchSeat(app, meeting.roomId, 'nope', 'clerk')
+    expect(missing.status).toBe(404)
+
+    const personaMember = meeting.members.find((m: any) => m.personaId === a.personaId)
+    const bad = await app.request(
+      `/api/rooms/${meeting.roomId}/members/${personaMember.id}`,
+      {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ seatRole: 'king' }),
+      },
+    )
+    expect(bad.status).toBe(400)
   })
 })
 

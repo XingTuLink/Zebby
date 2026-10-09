@@ -1,6 +1,6 @@
-import type { BroadcastEvent } from '@zebby/shared'
+import type { BroadcastEvent, LifecycleMember, RoomEventKind } from '@zebby/shared'
 import type { Repositories } from '@zebby/db'
-import { toRoomDto } from '../serializers.js'
+import { toBoardItemDto, toRoomDto } from '../serializers.js'
 
 /**
  * 会话向频道下发事件的端口：eventId 分配、增量窗持久化、WS 扇出
@@ -20,6 +20,24 @@ interface ActiveInvoke {
   messageIds: string[]
 }
 
+/** 等待边界合并的席位生命周期事件 */
+interface PendingLifecycle extends LifecycleMember {
+  kind: RoomEventKind
+}
+
+/** 异常断线后的重连宽限：超时未归才判退会 */
+const DEFAULT_RECONNECT_GRACE_MS = 45_000
+
+interface SessionDeps {
+  repos?: Repositories
+  graceMs?: number
+  /** 生命周期批贴条后的钩子（会议模式由边界秘书接管播报）；异常不得影响实时链路 */
+  onLifecycleBoundary?: (
+    roomId: string,
+    batch: { joins: LifecycleMember[]; leaves: LifecycleMember[] },
+  ) => void
+}
+
 /**
  * 单个 open 房间的权威内存状态。
  * 持久真相在 SQLite；本对象只持有易失的进行中状态：
@@ -31,18 +49,35 @@ export class RoomSession {
   private speakQueue: string[] = []
   private handQueue: string[] = []
   private closedFlag: boolean
+  /** 席位 -> 其名下全部在连连接（同一真人可有多标签页，引用计数） */
+  private readonly connections = new Map<string, Set<string>>()
+  /** 异常断线宽限中的席位 */
+  private readonly reconnecting = new Set<string>()
+  private readonly graceTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  /** 已向房间贴条宣布在场的席位（批处理抵消判定基准） */
+  private readonly announcedPresent = new Set<string>()
+  /** 最近一次席位描述，退会贴条需要名字 */
+  private readonly memberInfo = new Map<string, LifecycleMember>()
+  private readonly pendingLifecycle: PendingLifecycle[] = []
+  private closing = false
 
   private constructor(
     readonly roomId: string,
     private readonly sink: RoomEventSink,
     initialClosed: boolean,
+    private readonly deps: SessionDeps = {},
   ) {
     this.closedFlag = initialClosed
   }
 
   /** 由管理器按房间当前持久状态创建 */
-  static restore(roomId: string, sink: RoomEventSink, initialClosed: boolean): RoomSession {
-    return new RoomSession(roomId, sink, initialClosed)
+  static restore(
+    roomId: string,
+    sink: RoomEventSink,
+    initialClosed: boolean,
+    deps: SessionDeps = {},
+  ): RoomSession {
+    return new RoomSession(roomId, sink, initialClosed, deps)
   }
 
   isOpen(): boolean {
@@ -76,7 +111,7 @@ export class RoomSession {
 
   /** invoke 终了（done/failed/aborted 已处理后）摘除句柄 */
   unregisterInvoke(invokeId: string): void {
-    if (this.active.delete(invokeId)) this.broadcastQueue()
+    if (this.active.delete(invokeId)) this.onInvokeSettled()
   }
 
   /**
@@ -88,7 +123,7 @@ export class RoomSession {
     if (!item) return null
     item.controller.abort()
     this.active.delete(invokeId)
-    this.broadcastQueue()
+    this.onInvokeSettled()
     return item
   }
 
@@ -97,7 +132,7 @@ export class RoomSession {
     const items = [...this.active.values()]
     for (const item of items) item.controller.abort()
     this.active.clear()
-    if (items.length > 0) this.broadcastQueue()
+    if (items.length > 0) this.onInvokeSettled()
     return items
   }
 
@@ -132,6 +167,10 @@ export class RoomSession {
 
   /* -------------------------------- 队列 -------------------------------- */
 
+  /**
+   * 主持人提议的待场顺序（分身 id）。当前版本仅用于广播可见性，
+   * 实际发言由 invoke 链路登记；后续主持人动作白名单接入后可写入此队列。
+   */
   setSpeakQueue(personaIds: string[]): void {
     this.speakQueue = [...personaIds]
     this.broadcastQueue()
@@ -152,15 +191,232 @@ export class RoomSession {
     }
   }
 
+  /** 真人发言后自动放下举手 */
+  clearHand(memberId: string): void {
+    this.lowerHand(memberId)
+  }
+
+  handRaised(memberId: string): boolean {
+    return this.handQueue.includes(memberId)
+  }
+
+  /** 发言顺序：正在生成的分身按登记序在前，主持人待场队列补后 */
+  currentSpeakOrder(): string[] {
+    const speaking = [...this.active.values()].map((i) => i.personaId)
+    const seen = new Set(speaking)
+    for (const id of this.speakQueue) {
+      if (!seen.has(id)) {
+        speaking.push(id)
+        seen.add(id)
+      }
+    }
+    return speaking
+  }
+
   private broadcastQueue(): void {
-    this.sink.emit('queue', { speak: this.speakQueue, hands: this.handQueue })
+    this.sink.emit('queue', { speak: this.currentSpeakOrder(), hands: [...this.handQueue] })
+  }
+
+  /* --------------------------- 席位进出与重连 --------------------------- */
+
+  /**
+   * 一个连接建立握手并归属到席位。
+   * 同一席位多连接引用计数：首个连接才触发上线；宽限期内回归记为重连而非退会+新入会。
+   */
+  attachConnection(member: LifecycleMember, connId: string): void {
+    if (this.closedFlag) return
+    let conns = this.connections.get(member.memberId)
+    const firstConn = !conns || conns.size === 0
+    if (!conns) {
+      conns = new Set()
+      this.connections.set(member.memberId, conns)
+    }
+    conns.add(connId)
+    if (!firstConn) return
+
+    this.memberInfo.set(member.memberId, member)
+    if (this.reconnecting.has(member.memberId)) {
+      // 宽限期内回归：撤销退会计时，记重连（不产生退会贴条）
+      this.clearGrace(member.memberId)
+      this.reconnecting.delete(member.memberId)
+      this.deps.repos?.roomMembers.setOnline(member.memberId, true)
+      this.emitPresence(member, 'online')
+      this.recordEvent('member.reconnect', member)
+      this.enqueueLifecycle({ kind: 'member.reconnect', ...member })
+    } else {
+      this.deps.repos?.roomMembers.setOnline(member.memberId, true)
+      this.emitPresence(member, 'online')
+      this.recordEvent('member.join', member)
+      this.enqueueLifecycle({ kind: 'member.join', ...member })
+    }
+    this.resumeSuspendedBoard(member.memberId)
+  }
+
+  /**
+   * 一个连接断开。
+   * @param abnormal true=异常断线（网络抖动），进入重连宽限；false=正常离席，立即判退
+   */
+  detachConnection(member: LifecycleMember, connId: string, abnormal: boolean): void {
+    const conns = this.connections.get(member.memberId)
+    if (!conns) return
+    conns.delete(connId)
+    if (conns.size > 0) return
+    this.connections.delete(member.memberId)
+    this.memberInfo.set(member.memberId, member)
+
+    if (!abnormal) {
+      this.finalizeLeave(member)
+      return
+    }
+    if (this.reconnecting.has(member.memberId) || this.closedFlag) return
+    this.reconnecting.add(member.memberId)
+    this.emitPresence(member, 'reconnecting')
+    const timer = setTimeout(() => {
+      if (!this.reconnecting.has(member.memberId)) return
+      this.graceTimers.delete(member.memberId)
+      this.reconnecting.delete(member.memberId)
+      this.finalizeLeave(member)
+    }, this.deps.graceMs ?? DEFAULT_RECONNECT_GRACE_MS)
+    timer.unref?.()
+    this.graceTimers.set(member.memberId, timer)
+  }
+
+  isReconnecting(memberId: string): boolean {
+    return this.reconnecting.has(memberId)
+  }
+
+  private finalizeLeave(member: LifecycleMember): void {
+    this.clearGrace(member.memberId)
+    this.reconnecting.delete(member.memberId)
+    if (this.closedFlag) return
+    this.deps.repos?.roomMembers.setOnline(member.memberId, false)
+    // 其名下进行中/待处理事项自动挂起（重连或再入会时恢复）
+    const suspended = this.deps.repos?.boardItems.suspendOwnedByLeave(
+      this.roomId,
+      member.memberId,
+      `成员「${member.displayName}」退会，自动挂起`,
+    )
+    this.emitPresence(member, 'offline')
+    this.recordEvent('member.leave', member)
+    this.enqueueLifecycle({ kind: 'member.leave', ...member })
+    if (suspended && suspended.length > 0) this.emitBoard()
+  }
+
+  /** 入会/重连：恢复该成员退会期间被挂起的名下事项 */
+  private resumeSuspendedBoard(memberId: string): void {
+    const repo = this.deps.repos?.boardItems
+    if (!repo) return
+    const items = repo.listByRoom(this.roomId).filter(
+      (i) => i.status === 'suspended' && i.assigneeKind === 'account' && i.assigneeRef === memberId,
+    )
+    if (items.length === 0) return
+    for (const item of items) repo.patch(item.id, { status: 'pending' })
+    this.emitBoard()
+  }
+
+  /** 向频道下发当前活跃看板全量 */
+  emitBoard(): void {
+    const items = this.deps.repos?.boardItems
+      .listByRoom(this.roomId)
+      .map((row) => toBoardItemDto(row))
+    this.sink.emit('board.updated', { items: items ?? [] })
+  }
+
+  private clearGrace(memberId: string): void {
+    const timer = this.graceTimers.get(memberId)
+    if (timer) {
+      clearTimeout(timer)
+      this.graceTimers.delete(memberId)
+    }
+  }
+
+  private emitPresence(
+    member: LifecycleMember,
+    status: 'online' | 'offline' | 'reconnecting',
+  ): void {
+    this.sink.emit('presence', {
+      memberId: member.memberId,
+      status,
+      memberKind: member.memberKind,
+      displayName: member.displayName,
+    })
+  }
+
+  private recordEvent(kind: RoomEventKind, member: LifecycleMember): void {
+    try {
+      this.deps.repos?.eventLogs.append({ roomId: this.roomId, kind, payload: member })
+    } catch (err) {
+      // 审计落库失败不毁实时链路
+      console.error('[zebby-server] event_log append failed:', err)
+    }
+  }
+
+  /** 生命周期事件入队：无进行中发言立即贴条，否则攒到发言边界 */
+  private enqueueLifecycle(event: PendingLifecycle): void {
+    if (this.closing) return
+    this.pendingLifecycle.push(event)
+    if (this.active.size === 0) this.flushLifecycle()
+  }
+
+  /**
+   * 发言边界：把攒住的进出事件抵消合并成一条贴条。
+   * 以「入批前是否已宣布在场」为基准做净状态判定：
+   * 入会后又退会、退会后重连，同批内一律抵消，不打扰讨论。
+   */
+  private flushLifecycle(): void {
+    if (this.closing || this.pendingLifecycle.length === 0) {
+      this.pendingLifecycle.length = 0
+      return
+    }
+    const pending = this.pendingLifecycle.splice(0, this.pendingLifecycle.length)
+    // 每席位只看本批净状态（true=在场），顺序按首次出现，避免重复贴条
+    const order: string[] = []
+    const state = new Map<string, boolean>()
+    for (const ev of pending) {
+      if (!state.has(ev.memberId)) order.push(ev.memberId)
+      state.set(ev.memberId, ev.kind === 'member.leave' ? false : true)
+    }
+    const joins: LifecycleMember[] = []
+    const leaves: LifecycleMember[] = []
+    for (const memberId of order) {
+      const now = state.get(memberId)!
+      const before = this.announcedPresent.has(memberId)
+      if (now === before) continue
+      const info = pending.find((ev) => ev.memberId === memberId)!
+      if (now) {
+        joins.push(info)
+        this.announcedPresent.add(memberId)
+      } else {
+        leaves.push(info)
+        this.announcedPresent.delete(memberId)
+      }
+    }
+    if (joins.length === 0 && leaves.length === 0) return
+    this.sink.emit('room.event.batch', { at: Date.now(), joins, leaves })
+    try {
+      this.deps.onLifecycleBoundary?.(this.roomId, { joins, leaves })
+    } catch (err) {
+      console.error('[zebby-server] lifecycle boundary hook failed:', err)
+    }
+  }
+
+  /** invoke 数量可能归零的路径统一收口：队列态刷新 + 边界贴条 */
+  private onInvokeSettled(): void {
+    this.broadcastQueue()
+    if (this.active.size === 0) this.flushLifecycle()
   }
 
   /* ------------------------------- 状态流转 ------------------------------- */
 
   /** 房间关闭：拒收新 invoke 并真中止全部进行中生成 */
   close(): ActiveInvoke[] {
+    this.closing = true
     this.closedFlag = true
+    for (const timer of this.graceTimers.values()) clearTimeout(timer)
+    this.graceTimers.clear()
+    this.reconnecting.clear()
+    this.connections.clear()
+    this.pendingLifecycle.length = 0
     return this.abortAll()
   }
 }
@@ -172,11 +428,18 @@ export class RoomSession {
  */
 export class RoomSessionManager {
   private readonly sessions = new Map<string, RoomSession>()
+  private lifecycleHook: SessionDeps['onLifecycleBoundary']
 
   constructor(
     private readonly repos: Repositories,
     private readonly sinkFactory: (roomId: string) => RoomEventSink,
+    private readonly options: { graceMs?: number } = {},
   ) {}
+
+  /** 注册生命周期边界钩子（进程启动时由边界秘书挂入；须在任何会话创建前设置） */
+  setLifecycleHook(hook: NonNullable<SessionDeps['onLifecycleBoundary']>): void {
+    this.lifecycleHook = hook
+  }
 
   /** 取房间会话；房间不存在返回 null（WS 建连/REST 触发均据此 404） */
   getOrCreate(roomId: string): RoomSession | null {
@@ -184,7 +447,11 @@ export class RoomSessionManager {
     if (cached) return cached
     const room = this.repos.rooms.get(roomId)
     if (!room) return null
-    const session = RoomSession.restore(roomId, this.sinkFactory(roomId), room.status !== 'open')
+    const session = RoomSession.restore(roomId, this.sinkFactory(roomId), room.status !== 'open', {
+      repos: this.repos,
+      graceMs: this.options.graceMs,
+      onLifecycleBoundary: this.lifecycleHook,
+    })
     this.sessions.set(roomId, session)
     return session
   }

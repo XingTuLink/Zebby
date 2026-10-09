@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "typecheck": "pnpm --filter @zebby/shared --filter @zebby/core --filter @zebby/model-gateway --filter @zebby/db --filter @zebby/server --filter @zebby/web exec tsc --noEmit",
+    "typecheck": "pnpm --filter @zebby/shared --filter @zebby/core --filter @zebby/model-gateway --filter @zebby/prompts --filter @zebby/db --filter @zebby/server --filter @zebby/web exec tsc --noEmit",
     "test": "bun test",
     "build": "pnpm --filter @zebby/web build",
     "dev:server": "pnpm --filter @zebby/server dev",

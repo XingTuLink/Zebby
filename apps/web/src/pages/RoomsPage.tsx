@@ -7,6 +7,11 @@ import { api, ApiError } from '../lib/api.js'
 import { PageHeader } from '../App.js'
 import { Badge, Button, EmptyState, Field, Input, Modal } from '../components/ui.js'
 import { cn } from '../components/ui.js'
+import type { SeatRole } from '@zebby/shared'
+
+type RoomMode = 'free' | 'meeting'
+type SeatAssign = Partial<Record<SeatRole, string>>
+const SEAT_KEYS: SeatRole[] = ['facilitator', 'clerk', 'draftsperson']
 
 export function RoomsPage() {
   const { t } = useTranslation()
@@ -18,8 +23,18 @@ export function RoomsPage() {
   const personasQuery = useQuery({ queryKey: ['personas'], queryFn: api.listPersonas })
 
   const createMutation = useMutation({
-    mutationFn: (input: { title: string; personaIds: string[] }) =>
-      api.createRoom({ title: input.title, mode: 'free', personaIds: input.personaIds }),
+    mutationFn: (input: {
+      title: string
+      mode: RoomMode
+      personaIds: string[]
+      seatRoles?: SeatAssign
+    }) =>
+      api.createRoom({
+        title: input.title,
+        mode: input.mode,
+        personaIds: input.personaIds,
+        ...(input.mode === 'meeting' ? { seatRoles: input.seatRoles } : {}),
+      }),
     onSuccess: (detail) => {
       void queryClient.invalidateQueries({ queryKey: ['rooms'] })
       setCreating(false)
@@ -53,11 +68,18 @@ export function RoomsPage() {
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="truncate text-[15px] font-medium">{room.title}</span>
-                {room.status === 'open' ? (
-                  <Badge tone="success">{t('rooms.statusOpen')}</Badge>
-                ) : (
-                  <Badge>{t('rooms.statusClosed')}</Badge>
-                )}
+                <span className="flex shrink-0 items-center gap-1.5">
+                  {room.mode === 'meeting' ? (
+                    <Badge tone="accent">{t('rooms.modeMeeting')}</Badge>
+                  ) : (
+                    <Badge>{t('rooms.modeFree')}</Badge>
+                  )}
+                  {room.status === 'open' ? (
+                    <Badge tone="success">{t('rooms.statusOpen')}</Badge>
+                  ) : (
+                    <Badge>{t('rooms.statusClosed')}</Badge>
+                  )}
+                </span>
               </div>
               <span className="text-xs text-tertiary">
                 {new Date(room.createdAt).toLocaleString()}
@@ -83,7 +105,9 @@ export function RoomsPage() {
         busy={createMutation.isPending}
         personas={personasQuery.data ?? []}
         onClose={() => setCreating(false)}
-        onSubmit={(title, personaIds) => createMutation.mutate({ title, personaIds })}
+        onSubmit={(title, mode, personaIds, seatRoles) =>
+          createMutation.mutate({ title, mode, personaIds, seatRoles })
+        }
         errorKey={
           createMutation.error instanceof ApiError ? createMutation.error.messageKey : null
         }
@@ -104,14 +128,46 @@ function NewRoomModal({
   busy: boolean
   personas: Awaited<ReturnType<typeof api.listPersonas>>
   onClose: () => void
-  onSubmit: (title: string, personaIds: string[]) => void
+  onSubmit: (title: string, mode: RoomMode, personaIds: string[], seatRoles?: SeatAssign) => void
   errorKey: string | null
 }) {
   const { t } = useTranslation()
   const [title, setTitle] = useState('')
+  const [mode, setMode] = useState<RoomMode>('free')
   const [selected, setSelected] = useState<string[]>([])
+  const [seats, setSeats] = useState<SeatAssign>({})
 
   const valid = title.trim().length > 0
+  const submit = () => {
+    if (!valid || busy) return
+    // 仅提交已选分身且仍在选中列表里的席位
+    const seatRoles: SeatAssign = {}
+    if (mode === 'meeting') {
+      for (const key of SEAT_KEYS) {
+        const pid = seats[key]
+        if (pid && selected.includes(pid)) seatRoles[key] = pid
+      }
+    }
+    onSubmit(title.trim(), mode, selected, seatRoles)
+  }
+
+  const togglePersona = (id: string) =>
+    setSelected((prev) => {
+      const next = prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+      if (prev.includes(id)) {
+        setSeats((cur) => {
+          const copy: SeatAssign = { ...cur }
+          for (const key of SEAT_KEYS) if (copy[key] === id) delete copy[key]
+          return copy
+        })
+      }
+      return next
+    })
+
+  const modeOptions: Array<{ value: RoomMode; label: string; hint: string }> = [
+    { value: 'free', label: t('rooms.modeFree'), hint: t('rooms.modeFreeHint') },
+    { value: 'meeting', label: t('rooms.modeMeeting'), hint: t('rooms.modeMeetingHint') },
+  ]
 
   return (
     <Modal
@@ -123,7 +179,7 @@ function NewRoomModal({
           <Button variant="ghost" onClick={onClose} disabled={busy}>
             {t('common.cancel')}
           </Button>
-          <Button disabled={!valid || busy} onClick={() => onSubmit(title.trim(), selected)}>
+          <Button disabled={!valid || busy} onClick={submit}>
             {busy ? t('common.saving') : t('rooms.create')}
           </Button>
         </>
@@ -138,9 +194,38 @@ function NewRoomModal({
             placeholder={t('rooms.titlePlaceholder')}
             onChange={(e) => setTitle(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && valid && !busy) onSubmit(title.trim(), selected)
+              if (e.key === 'Enter') submit()
             }}
           />
+        </Field>
+        <Field label={t('rooms.modeLabel')}>
+          <div className="grid grid-cols-2 gap-2">
+            {modeOptions.map((opt) => {
+              const active = mode === opt.value
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setMode(opt.value)}
+                  className={cn(
+                    'flex flex-col gap-1 rounded-card border px-3 py-2.5 text-left transition-colors duration-[180ms]',
+                    active ? 'border-accent bg-accent-soft' : 'border-line hover:bg-muted',
+                  )}
+                >
+                  <span
+                    className={cn(
+                      'text-[13px] font-medium',
+                      active ? 'text-accent' : 'text-content',
+                    )}
+                  >
+                    {opt.label}
+                  </span>
+                  <span className="text-[11px] leading-snug text-tertiary">{opt.hint}</span>
+                </button>
+              )
+            })}
+          </div>
         </Field>
         <Field label={t('rooms.selectPersonas')} hint={t('rooms.selectHint')}>
           {personas.length === 0 ? (
@@ -154,11 +239,7 @@ function NewRoomModal({
                     key={p.id}
                     type="button"
                     aria-pressed={active}
-                    onClick={() =>
-                      setSelected((prev) =>
-                        active ? prev.filter((id) => id !== p.id) : [...prev, p.id],
-                      )
-                    }
+                    onClick={() => togglePersona(p.id)}
                     className={cn(
                       'rounded-pill border px-3 py-1.5 text-[13px] transition-colors duration-[180ms]',
                       active
@@ -173,6 +254,44 @@ function NewRoomModal({
             </div>
           )}
         </Field>
+        {mode === 'meeting' && selected.length > 0 ? (
+          <Field label={t('rooms.seatAssignLabel')} hint={t('rooms.seatAssignHint')}>
+            <div className="flex flex-col gap-2">
+              {SEAT_KEYS.map((role) => (
+                <label key={role} className="flex items-center gap-2 text-[13px]">
+                  <span className="w-16 shrink-0 text-secondary">
+                    {t(`rooms.seat${role[0]!.toUpperCase()}${role.slice(1)}`)}
+                  </span>
+                  <select
+                    value={seats[role] ?? ''}
+                    onChange={(e) =>
+                      setSeats((prev) => {
+                        const copy: SeatAssign = { ...prev }
+                        // 同一分身不能占两个席位：从其他席位清掉
+                        for (const key of SEAT_KEYS) {
+                          if (key !== role && copy[key] === e.target.value) delete copy[key]
+                        }
+                        if (e.target.value) copy[role] = e.target.value
+                        else delete copy[role]
+                        return copy
+                      })
+                    }
+                    className="min-w-0 flex-1 rounded-tag border border-line bg-surface px-2 py-1.5 text-[13px] text-content outline-none focus:border-accent"
+                  >
+                    <option value="">{t('rooms.seatUnassigned')}</option>
+                    {personas
+                      .filter((p) => selected.includes(p.id))
+                      .map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                        </option>
+                      ))}
+                  </select>
+                </label>
+              ))}
+            </div>
+          </Field>
+        ) : null}
         {errorKey ? <p className="text-xs text-danger">{t(errorKey)}</p> : null}
       </div>
     </Modal>

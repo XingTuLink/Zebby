@@ -181,6 +181,9 @@ importers:
       '@zebby/model-gateway':
         specifier: workspace:*
         version: link:../../packages/model-gateway
+      '@zebby/prompts':
+        specifier: workspace:*
+        version: link:../../packages/prompts
       '@zebby/shared':
         specifier: workspace:*
         version: link:../../packages/shared
@@ -291,6 +294,12 @@ importers:
       typescript:
         specifier: ~5.7.0
         version: 5.7.3
+
+  packages/prompts:
+    devDependencies:
+      '@types/bun':
+        specifier: ^1.2.0
+        version: 1.4.2
 
   packages/shared:
     dependencies:

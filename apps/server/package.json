@@ -11,6 +11,7 @@
     "@zebby/core": "workspace:*",
     "@zebby/db": "workspace:*",
     "@zebby/model-gateway": "workspace:*",
+    "@zebby/prompts": "workspace:*",
     "@zebby/shared": "workspace:*",
     "hono": "^4.6.0"
   },

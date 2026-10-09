@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { errorPayloadSchema } from './common.js'
 import { messageDtoSchema, messageRefSchema } from './message.js'
 import { roomDtoSchema, roomMemberDtoSchema } from './room.js'
+import { boardItemDtoSchema } from './board.js'
 
 /**
  * WebSocket 协议（/ws/room/:roomId）。
@@ -22,6 +23,7 @@ export const clientOpSchema = z.discriminatedUnion('op', [
     .strict(),
   z.object({ op: z.literal('typing'), state: z.boolean() }).strict(),
   z.object({ op: z.literal('raise_hand') }).strict(),
+  z.object({ op: z.literal('lower_hand') }).strict(),
   z.object({ op: z.literal('abort'), invokeId: z.string().min(1).nullable().optional() }).strict(),
   z.object({ op: z.literal('ack'), lastEventId: z.number().int() }).strict(),
 ])
@@ -37,7 +39,24 @@ const envelope = <T extends string, P extends z.ZodTypeAny>(event: T, payload: P
     payload: payload,
   })
 
-export const presenceStatusSchema = z.enum(['online', 'offline', 'typing'])
+export const presenceStatusSchema = z.enum(['online', 'offline', 'typing', 'reconnecting'])
+
+/**
+ * 房间生命周期事件类型（落 event_logs，可审计）。
+ * reconnecting 是宽限期内的易失态，只走 presence，不落事件流。
+ */
+export const roomEventKindSchema = z.enum(['member.join', 'member.leave', 'member.reconnect'])
+export type RoomEventKind = z.infer<typeof roomEventKindSchema>
+
+/** 生命周期事件中的席位描述 */
+const lifecycleMemberSchema = z
+  .object({
+    memberId: z.string(),
+    memberKind: z.enum(['human', 'persona']),
+    displayName: z.string(),
+  })
+  .strict()
+export type LifecycleMember = z.infer<typeof lifecycleMemberSchema>
 
 /** 快照基线：房间元信息、席位、最近一页消息 */
 const snapshotPayloadSchema = z
@@ -48,6 +67,8 @@ const snapshotPayloadSchema = z
     messages: z.array(messageDtoSchema),
     /** 房间内各线程根消息的回复总数（含不在本页消息窗口内的回复） */
     threadCounts: z.record(z.string(), z.number().int().nonnegative()),
+    /** 待决看板未决定事项 */
+    board: z.array(boardItemDtoSchema),
   })
   .strict()
 
@@ -87,6 +108,7 @@ const broadcastEventSchema = z.discriminatedUnion('event', [
     z.object({ messageId: z.string(), partialKept: z.boolean() }).strict(),
   ),
   envelope('message.failed', z.object({ messageId: z.string(), errorKey: z.string() }).strict()),
+  envelope('message.pinned', z.object({ messageId: z.string(), pinned: z.boolean() }).strict()),
   envelope(
     'presence',
     z
@@ -102,10 +124,44 @@ const broadcastEventSchema = z.discriminatedUnion('event', [
     'queue',
     z.object({ speak: z.array(z.string()), hands: z.array(z.string()) }).strict(),
   ),
+  // 发言边界合并后的席位进出贴条（同批抖动的 join/leave 已抵消）；两数组至少一个非空
+  envelope(
+    'room.event.batch',
+    z
+      .object({
+        at: z.number().int(),
+        joins: z.array(lifecycleMemberSchema),
+        leaves: z.array(lifecycleMemberSchema),
+      })
+      .strict()
+      .refine((p) => p.joins.length > 0 || p.leaves.length > 0, {
+        message: 'empty lifecycle batch',
+      }),
+  ),
   envelope('event.batch', z.object({ messages: z.array(messageDtoSchema) }).strict()),
-  // 看板 / 摘要 / 决议 / 花茄的完整 payload 随后续里程碑细化
-  envelope('board.updated', z.object({ items: z.array(z.unknown()) }).strict()),
+  // 看板全量活跃事项（客户端整体替换）
+  envelope('board.updated', z.object({ items: z.array(boardItemDtoSchema) }).strict()),
   envelope('summary.updated', z.object({ version: z.number().int() }).strict()),
+  envelope('summary.failed', z.object({ errorKey: z.string() }).strict()),
+  // 会议职能动作提议经代码校验/执行后的结果广播（审计与未来贴条 UI 用）
+  envelope(
+    'meeting.action',
+    z
+      .object({
+        messageId: z.string(),
+        personaId: z.string(),
+        actions: z.array(
+          z
+            .object({
+              type: z.string(),
+              applied: z.boolean(),
+              detail: z.string().optional(),
+            })
+            .strict(),
+        ),
+      })
+      .strict(),
+  ),
   envelope('decision.updated', z.object({ decisionId: z.string(), status: z.string() }).strict()),
   envelope(
     'signal.updated',

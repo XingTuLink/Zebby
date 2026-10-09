@@ -88,6 +88,8 @@ export const messageDtoSchema = z.object({
   type: messageTypeSchema,
   payload: messagePayloadSchema,
   status: messageStatusSchema,
+  /** 被钉住的关键发言：不参与压缩，始终逐字注入会议模式上下文 */
+  pinned: z.boolean(),
   threadRootId: z.string().nullable(),
   replyToId: z.string().nullable(),
   /** 用量与费用（done 时结算；估算记账 costEstimated=true） */
@@ -118,6 +120,10 @@ export const messageCreateSchema = z
   })
   .strict()
 export type MessageCreate = z.infer<typeof messageCreateSchema>
+
+/** 钉住/取消钉住请求体 */
+export const messagePinRequestSchema = z.object({ pinned: z.boolean() }).strict()
+export type MessagePinRequest = z.infer<typeof messagePinRequestSchema>
 
 /* ------------------------------ 历史游标分页 ------------------------------ */
 

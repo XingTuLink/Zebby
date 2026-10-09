@@ -9,6 +9,8 @@ import {
 import { toMessageDto } from '../serializers.js'
 import type { RoomHub } from '../ws/room-channel.js'
 import { buildPersonaContext } from './context.js'
+import { MeetingActionService } from './meeting-actions.js'
+import type { SummaryService } from './summarize.js'
 
 /** 半截正文落盘节流间隔：断线重连最多看到 250ms 前的内容 */
 const PERSIST_INTERVAL_MS = 250
@@ -50,7 +52,16 @@ export class InvokeService {
     private readonly hub: RoomHub,
     /** 测试注入：替换模型端 fetch；生产环境留空走全局 fetch */
     private readonly fetchImpl?: FetchLike,
-  ) {}
+    /** 会议模式发言收口后的自动压缩器；自由模式/缺省不压缩 */
+    private readonly summarizer?: SummaryService,
+  ) {
+    // T-04：职能动作提议经白名单校验后才由代码执行；点名动作回到本受理链路
+    this.meetingActions = new MeetingActionService(repos, hub, (room, persona, config) =>
+      this.start(room, [{ persona, config }]),
+    )
+  }
+
+  private readonly meetingActions: MeetingActionService
 
   /**
    * 同步受理：为每个目标建 streaming 消息并登记 AbortController，
@@ -88,9 +99,10 @@ export class InvokeService {
         continue
       }
       accepted.push({ personaId: target.persona.id, invokeId })
-      void this.runOne(room, target, message.id, controller, triggerTs).finally(() =>
-        session.unregisterInvoke(invokeId),
-      )
+      void this.runOne(room, target, message.id, controller, triggerTs)
+        .finally(() => session.unregisterInvoke(invokeId))
+        // 发言收口后按 token 阈值尝试自动压缩（内部判定模式/阈值/在途锁）
+        .then(() => this.summarizer?.maybeAutoCompress(room))
     }
     return accepted
   }
@@ -126,8 +138,11 @@ export class InvokeService {
       this.fetchImpl ? { fetchImpl: this.fetchImpl } : {},
     )
 
-    // 每个分身独立构建上下文数组（物理隔离）
-    const chatMessages = buildPersonaContext(this.repos, room, target.persona, triggerTs)
+    // 每个分身独立构建上下文数组（物理隔离）；会议模式附带当前发言顺序
+    const currentSpeakOrder = this.hub.manager.get(room.id)?.currentSpeakOrder() ?? []
+    const chatMessages = buildPersonaContext(this.repos, room, target.persona, triggerTs, {
+      currentSpeakOrder,
+    })
 
     let text = ''
     let reasoning = ''
@@ -182,8 +197,20 @@ export class InvokeService {
       return
     }
 
-    // 终态：剥离/校验结构化引用块，规范载荷落定
-    const { text: canonicalText, refs } = this.resolveRefs(room.id, text)
+    // 终态：会议模式先剥离/执行职能动作块（T-04 白名单），再解析引用块，顺序互不影响
+    let finalizedText = text
+    if (room.mode === 'meeting') {
+      const seat = this.repos.roomMembers
+        .listByRoom(room.id)
+        .find((m) => m.personaId === target.persona.id)
+      finalizedText = this.meetingActions.apply(
+        room,
+        messageId,
+        { personaId: target.persona.id, seatRole: seat?.seatRole ?? null },
+        finalizedText,
+      )
+    }
+    const { text: canonicalText, refs } = this.resolveRefs(room.id, finalizedText)
 
     const tokensIn = usage?.tokensIn ?? 0
     const tokensOut = usage?.tokensOut ?? 0

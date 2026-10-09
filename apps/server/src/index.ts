@@ -13,6 +13,9 @@ import { createApp } from './app.js'
 import { ensureDefaults } from './domain.js'
 import { RoomHub } from './ws/room-channel.js'
 import { InvokeService } from './speech/invoke.js'
+import { SummaryService } from './speech/summarize.js'
+import { BoundaryAnnouncer } from './speech/boundary.js'
+import { DraftService } from './speech/decision.js'
 
 /** 默认仅 loopback；ZEBBY_HOST=0.0.0.0 显式开放局域网 */
 const HOST = process.env.ZEBBY_HOST ?? '127.0.0.1'
@@ -42,9 +45,26 @@ if (resetMessages.length > 0) {
 const avatarsDir = join(dataDir, 'files', 'avatars')
 // 实时枢纽：房间会话注册表 + WS 频道（eventId/事件窗/扇出）
 const hub = new RoomHub(repos)
+// 发言边界秘书：进出事件合并后由书记席模型出模板播报（无事件/自由模式不调模型）
+const announcer = new BoundaryAnnouncer(repos, cipher, hub)
+hub.manager.setLifecycleHook((roomId, batch) => {
+  void announcer.announce(roomId, batch)
+})
+// 会议压缩器：三段式摘要版本、阈值自动压缩、房主编辑生效
+const summarizer = new SummaryService(repos, cipher, hub)
 // 发言主链路：分身流式作答、真中止、用量记账
-const invoker = new InvokeService(repos, cipher, hub)
-const app = createApp({ repos, cipher, avatarsDir, manager: hub.manager, invoker })
+const invoker = new InvokeService(repos, cipher, hub, undefined, summarizer)
+// 决议起草：房主确认后由起草人模型出草案，进入异议窗口
+const drafter = new DraftService(repos, cipher, hub)
+const app = createApp({
+  repos,
+  cipher,
+  avatarsDir,
+  manager: hub.manager,
+  invoker,
+  summarizer,
+  drafter,
+})
 
 // web 构建产物存在时托管入口页、/assets 与前端路由回退
 if (existsSync(webDist)) {

@@ -1,4 +1,4 @@
-﻿import { describe, expect, test, afterEach } from 'bun:test'
+import { describe, expect, test, afterEach } from 'bun:test'
 import { rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -84,7 +84,7 @@ describe('房间 WS 频道', () => {
       websocket: hub.handler,
     })
     port = server.port!
-    return { roomId }
+    return { roomId, repos }
   }
 
   afterEach(async () => {
@@ -248,6 +248,86 @@ describe('房间 WS 频道', () => {
     )
     expect(updated.payload.room.id).toBe(roomId)
     client.ws.close()
+  })
+
+  test('hello → 入会贴条/在线 presence；正常关闭 → 审计落 join+leave 且席位离线', async () => {
+    const { roomId, repos } = await setup()
+    const watcher = connect(port, roomId)
+    await waitOpen(watcher.ws)
+    watcher.ws.send(JSON.stringify({ op: 'hello', clientTs: Date.now() }))
+
+    const online = await waitFor<any>(
+      watcher.events,
+      (e) => e.event === 'presence' && e.payload.status === 'online',
+    )
+    const batch = await waitFor<any>(watcher.events, (e) => e.event === 'room.event.batch')
+    expect(batch.payload.joins.map((m: any) => m.memberId)).toContain(online.payload.memberId)
+    expect(batch.payload.leaves).toEqual([])
+
+    watcher.ws.close()
+    await new Promise((r) => setTimeout(r, 80))
+
+    expect(repos.eventLogs.listByRoom(roomId).map((e) => e.kind)).toEqual([
+      'member.join',
+      'member.leave',
+    ])
+    const human = repos.roomMembers
+      .listByRoom(roomId)
+      .find((m) => m.userId === 'local')
+    expect(human?.online).toBe(false)
+  })
+
+  test('同席位多连接：只关一个不触发离席，全部断开才离席', async () => {
+    const { roomId, repos } = await setup()
+    const a = connect(port, roomId)
+    await waitOpen(a.ws)
+    a.ws.send(JSON.stringify({ op: 'hello', clientTs: Date.now() }))
+    await waitFor<any>(a.events, (e) => e.event === 'snapshot')
+    await waitFor<any>(a.events, (e) => e.event === 'room.event.batch')
+
+    const b = connect(port, roomId)
+    await waitOpen(b.ws)
+    b.ws.send(JSON.stringify({ op: 'hello', clientTs: Date.now() }))
+    await waitFor<any>(b.events, (e) => e.event === 'snapshot')
+    await new Promise((r) => setTimeout(r, 50))
+
+    // b 断开（1000 正常关闭），但 a 仍在 → a 不应收到 offline/退会贴条
+    const beforeA = a.events.length
+    b.ws.close()
+    await new Promise((r) => setTimeout(r, 80))
+    const newEvents = a.events.slice(beforeA)
+    expect(newEvents.some((e) => e.event === 'presence')).toBe(false)
+    expect(newEvents.some((e) => e.event === 'room.event.batch')).toBe(false)
+
+    // a 也断开后无其他观察者，直接校验持久态为离线
+    a.ws.close()
+    await new Promise((r) => setTimeout(r, 80))
+    const human = repos.roomMembers.listByRoom(roomId).find((m) => m.userId === 'local')
+    expect(human?.online).toBe(false)
+  })
+
+  test('raise_hand / lower_hand → queue 事件顺序可见', async () => {
+    const { roomId } = await setup()
+    const a = connect(port, roomId)
+    await waitOpen(a.ws)
+    a.ws.send(JSON.stringify({ op: 'hello', clientTs: Date.now() }))
+    await waitFor<any>(a.events, (e) => e.event === 'snapshot')
+
+    a.ws.send(JSON.stringify({ op: 'raise_hand' }))
+    const raised = await waitFor<any>(
+      a.events,
+      (e) => e.event === 'queue' && e.payload.hands.length === 1,
+    )
+    const memberId = raised.payload.hands[0]
+
+    a.ws.send(JSON.stringify({ op: 'lower_hand' }))
+    const lowered = await waitFor<any>(
+      a.events,
+      (e) => e.event === 'queue' && e.payload.hands.length === 0,
+    )
+    expect(lowered.eventId).toBeGreaterThan(raised.eventId)
+    expect(memberId).toBeTruthy()
+    a.ws.close()
   })
 
   test('非法 JSON → error 事件；hello 前发指令 → 1002 关闭', async () => {

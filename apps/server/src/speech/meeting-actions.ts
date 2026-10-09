@@ -1,0 +1,280 @@
+import {
+  boardOpBlockSchema,
+  draftMetaSchema,
+  facBlockSchema,
+  type BoardOp,
+  type FacAction,
+} from '@zebby/shared'
+import type { ModelConfigRow, PersonaRow, Repositories, RoomMemberRow, RoomRow } from '@zebby/db'
+import type { RoomHub } from '../ws/room-channel.js'
+import { extractTrailingFunctionBlocks, type ExtractedBlock } from './function-blocks.js'
+
+export interface SpeakerSeat {
+  personaId: string
+  seatRole: string | null
+}
+
+interface AppliedAction {
+  type: string
+  applied: boolean
+  detail?: string
+}
+
+/** 点名动作的执行回调：由发言主链路实现（复用既有受理链路，代码才真正发起生成） */
+export type CallOnHandler = (
+  room: RoomRow,
+  persona: PersonaRow,
+  config: ModelConfigRow,
+) => void
+
+const SEAT_ROLE_KEYWORDS: Record<string, string> = {
+  facilitator: 'facilitator',
+  主持人: 'facilitator',
+  clerk: 'clerk',
+  秘书: 'clerk',
+  draftsperson: 'draftsperson',
+  起草人: 'draftsperson',
+}
+
+/**
+ * 会议职能动作执行器（T-04：LLM 只提议，白名单校验通过后由代码执行）。
+ * 输入发言人最终正文，返回剥离全部职能围栏后的纯正文；
+ * 执行结果落 event_log 审计并广播 meeting.action。
+ */
+export class MeetingActionService {
+  constructor(
+    private readonly repos: Repositories,
+    private readonly hub: RoomHub,
+    private readonly callOn?: CallOnHandler,
+  ) {}
+
+  /** 处理一条分身终态消息的全部尾部职能块；无块时原样返回 */
+  apply(room: RoomRow, messageId: string, seat: SpeakerSeat, raw: string): string {
+    const { text, blocks } = extractTrailingFunctionBlocks(raw)
+    if (blocks.length === 0) return raw
+
+    const results: AppliedAction[] = []
+    for (const block of blocks) {
+      // 只有坐对应职能席的分身，其块才会被解析执行；其他席位的块仅剥离
+      if (!seat.seatRole || !this.blockAllowedForSeat(block.tag, seat.seatRole)) {
+        results.push({ type: block.tag, applied: false, detail: 'seat_role_mismatch' })
+        continue
+      }
+      results.push(...this.executeBlock(room, messageId, seat, block))
+    }
+
+    if (results.length > 0) {
+      this.hub.sinkFor(room.id).emit('meeting.action', {
+        messageId,
+        personaId: seat.personaId,
+        actions: results,
+      })
+    }
+    return text
+  }
+
+  private blockAllowedForSeat(tag: ExtractedBlock['tag'], seatRole: string): boolean {
+    return (
+      (tag === 'zebby-fac' && seatRole === 'facilitator') ||
+      (tag === 'zebby-board' && seatRole === 'clerk') ||
+      (tag === 'zebby-draft' && seatRole === 'draftsperson')
+    )
+  }
+
+  private executeBlock(
+    room: RoomRow,
+    messageId: string,
+    seat: SpeakerSeat,
+    block: ExtractedBlock,
+  ): AppliedAction[] {
+    let data: unknown
+    try {
+      data = JSON.parse(block.body)
+    } catch {
+      return [{ type: block.tag, applied: false, detail: 'invalid_json' }]
+    }
+
+    if (block.tag === 'zebby-fac') {
+      const parsed = facBlockSchema.safeParse(data)
+      if (!parsed.success) return [{ type: 'zebby-fac', applied: false, detail: 'schema_rejected' }]
+      return parsed.data.actions.map((action) => this.executeFacAction(room, seat, action))
+    }
+    if (block.tag === 'zebby-board') {
+      const parsed = boardOpBlockSchema.safeParse(data)
+      if (!parsed.success) {
+        return [{ type: 'zebby-board', applied: false, detail: 'schema_rejected' }]
+      }
+      const results = parsed.data.ops.map((op) => this.executeBoardOp(room, seat, op))
+      if (results.some((r) => r.applied)) this.hub.manager.get(room.id)?.emitBoard()
+      return results
+    }
+    // zebby-draft：元数据仅校验落审计，决议机在后续阶段消费
+    const parsed = draftMetaSchema.safeParse(data)
+    if (!parsed.success) {
+      return [{ type: 'zebby-draft', applied: false, detail: 'schema_rejected' }]
+    }
+    this.repos.eventLogs.append({
+      roomId: room.id,
+      kind: 'draft_metadata',
+      payload: { messageId, personaId: seat.personaId, meta: parsed.data },
+    })
+    return [{ type: 'zebby-draft', applied: true, detail: parsed.data.topic }]
+  }
+
+  /* ------------------------------- 主持人动作 ------------------------------ */
+
+  private executeFacAction(room: RoomRow, seat: SpeakerSeat, action: FacAction): AppliedAction {
+    const log = (kind: string, payload: Record<string, unknown>) => {
+      this.repos.eventLogs.append({
+        roomId: room.id,
+        kind,
+        payload: { ...payload, personaId: seat.personaId },
+      })
+    }
+
+    switch (action.type) {
+      case 'call_on': {
+        const target = this.resolvePersonaMember(room, action.target)
+        if (!target) return { type: 'call_on', applied: false, detail: 'unresolved_target' }
+        const speaking = this.hub.manager.get(room.id)?.currentSpeakOrder() ?? []
+        if (speaking.includes(target.member.personaId!) || target.member.personaId === seat.personaId) {
+          return { type: 'call_on', applied: false, detail: 'already_speaking' }
+        }
+        log('facilitator_call_on', { target: action.target, personaId: target.member.personaId })
+        this.callOn?.(room, target.persona, target.config)
+        return { type: 'call_on', applied: true, detail: action.target }
+      }
+      case 'queue_order':
+        log('facilitator_queue_order', { order: action.order })
+        return { type: 'queue_order', applied: true }
+      case 'return_to_agenda':
+        log('facilitator_return_to_agenda', { item: action.item })
+        return { type: 'return_to_agenda', applied: true, detail: action.item }
+      case 'pivot_agenda':
+        log('facilitator_pivot_agenda', { newItem: action.new_item, parked: action.parked ?? null })
+        return { type: 'pivot_agenda', applied: true, detail: action.new_item }
+      case 'propose_board_item': {
+        const created = this.createBoardItem(room, action.title, seat.personaId, action.owner, action.origin_message_id)
+        if (created) this.hub.manager.get(room.id)?.emitBoard()
+        return {
+          type: 'propose_board_item',
+          applied: Boolean(created),
+          detail: created ? undefined : 'rejected',
+        }
+      }
+      case 'propose_close':
+        log('facilitator_propose_close', { condition: action.condition })
+        return { type: 'propose_close', applied: true, detail: action.condition }
+      case 'correct_bias':
+        // 不变量 13：纠偏必须留痕
+        log('facilitator_correct', {
+          target: action.target,
+          violation: action.violation,
+          instruction: action.instruction ?? null,
+        })
+        return { type: 'correct_bias', applied: true, detail: action.target }
+    }
+  }
+
+  /* -------------------------------- 秘书看板 ------------------------------- */
+
+  private executeBoardOp(room: RoomRow, seat: SpeakerSeat, op: BoardOp): AppliedAction {
+    if (op.op === 'create') {
+      const created = this.createBoardItem(room, op.title, seat.personaId, op.owner, op.origin_message_id)
+      return { type: 'board_create', applied: Boolean(created), detail: created ? undefined : 'rejected' }
+    }
+    const item = this.findActiveItem(room, op.item)
+    if (!item) return { type: `board_${op.op}`, applied: false, detail: 'item_not_found' }
+    if (op.op === 'suspend') {
+      this.repos.boardItems.patch(item.id, { status: 'suspended' })
+      this.repos.eventLogs.append({
+        roomId: room.id,
+        kind: 'clerk_board_suspend',
+        payload: { itemId: item.id, personaId: seat.personaId },
+      })
+      return { type: 'board_suspend', applied: true, detail: item.content }
+    }
+    // transfer
+    const assignee = this.resolveOwner(room, op.to)
+    if (!assignee) return { type: 'board_transfer', applied: false, detail: 'unresolved_owner' }
+    this.repos.boardItems.assign(item.id, assignee)
+    this.repos.eventLogs.append({
+      roomId: room.id,
+      kind: 'clerk_board_transfer',
+      payload: { itemId: item.id, assignee, personaId: seat.personaId },
+    })
+    return { type: 'board_transfer', applied: true, detail: item.content }
+  }
+
+  /* --------------------------------- 辅助 --------------------------------- */
+
+  private createBoardItem(
+    room: RoomRow,
+    title: string,
+    raisedBy: string,
+    owner?: string,
+    originMessageId?: string,
+  ): boolean {
+    let sourceMessageId: string | null = null
+    if (originMessageId) {
+      const src = this.repos.messages.get(originMessageId)
+      if (
+        src &&
+        src.roomId === room.id &&
+        src.status === 'done' &&
+        (src.senderKind === 'human' || src.senderKind === 'persona')
+      ) {
+        sourceMessageId = src.id
+      }
+    }
+    const assignee = owner ? this.resolveOwner(room, owner) : null
+    this.repos.boardItems.create({
+      roomId: room.id,
+      content: title,
+      sourceMessageId,
+      raisedBy,
+      ...(assignee ? { assigneeKind: assignee.kind, assigneeRef: assignee.ref } : {}),
+    })
+    return true
+  }
+
+  private findActiveItem(room: RoomRow, ref: string) {
+    const active = this.repos.boardItems.listByRoom(room.id)
+    const needle = ref.trim()
+    return (
+      active.find((i) => i.content === needle) ??
+      active.find((i) => i.content.includes(needle) || needle.includes(i.content)) ??
+      null
+    )
+  }
+
+  /** owner 文本 → 具体席位成员（account）或席位职能（seat_role）；模糊归属返回 null */
+  private resolveOwner(
+    room: RoomRow,
+    owner: string,
+  ): { kind: 'account'; ref: string } | { kind: 'seat_role'; ref: string } | null {
+    const name = owner.trim()
+    if (!name) return null
+    const members = this.repos.roomMembers.listByRoom(room.id)
+    const member = members.find((m) => m.displayName === name)
+    if (member) return { kind: 'account', ref: member.id }
+    const role = SEAT_ROLE_KEYWORDS[name]
+    if (role) return { kind: 'seat_role', ref: role }
+    return null
+  }
+
+  private resolvePersonaMember(
+    room: RoomRow,
+    name: string,
+  ): { member: RoomMemberRow; persona: PersonaRow; config: ModelConfigRow } | null {
+    const member = this.repos.roomMembers
+      .listByRoom(room.id)
+      .find((m) => m.memberKind === 'persona' && m.displayName === name.trim())
+    if (!member?.personaId) return null
+    const persona = this.repos.personas.get(member.personaId)
+    if (!persona) return null
+    const config = this.repos.modelConfigs.get(persona.modelConfigId)
+    if (!config) return null
+    return { member, persona, config }
+  }
+}

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { and, eq, sql, type SQL } from 'drizzle-orm'
+import { and, asc, eq, inArray, sql, type SQL } from 'drizzle-orm'
 import type { Db } from '../client.js'
 import { messages, messageRefs } from '../schema/index.js'
 import type { MessagePatch, MessageRow, NewMessage } from './types.js'
@@ -8,6 +8,8 @@ import { rethrowConstraintError } from './errors.js'
 
 export interface NewMessageInput extends Omit<NewMessage, 'id' | 'createdAt'> {
   id?: string
+  /** 测试/数据导入可显式指定创建时间；缺省取当前时刻 */
+  createdAt?: Date
   /** 随消息同事务落库的引用（人言引用/AI 引用） */
   refs?: Array<{ refMessageId: string; excerpt: string }>
   /** 供 FTS 建索引的可检索正文；null/空=该消息不建索引（system/status） */
@@ -184,6 +186,36 @@ export class MessageRepository {
     } catch (err) {
       rethrowConstraintError(err)
     }
+  }
+
+  /** 钉住 / 取消钉住（房主操作，权限在路由层校验） */
+  setPinned(id: string, pinned: boolean): MessageRow | null {
+    try {
+      return this.db.update(messages).set({ pinned }).where(eq(messages.id, id)).returning().get()
+    } catch (err) {
+      rethrowConstraintError(err)
+    }
+  }
+
+  /**
+   * 房间内被钉住的有效发言（done、真人/分身），按钉住集合供 ContextBuilder
+   * 逐字注入；上限保护，超出取最新若干条。
+   */
+  listPinned(roomId: string, limit = 20): MessageRow[] {
+    return this.db
+      .select()
+      .from(messages)
+      .where(
+        and(
+          eq(messages.roomId, roomId),
+          eq(messages.pinned, true),
+          eq(messages.status, 'done'),
+          inArray(messages.senderKind, ['human', 'persona']),
+        ),
+      )
+      .orderBy(asc(messages.createdAt))
+      .limit(limit)
+      .all()
   }
 
   /**

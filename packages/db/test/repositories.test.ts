@@ -414,6 +414,36 @@ describe('MessageRepository', () => {
     const hits = searchRoomMessages(handle.raw, room.id, '改引')
     expect(hits.map((h) => h.messageId)).toEqual([ai.id])
   })
+
+  test('钉住：setPinned 翻转；listPinned 只收 done 的真人/分身发言并按时间正序', () => {
+    const repos = createRepositories(handle.db)
+    const room = makeRoom(repos)
+    const a = post(repos, room.id, '关键数字：QPS 上限 800')
+    const b = post(repos, room.id, '普通发言')
+    const streaming = post(repos, room.id, '流式中', { status: 'streaming' })
+    repos.messages.setPinned(a.id, true)
+    repos.messages.setPinned(b.id, true)
+    repos.messages.setPinned(streaming.id, true)
+
+    // 系统事件即使被误钉也不进上下文钉住集合
+    const sys = repos.messages.create({
+      roomId: room.id,
+      senderKind: 'system',
+      senderId: null,
+      type: 'system',
+      payloadJson: JSON.stringify({ type: 'system', text: '会议开始' }),
+      status: 'done',
+      searchText: '',
+    })
+    repos.messages.setPinned(sys.id, true)
+
+    const pinned = repos.messages.listPinned(room.id)
+    expect(pinned.map((m) => m.id)).toEqual([a.id, b.id])
+
+    repos.messages.setPinned(b.id, false)
+    expect(repos.messages.listPinned(room.id).map((m) => m.id)).toEqual([a.id])
+    expect(repos.messages.get(a.id)?.pinned).toBe(true)
+  })
 })
 
 describe('RoomMemberRepository', () => {
@@ -466,6 +496,247 @@ describe('RoomMemberRepository', () => {
         costOwnerRef: '',
       }),
     ).toThrow(ForeignKeyViolationError)
+  })
+})
+
+describe('EventLogRepository', () => {
+  function makeRoom(repos: ReturnType<typeof createRepositories>) {
+    const ws = repos.workspaces.create({ name: '本地' })
+    return repos.rooms.create({ workspaceId: ws.id, title: '室', mode: 'meeting', createdBy: 'local' })
+  }
+
+  test('append 落载荷 JSON；listByRoom 按 rowid 正序并支持 afterRowid 增量', () => {
+    const repos = createRepositories(handle.db)
+    const room = makeRoom(repos)
+    const other = makeRoom(repos)
+
+    const e1 = repos.eventLogs.append({
+      roomId: room.id,
+      kind: 'member.join',
+      payload: { memberId: 'm1', displayName: '甲' },
+      at: new Date(1000),
+    })
+    const e2 = repos.eventLogs.append({
+      roomId: room.id,
+      kind: 'member.leave',
+      payload: { memberId: 'm1', displayName: '甲' },
+      at: new Date(2000),
+    })
+    repos.eventLogs.append({ roomId: other.id, kind: 'member.join' })
+
+    const all = repos.eventLogs.listByRoom(room.id)
+    expect(all.map((e) => e.kind)).toEqual(['member.join', 'member.leave'])
+    const first = all[0]!
+    const second = all[1]!
+    expect(first.rowid).toBeGreaterThan(0)
+    expect(second.rowid).toBeGreaterThan(first.rowid)
+    expect(JSON.parse(first.payloadJson).displayName).toBe('甲')
+
+    // 增量：只取 rowid 之后
+    expect(
+      repos.eventLogs.listByRoom(room.id, { afterRowid: first.rowid }).map((e) => e.id),
+    ).toEqual([e2.id])
+    expect(e1.id).toBeTruthy()
+  })
+})
+
+describe('BoardItemRepository', () => {
+  function makeRoom(repos: ReturnType<typeof createRepositories>) {
+    const ws = repos.workspaces.create({ name: '本地' })
+    return repos.rooms.create({ workspaceId: ws.id, title: '室', mode: 'meeting', createdBy: 'local' })
+  }
+
+  test('创建/列表默认仅未决定；decide 写时间；退会挂起其名下事项', () => {
+    const repos = createRepositories(handle.db)
+    const room = makeRoom(repos)
+
+    const own = repos.boardItems.create({
+      roomId: room.id,
+      content: '甲负责补数据',
+      raisedBy: 'host',
+      assigneeKind: 'account',
+      assigneeRef: 'm1',
+    })
+    const inProgress = repos.boardItems.create({
+      roomId: room.id,
+      content: '甲跟进会议纪要',
+      raisedBy: 'host',
+      status: 'in_progress',
+      assigneeKind: 'account',
+      assigneeRef: 'm1',
+    })
+    const others = repos.boardItems.create({
+      roomId: room.id,
+      content: '乙的事',
+      raisedBy: 'host',
+      assigneeKind: 'account',
+      assigneeRef: 'm2',
+    })
+    const seatItem = repos.boardItems.create({
+      roomId: room.id,
+      content: '主持人席位动作',
+      raisedBy: 'host',
+      assigneeKind: 'seat_role',
+      assigneeRef: 'facilitator',
+    })
+
+    // m1 退会：其名下 pending/in_progress 挂起并追加备注；他人与席位事项不动
+    const suspended = repos.boardItems.suspendOwnedByLeave(room.id, 'm1', '退会自动挂起')
+    expect(suspended.map((i) => i.id).sort()).toEqual([inProgress.id, own.id].sort())
+    const refetched = repos.boardItems.get(own.id)!
+    expect(refetched.status).toBe('suspended')
+    expect(refetched.note).toContain('退会自动挂起')
+    expect(repos.boardItems.get(others.id)!.status).toBe('pending')
+    expect(repos.boardItems.get(seatItem.id)!.status).toBe('pending')
+
+    // 挂起事项仍在活跃看板中
+    const active = repos.boardItems.listByRoom(room.id)
+    expect(active).toHaveLength(4)
+    expect(active[0]!.raisedAt.getTime()).toBeLessThanOrEqual(active[1]!.raisedAt.getTime())
+
+    // 决定后落 decidedAt，且默认列表排除
+    const decided = repos.boardItems.decide(others.id, '已确认')!
+    expect(decided.status).toBe('decided')
+    expect(decided.decidedAt).toBeInstanceOf(Date)
+    expect(decided.note).toBe('已确认')
+    expect(repos.boardItems.listByRoom(room.id)).toHaveLength(3)
+    expect(repos.boardItems.listByRoom(room.id, { includeDecided: true })).toHaveLength(4)
+
+    // assign 解除指派
+    const cleared = repos.boardItems.assign(seatItem.id, null)!
+    expect(cleared.assigneeKind).toBeNull()
+    expect(cleared.assigneeRef).toBeNull()
+  })
+})
+
+describe('SummaryVersionRepository', () => {
+  function makeRoom(repos: ReturnType<typeof createRepositories>) {
+    const ws = repos.workspaces.create({ name: '本地' })
+    return repos.rooms.create({ workspaceId: ws.id, title: '室', mode: 'meeting', createdBy: 'local' })
+  }
+
+  const body = (facts: string[]) =>
+    JSON.stringify({ facts, disagreements: [], openQuestions: [] })
+
+  test('版本号房间内单调；旧版本置 supersededAt；room 指针原子切换', () => {
+    const repos = createRepositories(handle.db)
+    const room = makeRoom(repos)
+
+    const v1 = repos.summaryVersions.createVersion({
+      roomId: room.id,
+      source: 'auto',
+      bodyJson: body(['事实一']),
+      pinnedIdsJson: JSON.stringify(['m1']),
+      createdBy: 'clerk',
+    })
+    expect(v1.version).toBe(1)
+    expect(repos.rooms.get(room.id)?.currentSummaryVersionId).toBe(v1.id)
+    expect(repos.summaryVersions.getCurrent(room.id)?.id).toBe(v1.id)
+
+    const v2 = repos.summaryVersions.createVersion({
+      roomId: room.id,
+      source: 'manual',
+      bodyJson: body(['事实一', '事实二']),
+      createdBy: 'local',
+    })
+    expect(v2.version).toBe(2)
+    expect(repos.rooms.get(room.id)?.currentSummaryVersionId).toBe(v2.id)
+    expect(repos.summaryVersions.get(v1.id)?.supersededAt).toBeInstanceOf(Date)
+    expect(repos.summaryVersions.get(v2.id)?.supersededAt).toBeNull()
+    expect(JSON.parse(v2.bodyJson).facts).toEqual(['事实一', '事实二'])
+    expect(JSON.parse(v1.pinnedIdsJson)).toEqual(['m1'])
+
+    // 历史按版本倒序
+    expect(repos.summaryVersions.listByRoom(room.id).map((v) => v.id)).toEqual([v2.id, v1.id])
+  })
+
+  test('其他房间版本号独立计数', () => {
+    const repos = createRepositories(handle.db)
+    const a = makeRoom(repos)
+    const b = makeRoom(repos)
+    repos.summaryVersions.createVersion({ roomId: a.id, source: 'auto', bodyJson: body([]), createdBy: 'x' })
+    const firstB = repos.summaryVersions.createVersion({
+      roomId: b.id,
+      source: 'auto',
+      bodyJson: body([]),
+      createdBy: 'x',
+    })
+    expect(firstB.version).toBe(1)
+  })
+})
+
+describe('DecisionRepository', () => {
+  function makeRoom(repos: ReturnType<typeof createRepositories>) {
+    const ws = repos.workspaces.create({ name: '本地' })
+    return repos.rooms.create({ workspaceId: ws.id, title: '室', mode: 'meeting', createdBy: 'local' })
+  }
+
+  test('草案创建默认 draft + 异议窗口；列表按创建时间倒序', () => {
+    const repos = createRepositories(handle.db)
+    const room = makeRoom(repos)
+    const expires = new Date(Date.now() + 1000)
+    const d1 = repos.decisions.create({
+      roomId: room.id,
+      body: '草案一',
+      status: 'draft',
+      windowExpiresAt: expires,
+    })
+    const d2 = repos.decisions.create({
+      roomId: room.id,
+      body: '草案二',
+      status: 'draft',
+      windowExpiresAt: expires,
+    })
+    expect(repos.decisions.listByRoom(room.id).map((d) => d.id)).toEqual([d2.id, d1.id])
+    expect(repos.decisions.get(d1.id)?.status).toBe('draft')
+  })
+
+  test('异议按时间正序列出；计数随新增增长；patch 可改状态与签字列', () => {
+    const repos = createRepositories(handle.db)
+    const room = makeRoom(repos)
+    const d = repos.decisions.create({
+      roomId: room.id,
+      body: '草案',
+      status: 'draft',
+      windowExpiresAt: new Date(Date.now() + 1000),
+    })
+    expect(repos.decisions.countObjections(d.id)).toBe(0)
+    repos.decisions.addObjection({
+      decisionId: d.id,
+      raiserKind: 'human',
+      raiserId: 'local',
+      content: '反对一',
+    })
+    repos.decisions.addObjection({
+      decisionId: d.id,
+      raiserKind: 'persona',
+      raiserId: 'p1',
+      content: '反对二',
+    })
+    expect(repos.decisions.countObjections(d.id)).toBe(2)
+    expect(repos.decisions.listObjections(d.id).map((o) => o.content)).toEqual(['反对一', '反对二'])
+    const now = new Date()
+    const signed = repos.decisions.patch(d.id, {
+      status: 'signed',
+      signedBy: 'local',
+      signedAt: now,
+    })!
+    expect(signed.status).toBe('signed')
+    expect(signed.signedBy).toBe('local')
+    // 异议不随签字消失
+    expect(repos.decisions.countObjections(d.id)).toBe(2)
+  })
+
+  test('跨房间决议与异议相互隔离', () => {
+    const repos = createRepositories(handle.db)
+    const a = makeRoom(repos)
+    const b = makeRoom(repos)
+    const da = repos.decisions.create({ roomId: a.id, body: 'A', status: 'draft' })
+    const db = repos.decisions.create({ roomId: b.id, body: 'B', status: 'draft' })
+    repos.decisions.addObjection({ decisionId: da.id, raiserKind: 'human', raiserId: 'x', content: 'oa' })
+    expect(repos.decisions.listByRoom(a.id).map((d) => d.id)).toEqual([da.id])
+    expect(repos.decisions.listByRoom(b.id).map((d) => d.id)).toEqual([db.id])
+    expect(repos.decisions.countObjections(db.id)).toBe(0)
   })
 })
 

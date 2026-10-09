@@ -6,6 +6,11 @@ import type {
   rooms,
   roomMembers,
   messages,
+  eventLogs,
+  boardItems,
+  summaryVersions,
+  decisions,
+  decisionObjections,
 } from '../schema/index.js'
 
 export type WorkspaceRow = typeof workspaces.$inferSelect
@@ -49,3 +54,23 @@ export type MessagePatch = Partial<
     'payloadJson' | 'status' | 'tokensIn' | 'tokensOut' | 'cost' | 'costEstimated'
   >
 >
+
+export type EventLogRow = typeof eventLogs.$inferSelect
+export type NewEventLog = typeof eventLogs.$inferInsert
+
+export type BoardItemRow = typeof boardItems.$inferSelect
+export type NewBoardItem = typeof boardItems.$inferInsert
+export type BoardItemPatch = Partial<
+  Pick<
+    BoardItemRow,
+    'content' | 'status' | 'assigneeKind' | 'assigneeRef' | 'note' | 'decidedAt'
+  >
+>
+
+export type SummaryVersionRow = typeof summaryVersions.$inferSelect
+export type NewSummaryVersion = typeof summaryVersions.$inferInsert
+
+export type DecisionRow = typeof decisions.$inferSelect
+export type NewDecision = typeof decisions.$inferInsert
+export type DecisionObjectionRow = typeof decisionObjections.$inferSelect
+export type NewDecisionObjection = typeof decisionObjections.$inferInsert

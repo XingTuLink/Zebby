@@ -16,7 +16,7 @@ export const boardItems = sqliteTable(
     }),
     raisedBy: text('raised_by').notNull(),
     raisedAt: integer('raised_at', { mode: 'timestamp_ms' }).notNull(),
-    status: text('status', { enum: ['pending', 'in_progress', 'decided'] })
+    status: text('status', { enum: ['pending', 'in_progress', 'suspended', 'decided'] })
       .notNull()
       .default('pending'),
     /** 指派对象类型：具体账号或席位职能 */

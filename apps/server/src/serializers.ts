@@ -1,6 +1,9 @@
 import {
   messagePayloadSchema,
   roomSettingsSchema,
+  summaryBodySchema,
+  type BoardItemDto,
+  type DecisionDto,
   type MessageDto,
   type MessagePayload,
   type ModelConfig,
@@ -9,13 +12,18 @@ import {
   type RoomDto,
   type RoomMemberDto,
   type RoomSummaryDto,
+  type SummaryVersionDto,
 } from '@zebby/shared'
 import type {
+  BoardItemRow,
+  DecisionRow,
   MessageRow,
   ModelConfigRow,
   PersonaRow,
+  Repositories,
   RoomMemberRow,
   RoomRow,
+  SummaryVersionRow,
   UserProfileRow,
 } from '@zebby/db'
 
@@ -119,6 +127,87 @@ export function toRoomMemberDto(row: RoomMemberRow): RoomMemberDto {
   }
 }
 
+/* --------------------------------- 看板 --------------------------------- */
+
+export function toBoardItemDto(row: BoardItemRow): BoardItemDto {
+  return {
+    id: row.id,
+    content: row.content,
+    sourceMessageId: row.sourceMessageId,
+    raisedBy: row.raisedBy,
+    raisedAt: row.raisedAt.getTime(),
+    status: row.status,
+    assigneeKind: row.assigneeKind,
+    assigneeRef: row.assigneeRef,
+    decidedAt: row.decidedAt ? row.decidedAt.getTime() : null,
+    note: row.note,
+  }
+}
+
+/* --------------------------------- 摘要 --------------------------------- */
+
+/** 摘要正文落库/读取边界：坏 JSON 不应出现，出现时抛错由压缩流程保留旧版 */
+export function toSummaryVersionDto(row: SummaryVersionRow): SummaryVersionDto {
+  const body = summaryBodySchema.parse(JSON.parse(row.bodyJson))
+  const pinnedIds = JSON.parse(row.pinnedIdsJson)
+  return {
+    id: row.id,
+    version: row.version,
+    source: row.source,
+    body,
+    pinnedIds: Array.isArray(pinnedIds) ? pinnedIds.filter((x): x is string => typeof x === 'string') : [],
+    createdBy: row.createdBy,
+    createdAt: row.createdAt.getTime(),
+    supersededAt: row.supersededAt ? row.supersededAt.getTime() : null,
+  }
+}
+
+/** 摘要正文渲染为 ContextBuilder 注入文本（三段） */
+export function summaryBodyToText(dto: SummaryVersionDto): string {
+  const b = dto.body
+  const lines: string[] = []
+  if (b.facts.length > 0) lines.push('已确认事实：', ...b.facts.map((f) => `- ${f}`))
+  if (b.disagreements.length > 0) {
+    lines.push(
+      '未决分歧（不得写成共识）：',
+      ...b.disagreements.map((d) => `- ${d.party}：${d.claim}`),
+    )
+  }
+  if (b.openQuestions.length > 0) {
+    lines.push('待验证问题：', ...b.openQuestions.map((q) => `- ${q}`))
+  }
+  return lines.join('\n')
+}
+
+/* -------------------------------- 决议 --------------------------------- */
+
+/** 装载决议 DTO：异议原文逐条附后，异议人展示名解析到席位/分身 */
+export function loadDecisionDto(repos: Repositories, row: DecisionRow, roomId: string): DecisionDto {
+  const members = repos.roomMembers.listByRoom(roomId)
+  const objections = repos.decisions.listObjections(row.id).map((o) => ({
+    id: o.id,
+    raiserKind: o.raiserKind,
+    raiserId: o.raiserId,
+    raiserName:
+      o.raiserKind === 'persona'
+        ? (repos.personas.get(o.raiserId)?.name ?? o.raiserId)
+        : (members.find((m) => m.userId === o.raiserId)?.displayName ?? o.raiserId),
+    content: o.content,
+    createdAt: o.createdAt.getTime(),
+  }))
+  return {
+    id: row.id,
+    roomId,
+    body: row.body,
+    status: row.status,
+    windowExpiresAt: row.windowExpiresAt ? row.windowExpiresAt.getTime() : null,
+    signedBy: row.signedBy,
+    signedAt: row.signedAt ? row.signedAt.getTime() : null,
+    createdAt: row.createdAt.getTime(),
+    objections,
+  }
+}
+
 /* --------------------------------- 消息 --------------------------------- */
 
 /** 落库载荷必须始终是合法判别联合；此处 parse 是存储边界的最后一道闸 */
@@ -133,6 +222,7 @@ export function toMessageDto(row: MessageRow): MessageDto {
     type: row.type,
     payload,
     status: row.status,
+    pinned: row.pinned,
     threadRootId: row.threadRootId,
     replyToId: row.replyToId,
     tokensIn: row.tokensIn,
