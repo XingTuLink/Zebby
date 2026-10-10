@@ -12,6 +12,7 @@ import {
 } from '@zebby/db'
 import { RoomHub } from '../src/ws/room-channel.js'
 import { MeetingActionService, type CallOnHandler } from '../src/speech/meeting-actions.js'
+import type { DraftService } from '../src/speech/decision.js'
 import { extractTrailingFunctionBlocks } from '../src/speech/function-blocks.js'
 
 let opened: OpenedDatabase | null = null
@@ -101,9 +102,9 @@ describe('extractTrailingFunctionBlocks', () => {
 })
 
 describe('主持人动作白名单', () => {
-  test('propose_board_item：建看板、owner 解析到具体席位、围栏剥离', () => {
+  test('propose_board_item：建看板、owner 解析到具体席位、围栏剥离', async () => {
     const ctx = setup()
-    const out = ctx.svc.apply(
+    const out = await ctx.svc.apply(
       ctx.room,
       'msg-1',
       { personaId: ctx.fac.persona.id, seatRole: 'facilitator' },
@@ -119,9 +120,9 @@ describe('主持人动作白名单', () => {
     expect(items[0]!.assigneeRef).toBe(ctx.clerk.memberId)
   })
 
-  test('白名单外动作（mute_user）整条拒绝；坏 JSON 剥离降级', () => {
+  test('白名单外动作（mute_user）整条拒绝；坏 JSON 剥离降级', async () => {
     const ctx = setup()
-    ctx.svc.apply(
+    await ctx.svc.apply(
       ctx.room,
       'msg-1',
       { personaId: ctx.fac.persona.id, seatRole: 'facilitator' },
@@ -129,7 +130,7 @@ describe('主持人动作白名单', () => {
     )
     expect(ctx.repos.boardItems.listByRoom(ctx.room.id)).toHaveLength(0)
 
-    const out = ctx.svc.apply(
+    const out = await ctx.svc.apply(
       ctx.room,
       'msg-2',
       { personaId: ctx.fac.persona.id, seatRole: 'facilitator' },
@@ -139,9 +140,9 @@ describe('主持人动作白名单', () => {
     expect(events(ctx.repos, ctx.room)).toHaveLength(0)
   })
 
-  test('correct_bias 落 facilitator_correct 留痕（不变量 13）', () => {
+  test('correct_bias 落 facilitator_correct 留痕（不变量 13）', async () => {
     const ctx = setup()
-    ctx.svc.apply(
+    await ctx.svc.apply(
       ctx.room,
       'msg-1',
       { personaId: ctx.fac.persona.id, seatRole: 'facilitator' },
@@ -157,9 +158,9 @@ describe('主持人动作白名单', () => {
     expect(bias.payload.violation).toBe('因标签否定论点')
   })
 
-  test('call_on：解析到在席分身则由代码发起；目标不存在/点自己均不执行', () => {
+  test('call_on：解析到在席分身则由代码发起；目标不存在/点自己均不执行', async () => {
     const ctx = setup()
-    ctx.svc.apply(
+    await ctx.svc.apply(
       ctx.room,
       'msg-1',
       { personaId: ctx.fac.persona.id, seatRole: 'facilitator' },
@@ -169,7 +170,7 @@ describe('主持人动作白名单', () => {
     expect(ctx.calls[0]!.persona.id).toBe(ctx.plain.persona.id)
 
     ctx.calls.length = 0
-    ctx.svc.apply(
+    await ctx.svc.apply(
       ctx.room,
       'msg-2',
       { personaId: ctx.fac.persona.id, seatRole: 'facilitator' },
@@ -178,9 +179,9 @@ describe('主持人动作白名单', () => {
     expect(ctx.calls).toHaveLength(0)
   })
 
-  test('议程类/收尾提议落事件流', () => {
+  test('议程类动作落事件流；客观条件不满足时收尾提议被拒', async () => {
     const ctx: Ctx = setup()
-    ctx.svc.apply(
+    const results = await ctx.svc.apply(
       ctx.room,
       'msg-1',
       { personaId: ctx.fac.persona.id, seatRole: 'facilitator' },
@@ -197,14 +198,86 @@ describe('主持人动作白名单', () => {
     expect(kinds).toContain('facilitator_return_to_agenda')
     expect(kinds).toContain('facilitator_pivot_agenda')
     expect(kinds).toContain('facilitator_queue_order')
-    expect(kinds).toContain('facilitator_propose_close')
+    expect(kinds).toContain('facilitator_propose_close_rejected')
+    expect(kinds).not.toContain('facilitator_propose_close')
+    expect(results).toBe('正文发言。')
+  })
+})
+
+describe('主持人收尾客观闸门', () => {
+  const closeFence = () =>
+    fence('zebby-fac', { actions: [{ type: 'propose_close', condition: 'converged' }] })
+
+  test('达到最大轮次：闸门通过，无起草服务时留痕但不起草案', async () => {
+    const ctx = setup()
+    const room = ctx.repos.rooms.patch(ctx.room.id, { maxRounds: 1 })!
+    ctx.repos.eventLogs.append({ roomId: room.id, kind: 'round_started', payload: { round: 1 } })
+
+    const text = await ctx.svc.apply(
+      room,
+      'msg-1',
+      { personaId: ctx.fac.persona.id, seatRole: 'facilitator' },
+      closeFence(),
+    )
+    expect(text).toBe('正文发言。')
+    const ev = events(ctx.repos, room)
+    const passed = ev.find((e) => e.kind === 'facilitator_propose_close')
+    expect(passed).toBeTruthy()
+    expect(passed!.payload.reasons).toContain('max_rounds')
+    expect(passed!.payload.outcome).toBe('draft_unavailable')
+    expect(ctx.repos.decisions.listByRoom(room.id)).toHaveLength(0)
+  })
+
+  test('条件成立且有起草服务：自动产出决议草案', async () => {
+    const ctx = setup()
+    let drafted = 0
+    const svc = new MeetingActionService(
+      ctx.repos,
+      ctx.hub,
+      undefined,
+      {
+        draft: async () => {
+          drafted += 1
+          return ctx.repos.decisions.create({
+            roomId: ctx.room.id,
+            body: '决议草案',
+            status: 'draft',
+            createdAt: new Date(),
+          })
+        },
+      } as unknown as DraftService,
+    )
+    const room = ctx.repos.rooms.patch(ctx.room.id, { maxRounds: 1 })!
+    ctx.repos.eventLogs.append({ roomId: room.id, kind: 'round_started', payload: { round: 1 } })
+
+    await svc.apply(room, 'msg-1', { personaId: ctx.fac.persona.id, seatRole: 'facilitator' }, closeFence())
+    expect(drafted).toBe(1)
+  })
+
+  test('已有在途决议：闸门通过但不重复起草', async () => {
+    const ctx = setup()
+    let drafted = 0
+    const svc = new MeetingActionService(ctx.repos, ctx.hub, undefined, {
+      draft: async () => {
+        drafted += 1
+        return null
+      },
+    } as unknown as DraftService)
+    const room = ctx.repos.rooms.patch(ctx.room.id, { maxRounds: 1 })!
+    ctx.repos.eventLogs.append({ roomId: room.id, kind: 'round_started', payload: { round: 1 } })
+    ctx.repos.decisions.create({ roomId: room.id, body: '旧草案', status: 'draft', createdAt: new Date() })
+
+    await svc.apply(room, 'msg-1', { personaId: ctx.fac.persona.id, seatRole: 'facilitator' }, closeFence())
+    expect(drafted).toBe(0)
+    const passed = events(ctx.repos, room).find((e) => e.kind === 'facilitator_propose_close')
+    expect(passed!.payload.outcome).toBe('decision_exists')
   })
 })
 
 describe('秘书看板操作', () => {
-  test('create/suspend/transfer 经代码执行；模糊 owner 与不存在事项被拒', () => {
+  test('create/suspend/transfer 经代码执行；模糊 owner 与不存在事项被拒', async () => {
     const ctx = setup()
-    ctx.svc.apply(
+    await ctx.svc.apply(
       ctx.room,
       'msg-1',
       { personaId: ctx.clerk.persona.id, seatRole: 'clerk' },
@@ -223,7 +296,7 @@ describe('秘书看板操作', () => {
     expect(jia.assigneeRef).toBe('clerk')
     expect(yi.assigneeKind).toBeNull()
 
-    ctx.svc.apply(
+    await ctx.svc.apply(
       ctx.room,
       'msg-2',
       { personaId: ctx.clerk.persona.id, seatRole: 'clerk' },
@@ -245,9 +318,9 @@ describe('秘书看板操作', () => {
 })
 
 describe('起草人元数据与职能隔离', () => {
-  test('zebby-draft 合法落 draft_metadata；非法拒绝', () => {
+  test('zebby-draft 合法落 draft_metadata；非法拒绝', async () => {
     const ctx = setup()
-    ctx.svc.apply(
+    await ctx.svc.apply(
       ctx.room,
       'msg-1',
       { personaId: ctx.drafter.persona.id, seatRole: 'draftsperson' },
@@ -257,7 +330,7 @@ describe('起草人元数据与职能隔离', () => {
     expect(ev.some((e) => e.kind === 'draft_metadata')).toBe(true)
 
     const before = ev.length
-    ctx.svc.apply(
+    await ctx.svc.apply(
       ctx.room,
       'msg-2',
       { personaId: ctx.drafter.persona.id, seatRole: 'draftsperson' },
@@ -266,9 +339,9 @@ describe('起草人元数据与职能隔离', () => {
     expect(events(ctx.repos, ctx.room)).toHaveLength(before)
   })
 
-  test('非对应职能席的块只剥离不执行', () => {
+  test('非对应职能席的块只剥离不执行', async () => {
     const ctx = setup()
-    const out = ctx.svc.apply(
+    const out = await ctx.svc.apply(
       ctx.room,
       'msg-1',
       { personaId: ctx.plain.persona.id, seatRole: null },
@@ -278,7 +351,7 @@ describe('起草人元数据与职能隔离', () => {
     expect(events(ctx.repos, ctx.room)).toHaveLength(0)
 
     // 主持人发秘书块同样不执行
-    ctx.svc.apply(
+    await ctx.svc.apply(
       ctx.room,
       'msg-2',
       { personaId: ctx.fac.persona.id, seatRole: 'facilitator' },

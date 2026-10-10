@@ -67,7 +67,8 @@ export const reactions = sqliteTable(
     createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
   },
   (t) => [
-    uniqueIndex('reactions_message_kind_voter_uq').on(t.messageId, t.kind, t.voterKey),
+    // 不设唯一约束：花/茄是"打赏/嘘声"，同一主体可对同一条发言连续送出多份
+    index('reactions_message_kind_idx').on(t.messageId, t.kind),
     index('reactions_persona_idx').on(t.personaId),
   ],
 )

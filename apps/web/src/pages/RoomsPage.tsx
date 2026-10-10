@@ -11,6 +11,12 @@ import type { SeatRole } from '@zebby/shared'
 
 type RoomMode = 'free' | 'meeting'
 type SeatAssign = Partial<Record<SeatRole, string>>
+/** 会议房客观收尾条件；留空字段不下发 */
+interface RoomLimits {
+  maxRounds?: number
+  budgetTokens?: number
+  maxDurationMinutes?: number
+}
 const SEAT_KEYS: SeatRole[] = ['facilitator', 'clerk', 'draftsperson']
 
 export function RoomsPage() {
@@ -28,12 +34,22 @@ export function RoomsPage() {
       mode: RoomMode
       personaIds: string[]
       seatRoles?: SeatAssign
+      limits?: RoomLimits
     }) =>
       api.createRoom({
         title: input.title,
         mode: input.mode,
         personaIds: input.personaIds,
         ...(input.mode === 'meeting' ? { seatRoles: input.seatRoles } : {}),
+        ...(input.mode === 'meeting' && input.limits?.maxRounds
+          ? { maxRounds: input.limits.maxRounds }
+          : {}),
+        ...(input.mode === 'meeting' && input.limits?.budgetTokens
+          ? { budgetTokens: input.limits.budgetTokens }
+          : {}),
+        ...(input.mode === 'meeting' && input.limits?.maxDurationMinutes
+          ? { settings: { maxDurationMinutes: input.limits.maxDurationMinutes } }
+          : {}),
       }),
     onSuccess: (detail) => {
       void queryClient.invalidateQueries({ queryKey: ['rooms'] })
@@ -105,8 +121,8 @@ export function RoomsPage() {
         busy={createMutation.isPending}
         personas={personasQuery.data ?? []}
         onClose={() => setCreating(false)}
-        onSubmit={(title, mode, personaIds, seatRoles) =>
-          createMutation.mutate({ title, mode, personaIds, seatRoles })
+        onSubmit={(title, mode, personaIds, seatRoles, limits) =>
+          createMutation.mutate({ title, mode, personaIds, seatRoles, limits })
         }
         errorKey={
           createMutation.error instanceof ApiError ? createMutation.error.messageKey : null
@@ -128,7 +144,13 @@ function NewRoomModal({
   busy: boolean
   personas: Awaited<ReturnType<typeof api.listPersonas>>
   onClose: () => void
-  onSubmit: (title: string, mode: RoomMode, personaIds: string[], seatRoles?: SeatAssign) => void
+  onSubmit: (
+    title: string,
+    mode: RoomMode,
+    personaIds: string[],
+    seatRoles?: SeatAssign,
+    limits?: RoomLimits,
+  ) => void
   errorKey: string | null
 }) {
   const { t } = useTranslation()
@@ -136,8 +158,26 @@ function NewRoomModal({
   const [mode, setMode] = useState<RoomMode>('free')
   const [selected, setSelected] = useState<string[]>([])
   const [seats, setSeats] = useState<SeatAssign>({})
+  const [maxRounds, setMaxRounds] = useState('')
+  const [budgetTokens, setBudgetTokens] = useState('')
+  const [maxDurationMinutes, setMaxDurationMinutes] = useState('')
 
-  const valid = title.trim().length > 0
+  /** 空串=不限；仅接受正整数，其他输入视为非法（阻止提交） */
+  const parsePositiveInt = (raw: string): number | null | undefined => {
+    const v = raw.trim()
+    if (v === '') return undefined
+    if (!/^\d+$/.test(v)) return null
+    const n = Number(v)
+    return Number.isSafeInteger(n) && n > 0 ? n : null
+  }
+  const limitsValues = {
+    maxRounds: parsePositiveInt(maxRounds),
+    budgetTokens: parsePositiveInt(budgetTokens),
+    maxDurationMinutes: parsePositiveInt(maxDurationMinutes),
+  }
+  const limitsValid = Object.values(limitsValues).every((v) => v !== null)
+
+  const valid = title.trim().length > 0 && limitsValid
   const submit = () => {
     if (!valid || busy) return
     // 仅提交已选分身且仍在选中列表里的席位
@@ -148,7 +188,11 @@ function NewRoomModal({
         if (pid && selected.includes(pid)) seatRoles[key] = pid
       }
     }
-    onSubmit(title.trim(), mode, selected, seatRoles)
+    const limits: RoomLimits = {}
+    if (limitsValues.maxRounds) limits.maxRounds = limitsValues.maxRounds
+    if (limitsValues.budgetTokens) limits.budgetTokens = limitsValues.budgetTokens
+    if (limitsValues.maxDurationMinutes) limits.maxDurationMinutes = limitsValues.maxDurationMinutes
+    onSubmit(title.trim(), mode, selected, seatRoles, limits)
   }
 
   const togglePersona = (id: string) =>
@@ -289,6 +333,45 @@ function NewRoomModal({
                   </select>
                 </label>
               ))}
+            </div>
+          </Field>
+        ) : null}
+        {mode === 'meeting' ? (
+          <Field label={t('rooms.limitsLabel')} hint={t('rooms.limitsHint')}>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+              <label className="flex flex-col gap-1 text-[11px] text-tertiary">
+                {t('rooms.maxRoundsField')}
+                <Input
+                  value={maxRounds}
+                  inputMode="numeric"
+                  min={1}
+                  placeholder={t('rooms.limitsUnset')}
+                  aria-invalid={limitsValues.maxRounds === null}
+                  onChange={(e) => setMaxRounds(e.target.value)}
+                />
+              </label>
+              <label className="flex flex-col gap-1 text-[11px] text-tertiary">
+                {t('rooms.budgetTokensField')}
+                <Input
+                  value={budgetTokens}
+                  inputMode="numeric"
+                  min={1}
+                  placeholder={t('rooms.limitsUnset')}
+                  aria-invalid={limitsValues.budgetTokens === null}
+                  onChange={(e) => setBudgetTokens(e.target.value)}
+                />
+              </label>
+              <label className="flex flex-col gap-1 text-[11px] text-tertiary">
+                {t('rooms.maxDurationField')}
+                <Input
+                  value={maxDurationMinutes}
+                  inputMode="numeric"
+                  min={1}
+                  placeholder={t('rooms.limitsUnset')}
+                  aria-invalid={limitsValues.maxDurationMinutes === null}
+                  onChange={(e) => setMaxDurationMinutes(e.target.value)}
+                />
+              </label>
             </div>
           </Field>
         ) : null}

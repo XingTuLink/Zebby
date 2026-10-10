@@ -7,6 +7,8 @@ import {
 } from '@zebby/shared'
 import type { ModelConfigRow, PersonaRow, Repositories, RoomMemberRow, RoomRow } from '@zebby/db'
 import type { RoomHub } from '../ws/room-channel.js'
+import { evaluateCloseCriteria } from './close-criteria.js'
+import type { DraftService } from './decision.js'
 import { extractTrailingFunctionBlocks, type ExtractedBlock } from './function-blocks.js'
 
 export interface SpeakerSeat {
@@ -46,10 +48,12 @@ export class MeetingActionService {
     private readonly repos: Repositories,
     private readonly hub: RoomHub,
     private readonly callOn?: CallOnHandler,
+    /** 客观收尾条件成立时自动调起草人出草案（未配置则只留痕不起草） */
+    private readonly drafter?: DraftService,
   ) {}
 
   /** 处理一条分身终态消息的全部尾部职能块；无块时原样返回 */
-  apply(room: RoomRow, messageId: string, seat: SpeakerSeat, raw: string): string {
+  async apply(room: RoomRow, messageId: string, seat: SpeakerSeat, raw: string): Promise<string> {
     const { text, blocks } = extractTrailingFunctionBlocks(raw)
     if (blocks.length === 0) return raw
 
@@ -60,7 +64,7 @@ export class MeetingActionService {
         results.push({ type: block.tag, applied: false, detail: 'seat_role_mismatch' })
         continue
       }
-      results.push(...this.executeBlock(room, messageId, seat, block))
+      results.push(...(await this.executeBlock(room, messageId, seat, block)))
     }
 
     if (results.length > 0) {
@@ -81,12 +85,12 @@ export class MeetingActionService {
     )
   }
 
-  private executeBlock(
+  private async executeBlock(
     room: RoomRow,
     messageId: string,
     seat: SpeakerSeat,
     block: ExtractedBlock,
-  ): AppliedAction[] {
+  ): Promise<AppliedAction[]> {
     let data: unknown
     try {
       data = JSON.parse(block.body)
@@ -97,7 +101,11 @@ export class MeetingActionService {
     if (block.tag === 'zebby-fac') {
       const parsed = facBlockSchema.safeParse(data)
       if (!parsed.success) return [{ type: 'zebby-fac', applied: false, detail: 'schema_rejected' }]
-      return parsed.data.actions.map((action) => this.executeFacAction(room, seat, action))
+      const results: AppliedAction[] = []
+      for (const action of parsed.data.actions) {
+        results.push(await this.executeFacAction(room, seat, action))
+      }
+      return results
     }
     if (block.tag === 'zebby-board') {
       const parsed = boardOpBlockSchema.safeParse(data)
@@ -123,7 +131,11 @@ export class MeetingActionService {
 
   /* ------------------------------- 主持人动作 ------------------------------ */
 
-  private executeFacAction(room: RoomRow, seat: SpeakerSeat, action: FacAction): AppliedAction {
+  private async executeFacAction(
+    room: RoomRow,
+    seat: SpeakerSeat,
+    action: FacAction,
+  ): Promise<AppliedAction> {
     const log = (kind: string, payload: Record<string, unknown>) => {
       this.repos.eventLogs.append({
         roomId: room.id,
@@ -162,9 +174,37 @@ export class MeetingActionService {
           detail: created ? undefined : 'rejected',
         }
       }
-      case 'propose_close':
-        log('facilitator_propose_close', { condition: action.condition })
-        return { type: 'propose_close', applied: true, detail: action.condition }
+      case 'propose_close': {
+        // 闸门：主持人只能提议，客观条件由确定性函数裁决（F13）
+        const fresh = this.repos.rooms.get(room.id) ?? room
+        const state = evaluateCloseCriteria(this.repos, fresh, Date.now())
+        if (!state.satisfied) {
+          log('facilitator_propose_close_rejected', { condition: action.condition, state })
+          return { type: 'propose_close', applied: false, detail: 'objective_criteria_unmet' }
+        }
+        // 条件成立：已有在途决议不重复起草，否则自动起草案（仍需真人签字才生效）
+        const activeDecision = this.repos.decisions.listByRoom(room.id).some((d) => !d.archived)
+        let outcome: string
+        if (activeDecision) {
+          outcome = 'decision_exists'
+        } else if (this.drafter) {
+          const drafted = await this.drafter.draft(fresh)
+          outcome = drafted ? 'decision_drafted' : 'draft_unavailable'
+        } else {
+          outcome = 'draft_unavailable'
+        }
+        log('facilitator_propose_close', {
+          condition: action.condition,
+          reasons: state.reasons,
+          outcome,
+          state,
+        })
+        return {
+          type: 'propose_close',
+          applied: true,
+          detail: `objective:${state.reasons.join('+')}:${outcome}`,
+        }
+      }
       case 'correct_bias':
         // 不变量 13：纠偏必须留痕
         log('facilitator_correct', {

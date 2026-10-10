@@ -4,11 +4,21 @@ import type {
   BoardItemDto,
   BroadcastEvent,
   MessageDto,
+  ReactionCounts,
   RoomDto,
   RoomMemberDto,
 } from '@zebby/shared'
 import { useRoomChannel } from '../../lib/useRoomChannel.js'
 import type { PresenceMap, RoomNotice } from './types.js'
+
+/** 触顶播报载荷（预算事件 hit=true 时才有） */
+export interface BudgetHit {
+  reason: 'tokens' | 'cost'
+  usedTokens: number
+  limitTokens: number | null
+  usedCost?: number
+  limitCost?: number | null
+}
 
 /**
  * 房间实时态：WS snapshot/broadcast 驱动的集合全部收敛在这里，
@@ -24,6 +34,14 @@ export function useRoomLive(roomId: string | undefined) {
   const [queue, setQueue] = useState<{ speak: string[]; hands: string[] }>({ speak: [], hands: [] })
   const [board, setBoard] = useState<BoardItemDto[]>([])
   const [threadCounts, setThreadCounts] = useState<Record<string, number>>({})
+  /** 消息 → 花/茄计数（snapshot 基线 + reaction.updated 增量） */
+  const [reactions, setReactions] = useState<Record<string, ReactionCounts>>({})
+  /** 分身 → 跨房间花茄累计 */
+  const [personaTotals, setPersonaTotals] = useState<
+    Record<string, { flowers: number; tomatoes: number }>
+  >({})
+  const [budgetHit, setBudgetHit] = useState<BudgetHit | null>(null)
+  const clearBudgetHit = useCallback(() => setBudgetHit(null), [])
   const [summaryError, setSummaryError] = useState(false)
   const clearSummaryError = useCallback(() => setSummaryError(false), [])
 
@@ -158,6 +176,38 @@ export function useRoomLive(roomId: string | undefined) {
         case 'decision.updated':
           void queryClient.invalidateQueries({ queryKey: ['decisions', roomId] })
           break
+        case 'reaction.updated': {
+          const p = event.payload
+          setReactions((prev) => ({
+            ...prev,
+            [p.messageId]: { flower: p.flower, tomato: p.tomato },
+          }))
+          setPersonaTotals((prev) => ({
+            ...prev,
+            [p.personaId]: { flowers: p.totalFlowers, tomatoes: p.totalTomatoes },
+          }))
+          break
+        }
+        case 'signal.updated':
+          setPersonaTotals((prev) => ({
+            ...prev,
+            [event.payload.personaId]: {
+              flowers: event.payload.flowers,
+              tomatoes: event.payload.tomatoes,
+            },
+          }))
+          break
+        case 'budget':
+          if (event.payload.hit && event.payload.reason) {
+            setBudgetHit({
+              reason: event.payload.reason,
+              usedTokens: event.payload.usedTokens,
+              limitTokens: event.payload.limitTokens,
+              usedCost: event.payload.usedCost,
+              limitCost: event.payload.limitCost,
+            })
+          }
+          break
         default:
           break
       }
@@ -171,6 +221,8 @@ export function useRoomLive(roomId: string | undefined) {
       setMembers(payload.members)
       setThreadCounts(payload.threadCounts ?? {})
       setBoard(payload.board ?? [])
+      setReactions(payload.signals?.reactions ?? {})
+      setPersonaTotals(payload.signals?.personaTotals ?? {})
       // 合并而非整体替换：已展开线程里加载的回复保留
       setMessages((prev) => {
         const byId = new Map(prev.map((m) => [m.id, m]))
@@ -198,6 +250,11 @@ export function useRoomLive(roomId: string | undefined) {
     queue,
     board,
     threadCounts,
+    reactions,
+    setReactions,
+    personaTotals,
+    budgetHit,
+    clearBudgetHit,
     connected,
     send,
     upsertMessage,

@@ -8,6 +8,7 @@ import type {
   DecisionDto,
   MessageDto,
   Persona,
+  ReactionKind,
   SummaryBody,
   SummaryVersionDto,
 } from '@zebby/shared'
@@ -44,6 +45,10 @@ export function RoomPage() {
     queue,
     board,
     threadCounts,
+    reactions,
+    setReactions,
+    personaTotals,
+    budgetHit,
     connected,
     send,
     upsertMessage,
@@ -72,6 +77,11 @@ export function RoomPage() {
   const [threadRootOpen, setThreadRootOpen] = useState<string | null>(null)
   const [popoverReplyId, setPopoverReplyId] = useState<string | null>(null)
   const [highlightId, setHighlightId] = useState<string | null>(null)
+  /**
+   * 花/茄在途队列：同一 msg+kind 串行落账，连点时回包不会乱序覆盖计数；
+   * 乐观 +1 立即反馈，失败回滚，成功以回包做权威对齐。
+   */
+  const reactionChainRef = useRef(new Map<string, Promise<unknown>>())
 
   const detailQuery = useQuery({
     queryKey: ['room', roomId],
@@ -95,6 +105,14 @@ export function RoomPage() {
     enabled: Boolean(roomId) && isMeetingRoom,
   })
   const decisions: DecisionDto[] = decisionsQuery.data?.decisions ?? []
+
+  // 预算用量轮询：open 房间每 20s 拉一次收尾条件（含 token/费用用量）
+  const closeCriteriaQuery = useQuery({
+    queryKey: ['close-criteria', roomId],
+    queryFn: () => api.getCloseCriteria(roomId!),
+    enabled: Boolean(roomId) && room?.status === 'open',
+    refetchInterval: 20_000,
+  })
 
   const personaById = useMemo(() => {
     const map = new Map<string, Persona>()
@@ -151,6 +169,32 @@ export function RoomPage() {
 
   const streamingCount = messages.filter((m) => m.status === 'streaming').length
   const isClosed = room?.status !== 'open'
+
+  /** 头部预算条：WS 触顶事件优先，其次轮询收尾条件 */
+  const budgetView = useMemo(() => {
+    if (budgetHit) {
+      return {
+        usedTokens: budgetHit.usedTokens,
+        limitTokens: budgetHit.limitTokens,
+        hit: true,
+        reason: budgetHit.reason,
+      }
+    }
+    const c = closeCriteriaQuery.data
+    const limitTokens = room?.budgetTokens ?? c?.budgetTokens ?? null
+    if (limitTokens === null) return null
+    const reason: 'tokens' | 'cost' | null = c?.reasons.includes('token_budget')
+      ? 'tokens'
+      : c?.reasons.includes('cost_budget')
+        ? 'cost'
+        : null
+    return {
+      usedTokens: c?.tokensUsed ?? 0,
+      limitTokens,
+      hit: reason !== null,
+      reason,
+    }
+  }, [budgetHit, closeCriteriaQuery.data, room?.budgetTokens])
   const timelineRef = useRef<HTMLDivElement>(null)
   const threadScrollRef = useRef<HTMLDivElement>(null)
   const timeline = useMemo(() => messages.filter((m) => !m.threadRootId), [messages])
@@ -287,7 +331,11 @@ export function RoomPage() {
         target === 'all' ? { target: 'all' } : { target: 'personas', personaIds: [target] },
       )
     } catch (err) {
-      flashError(err instanceof ApiError ? err.messageKey : 'error.generic')
+      if (err instanceof ApiError && err.messageKey === 'room.budgetExceeded') {
+        flashError('rooms.budgetExceeded')
+      } else {
+        flashError(err instanceof ApiError ? err.messageKey : 'error.generic')
+      }
     }
   }
 
@@ -463,6 +511,44 @@ export function RoomPage() {
     }
   }
 
+  /** 花/茄：无数量限制，连点连送；同 msg+kind 串行落账防回包乱序 */
+  function sendReaction(messageId: string, kind: ReactionKind) {
+    if (!roomId) return
+    const lockKey = `${messageId}:${kind}`
+    setReactions((prev) => ({
+      ...prev,
+      [messageId]: {
+        flower: prev[messageId]?.flower ?? 0,
+        tomato: prev[messageId]?.tomato ?? 0,
+        [kind]: (prev[messageId]?.[kind] ?? 0) + 1,
+      },
+    }))
+
+    const task = (reactionChainRef.current.get(lockKey) ?? Promise.resolve())
+      .catch(() => undefined)
+      .then(async () => {
+        const res = await api.putReaction(roomId, messageId, kind)
+        setReactions((prev) => ({ ...prev, [messageId]: res }))
+      })
+      .catch((err: unknown) => {
+        setReactions((prev) => ({
+          ...prev,
+          [messageId]: {
+            flower: prev[messageId]?.flower ?? 0,
+            tomato: prev[messageId]?.tomato ?? 0,
+            [kind]: Math.max(0, (prev[messageId]?.[kind] ?? 0) - 1),
+          },
+        }))
+        flashError(err instanceof ApiError ? err.messageKey : 'error.generic')
+      })
+    reactionChainRef.current.set(lockKey, task)
+    void task.finally(() => {
+      if (reactionChainRef.current.get(lockKey) === task) {
+        reactionChainRef.current.delete(lockKey)
+      }
+    })
+  }
+
   /** 看板指派人显示名：席位职能走职能名，账号走成员名 */
   const boardAssigneeName = useCallback(
     (item: BoardItemDto): string | null => {
@@ -551,6 +637,7 @@ export function RoomPage() {
       {/* 中列：头部 + 发言时间线 + 输入 */}
       <main className="flex h-screen min-w-0 flex-1 flex-col">
         <RoomHeader
+          roomId={roomId}
           title={room.title}
           isClosed={isClosed}
           connected={connected}
@@ -558,6 +645,7 @@ export function RoomPage() {
           personaById={personaById}
           presence={presence}
           streamingCount={streamingCount}
+          budget={budgetView}
           onInvokePersona={(id) => void handleInvoke(id)}
           onAbort={() => void handleAbort()}
           onClose={() => void handleClose()}
@@ -617,6 +705,8 @@ export function RoomPage() {
                     }}
                     pinnable={m.status === 'done'}
                     onPin={(pinned) => void togglePin(m.id, pinned)}
+                    reactionCounts={reactions[m.id]}
+                    onSendReaction={(kind) => sendReaction(m.id, kind)}
                   />
                 )
               })}
@@ -671,6 +761,7 @@ export function RoomPage() {
               members={personaMembers}
               isClosed={isClosed}
               busy={seatBusy}
+              personaTotals={personaTotals}
               onChange={(memberId, role) => void changeSeat(memberId, role)}
             />
           ),
@@ -693,6 +784,7 @@ export function RoomPage() {
           ),
           decisions: (
             <DecisionsPanel
+              roomId={roomId}
               decisions={decisions}
               isClosed={isClosed}
               busy={decisionsBusy}

@@ -11,6 +11,7 @@ import type {
   summaryVersions,
   decisions,
   decisionObjections,
+  personaTags,
 } from '../schema/index.js'
 
 export type WorkspaceRow = typeof workspaces.$inferSelect
@@ -74,3 +75,7 @@ export type DecisionRow = typeof decisions.$inferSelect
 export type NewDecision = typeof decisions.$inferInsert
 export type DecisionObjectionRow = typeof decisionObjections.$inferSelect
 export type NewDecisionObjection = typeof decisionObjections.$inferInsert
+
+export type PersonaTagRow = typeof personaTags.$inferSelect
+/** 花/番茄（与 schema text 枚举同步） */
+export type ReactionKind = 'flower' | 'tomato'

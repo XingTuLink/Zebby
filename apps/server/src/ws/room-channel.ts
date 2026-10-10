@@ -165,16 +165,23 @@ export class RoomHub {
         this.closeWithError(ws, 1008, 'room_not_found')
         return
       }
+      const members = this.repos.roomMembers.listByRoom(roomId)
       this.sendTo(ws, {
         eventId: this.nextId(channel),
         event: 'snapshot',
         payload: {
           serverTs: Date.now(),
           room: toRoomDto(room),
-          members: this.repos.roomMembers.listByRoom(roomId).map(toRoomMemberDto),
+          members: members.map(toRoomMemberDto),
           messages: this.repos.messages.listLatest(roomId, SNAPSHOT_LIMIT).map(toMessageDto),
           threadCounts: this.repos.messages.threadCounts(roomId),
           board: this.repos.boardItems.listByRoom(roomId).map(toBoardItemDto),
+          signals: {
+            reactions: this.repos.signals.countsForRoom(roomId),
+            personaTotals: this.repos.signals.totalsForPersonas(
+              members.map((m) => m.personaId).filter((id): id is string => Boolean(id)),
+            ),
+          },
         },
       })
     }

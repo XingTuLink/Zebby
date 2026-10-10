@@ -3,6 +3,7 @@ import { errorPayloadSchema } from './common.js'
 import { messageDtoSchema, messageRefSchema } from './message.js'
 import { roomDtoSchema, roomMemberDtoSchema } from './room.js'
 import { boardItemDtoSchema } from './board.js'
+import { roomSignalsSnapshotSchema } from './signals.js'
 
 /**
  * WebSocket 协议（/ws/room/:roomId）。
@@ -69,6 +70,8 @@ const snapshotPayloadSchema = z
     threadCounts: z.record(z.string(), z.number().int().nonnegative()),
     /** 待决看板未决定事项 */
     board: z.array(boardItemDtoSchema),
+    /** 花茄计数与分身信号基线 */
+    signals: roomSignalsSnapshotSchema,
   })
   .strict()
 
@@ -169,10 +172,32 @@ const broadcastEventSchema = z.discriminatedUnion('event', [
       .object({ personaId: z.string(), flowers: z.number().int(), tomatoes: z.number().int() })
       .strict(),
   ),
+  // 单条消息花/茄变化：同时带回该分身跨房间累计，驱动气泡按钮与名片角标
+  envelope(
+    'reaction.updated',
+    z
+      .object({
+        messageId: z.string(),
+        personaId: z.string(),
+        flower: z.number().int().nonnegative(),
+        tomato: z.number().int().nonnegative(),
+        totalFlowers: z.number().int().nonnegative(),
+        totalTomatoes: z.number().int().nonnegative(),
+      })
+      .strict(),
+  ),
   envelope(
     'budget',
     z
-      .object({ usedTokens: z.number().int(), limitTokens: z.number().int().nullable(), hit: z.boolean() })
+      .object({
+        usedTokens: z.number().int(),
+        limitTokens: z.number().int().nullable(),
+        hit: z.boolean(),
+        /** 触顶时的触发维度；未触顶广播可缺省 */
+        reason: z.enum(['tokens', 'cost']).optional(),
+        usedCost: z.number().nonnegative().optional(),
+        limitCost: z.number().positive().nullable().optional(),
+      })
       .strict(),
   ),
   envelope('error', z.object({ error: errorPayloadSchema }).strict()),

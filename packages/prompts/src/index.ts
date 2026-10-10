@@ -7,6 +7,12 @@ import { CLERK_PROMPT } from './functions/clerk.js'
 import { DRAFTSPERSON_PROMPT } from './functions/draftsperson.js'
 
 export { FACILITATOR_PROMPT, CLERK_PROMPT, DRAFTSPERSON_PROMPT }
+export {
+  SIGNAL_DISCLAIMER,
+  buildExpressionDirective,
+  buildPersonaTagsBlock,
+  type ExpressionSignal,
+} from './signals.js'
 
 /** 席位职能 → 职能层 prompt 映射；无职能席位返回 undefined */
 export const SEAT_FUNCTION_PROMPTS: Record<string, string> = {

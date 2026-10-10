@@ -8,6 +8,7 @@ import {
   avatarAssetSchema,
   boardCreateRequestSchema,
   boardPatchRequestSchema,
+  closeCriteriaStateSchema,
   decisionListResponseSchema,
   decisionObjectionRequestSchema,
   healthResponseSchema,
@@ -21,11 +22,15 @@ import {
   modelProbeResultSchema,
   personaCreateSchema,
   personaPatchSchema,
+  personaSignalsResponseSchema,
   profileUpdateSchema,
+  reactionCreateRequestSchema,
+  reactionKindQuerySchema,
   roomCreateSchema,
   roomMemberSeatPatchSchema,
   roomPatchSchema,
   summaryManualEditRequestSchema,
+  tagCreateRequestSchema,
   type MessageRef,
 } from '@zebby/shared'
 import {
@@ -43,6 +48,8 @@ import {
   sniffImage,
 } from './assets.js'
 import { DEFAULT_WORKSPACE_ID, LOCAL_PROFILE_ID } from './domain.js'
+import { isAbusiveTag, normalizeTagText, selectTopTags, tagKeyOf } from './domain/signal-rules.js'
+import { renderRoomMinutesMarkdown } from './export/markdown.js'
 import {
   toBoardItemDto,
   loadDecisionDto,
@@ -59,6 +66,7 @@ import type { RoomSessionManager } from './session/room-session.js'
 import type { InvokeService, InvokeTarget } from './speech/invoke.js'
 import type { SummaryService } from './speech/summarize.js'
 import type { DraftService } from './speech/decision.js'
+import { evaluateCloseCriteria } from './speech/close-criteria.js'
 
 export interface AppDeps {
   repos: Repositories
@@ -290,6 +298,79 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
   app.delete('/api/personas/:id', (c) => {
     // 归档而非物理删除：历史消息外键与花茄累计保留，归档后同名可重建
     return c.body(null, repos.personas.archive(c.req.param('id')) ? 204 : 404)
+  })
+
+  /* ----------------------------- 分身信号：花茄/标签 ----------------------------- */
+
+  /** 组装分身名片信号：跨房间花茄累计 + Top5 标签（票数 desc、时间 asc） */
+  const personaSignalsPayload = (personaId: string) => {
+    const totalsRow = repos.signals.totalsForPersonas([personaId])[personaId]
+    const tags = selectTopTags(
+      repos.signals.listActiveTags(personaId, LOCAL_PROFILE_ID),
+      (t) => ({ votes: t.votes, createdAt: t.tag.createdAt.getTime() }),
+    ).map((t) => ({
+      id: t.tag.id,
+      text: t.tag.tagText,
+      votes: t.votes,
+      mine: t.mine,
+      createdAt: t.tag.createdAt.getTime(),
+    }))
+    return personaSignalsResponseSchema.parse({
+      personaId,
+      flowers: totalsRow?.flowers ?? 0,
+      tomatoes: totalsRow?.tomatoes ?? 0,
+      tags,
+    })
+  }
+
+  app.get('/api/personas/:id/signals', (c) => {
+    if (!repos.personas.get(c.req.param('id'))) {
+      return errorEnvelope(c, 404, 'not_found', 'error.notFound')
+    }
+    return c.json(personaSignalsPayload(c.req.param('id')))
+  })
+
+  // 贴标签/投票：归一化后攻击描述智力/正确性/人品的标签在创建侧拦截
+  app.put('/api/personas/:id/tags', async (c) => {
+    const personaId = c.req.param('id')
+    if (!repos.personas.get(personaId)) {
+      return errorEnvelope(c, 404, 'not_found', 'error.notFound')
+    }
+    const parsed = tagCreateRequestSchema.safeParse(await readJson(c))
+    if (!parsed.success) {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
+    }
+    const text = normalizeTagText(parsed.data.text)
+    if (!text) {
+      return errorEnvelope(c, 400, 'tag_empty', 'signals.tagEmpty')
+    }
+    const key = tagKeyOf(text)
+    if (isAbusiveTag(key)) {
+      return errorEnvelope(c, 400, 'tag_rejected', 'signals.tagRejected')
+    }
+    repos.signals.createOrVoteTag(personaId, text, key, LOCAL_PROFILE_ID)
+    return c.json(personaSignalsPayload(personaId))
+  })
+
+  // 撤票；零票标签由仓储软撤销，投票历史保留
+  app.delete('/api/personas/:id/tags/:tagId/vote', (c) => {
+    const personaId = c.req.param('id')
+    if (!repos.personas.get(personaId)) {
+      return errorEnvelope(c, 404, 'not_found', 'error.notFound')
+    }
+    const result = repos.signals.removeVote(personaId, c.req.param('tagId'), LOCAL_PROFILE_ID)
+    if (result === 'tag_not_found') {
+      return errorEnvelope(c, 404, 'not_found', 'error.notFound')
+    }
+    return c.json(personaSignalsPayload(personaId))
+  })
+
+  // 房主撤下不当标签（软删除留痕；v0.1 单机即房主）
+  app.delete('/api/personas/:id/tags/:tagId', (c) => {
+    const personaId = c.req.param('id')
+    const revoked = repos.signals.revokeTag(personaId, c.req.param('tagId'), LOCAL_PROFILE_ID)
+    if (!revoked) return errorEnvelope(c, 404, 'not_found', 'error.notFound')
+    return c.json(personaSignalsPayload(personaId))
   })
 
   /* --------------------------------- 房间 --------------------------------- */
@@ -647,6 +728,12 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
     return c.json(decisionListResponseSchema.parse({ decisions }))
   })
 
+  // 客观收尾条件现状（轮次/预算/超时/连续无新论点），供界面与审计查看
+  app.get('/api/rooms/:id/close-criteria', (c) => {
+    const room = requireRoom(c.req.param('id'))
+    return c.json(closeCriteriaStateSchema.parse(evaluateCloseCriteria(repos, room)))
+  })
+
   // 房主确认起草：调起草人模型产出草案，进入异议窗口（草案同时上墙）
   app.post('/api/rooms/:id/decisions/draft', async (c) => {
     const room = requireRoom(c.req.param('id'))
@@ -811,6 +898,104 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
     return c.json(toMessageDto(row!))
   })
 
+  // ------------------------------- 花 / 番茄 -------------------------------
+
+  /** 消息级花茄校验：只能给讨论中房间内分身的已完成发言 */
+  const requireReactionTarget = (room: RoomRow, messageId: string) => {
+    const target = repos.messages.get(messageId)
+    if (!target || target.roomId !== room.id) {
+      throw new ResponseError(404, 'not_found', 'error.notFound')
+    }
+    if (room.status !== 'open') {
+      throw new ResponseError(409, 'room_not_open', 'room.notOpen')
+    }
+    if (target.status !== 'done' || !target.personaId) {
+      throw new ResponseError(400, 'reaction_not_allowed', 'error.badRequest')
+    }
+    return target
+  }
+
+  // 投花/番茄：不设每人数量限制，连点连送，每次都累加
+  app.put('/api/rooms/:id/messages/:messageId/reactions', async (c) => {
+    const room = requireRoom(c.req.param('id'))
+    const target = requireReactionTarget(room, c.req.param('messageId'))
+    const parsed = reactionCreateRequestSchema.safeParse(await readJson(c))
+    if (!parsed.success) {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
+    }
+    const result = repos.signals.addReaction(target.id, parsed.data.kind, LOCAL_PROFILE_ID)
+    if (!result) throw new ResponseError(400, 'reaction_not_allowed', 'error.badRequest')
+    manager?.sink(room.id).emit('reaction.updated', {
+      messageId: target.id,
+      personaId: result.personaId,
+      flower: result.flower,
+      tomato: result.tomato,
+      totalFlowers: result.totalFlowers,
+      totalTomatoes: result.totalTomatoes,
+    })
+    manager?.sink(room.id).emit('signal.updated', {
+      personaId: result.personaId,
+      flowers: result.totalFlowers,
+      tomatoes: result.totalTomatoes,
+    })
+    return c.json({ flower: result.flower, tomato: result.tomato })
+  })
+
+  // 撤花/番茄：撤销本机最近一次同类投入（无则幂等返回当前计数）
+  app.delete('/api/rooms/:id/messages/:messageId/reactions', (c) => {
+    const room = requireRoom(c.req.param('id'))
+    const target = requireReactionTarget(room, c.req.param('messageId'))
+    const parsed = reactionKindQuerySchema.safeParse(c.req.query())
+    if (!parsed.success) {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
+    }
+    const result = repos.signals.removeReaction(target.id, parsed.data.kind, LOCAL_PROFILE_ID)
+    if (!result) throw new ResponseError(400, 'reaction_not_allowed', 'error.badRequest')
+    if (result.changed) {
+      manager?.sink(room.id).emit('reaction.updated', {
+        messageId: target.id,
+        personaId: result.personaId,
+        flower: result.flower,
+        tomato: result.tomato,
+        totalFlowers: result.totalFlowers,
+        totalTomatoes: result.totalTomatoes,
+      })
+      manager?.sink(room.id).emit('signal.updated', {
+        personaId: result.personaId,
+        flowers: result.totalFlowers,
+        tomatoes: result.totalTomatoes,
+      })
+    }
+    return c.json({ flower: result.flower, tomato: result.tomato })
+  })
+
+  // ------------------------------- 纪要导出 -------------------------------
+
+  app.get('/api/rooms/:id/export', (c) => {
+    const room = requireRoom(c.req.param('id'))
+    const format = c.req.query('format') ?? 'md'
+    if (format !== 'md') {
+      throw new ResponseError(400, 'unsupported_format', 'error.badRequest')
+    }
+    const includeSignals = c.req.query('include') === 'signals'
+    const markdown = renderRoomMinutesMarkdown(repos, room, { includeSignals })
+
+    // 不变量 14/6 导出闸：任何密钥材料都不得出现在纪要里（双保险，正常路径无来源）
+    if (/-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(markdown) || /master\.key/i.test(markdown)) {
+      throw new ResponseError(500, 'export_secret_leak', 'error.internal')
+    }
+
+    const filename = `${room.title}-会议纪要${includeSignals ? '-含趣味统计' : ''}.md`
+    return new Response(markdown, {
+      status: 200,
+      headers: {
+        'content-type': 'text/markdown; charset=utf-8',
+        'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`,
+        'cache-control': 'no-store',
+      },
+    })
+  })
+
   app.post('/api/rooms/:id/invoke', async (c) => {
     const room = requireRoom(c.req.param('id'))
     if (room.status !== 'open') {
@@ -818,6 +1003,10 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
     }
     if (!invoker) {
       return errorEnvelope(c, 503, 'real_time_unavailable', 'error.internal')
+    }
+    // 预算硬顶第一道闸的 HTTP 面：已触顶直接 409，不受理任何新发言
+    if (invoker.precheck(room) !== null) {
+      throw new ResponseError(409, 'budget_exceeded', 'room.budgetExceeded')
     }
     const parsed = invokeRequestSchema.safeParse(await readJson(c))
     if (!parsed.success) {

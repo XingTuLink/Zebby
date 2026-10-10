@@ -1,9 +1,11 @@
 import { useTranslation } from 'react-i18next'
 import type { DecisionDto } from '@zebby/shared'
+import { MinutesExportLinks } from '../../components/MinutesExport.js'
 import { Badge, Button, TextArea } from '../../components/ui.js'
 import { Markdown } from '../../components/Markdown.js'
 
 export interface DecisionsPanelProps {
+  roomId: string
   decisions: DecisionDto[]
   isClosed: boolean
   busy: boolean
@@ -15,6 +17,7 @@ export interface DecisionsPanelProps {
 }
 
 export function DecisionsPanel({
+  roomId,
   decisions,
   isClosed,
   busy,
@@ -125,6 +128,9 @@ export function DecisionsPanel({
           )
         })
       )}
+      <div className="mt-1 flex flex-col items-start gap-1 border-t border-line pt-2.5">
+        <MinutesExportLinks roomId={roomId} compact />
+      </div>
     </div>
   )
 }

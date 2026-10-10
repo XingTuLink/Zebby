@@ -1,6 +1,13 @@
 import type { ChatMessage } from '@zebby/core'
 import type { MessageRow, PersonaRow, Repositories, RoomRow } from '@zebby/db'
-import { SEAT_FUNCTION_PROMPTS } from '@zebby/prompts'
+import {
+  SEAT_FUNCTION_PROMPTS,
+  SIGNAL_DISCLAIMER,
+  buildExpressionDirective,
+  buildPersonaTagsBlock,
+} from '@zebby/prompts'
+import { LOCAL_PROFILE_ID } from '../domain.js'
+import { selectTopTags } from '../domain/signal-rules.js'
 import { summaryBodyToText, toSummaryVersionDto } from '../serializers.js'
 
 /** 喂给模型的历史窗口条数（简版：固定窗口，不做摘要压缩） */
@@ -93,6 +100,9 @@ export function buildPersonaContext(
     ANTI_INJECTION,
   ]
 
+  // 趣味信号（花/茄单次衰减 + 全房间标签印象）：两轨都注入，只影响表达不影响立场
+  const signalsBlock = buildSignalsBlock(repos, room, persona, triggerTs)
+
   if (room.mode !== 'meeting') {
     // 自由轨：纯窗口原文
     const history = repos.messages
@@ -108,7 +118,10 @@ export function buildPersonaContext(
         role: (m.senderKind === 'human' ? 'user' : 'assistant') as 'user' | 'assistant',
         content: historyLine(repos, room.id, m),
       }))
-    return [{ role: 'system', content: systemParts.filter(Boolean).join('\n') }, ...history]
+    const system = [systemParts.filter(Boolean).join('\n'), signalsBlock]
+      .filter(Boolean)
+      .join('\n\n')
+    return [{ role: 'system', content: system }, ...history]
   }
 
   // 会议轨：分区组装
@@ -121,9 +134,10 @@ export function buildPersonaContext(
     ...systemParts,
     HUMAN_VERBATIM_RULE,
     ...(functionPrompt ? ['# 你的会议职能\n' + functionPrompt] : []),
+    signalsBlock,
   ]
     .filter(Boolean)
-    .join('\n')
+    .join('\n\n')
   const blocks: ChatMessage[] = [{ role: 'system', content: meetingSystem }]
 
   const situation = buildSituationBlock(repos, room, opts.currentSpeakOrder ?? [])
@@ -218,4 +232,44 @@ function buildSituationBlock(
   }
 
   return lines.length > 0 ? lines.join('\n') : null
+}
+
+/**
+ * 趣味信号区块（业务稿第十三章 / 不变量 12-13）：
+ * - 花/茄：该分身"最近一条 done 发言之后"收到的反馈，天然只对下一次 invoke 生效；
+ * - 标签：房间内在席分身的 Top5 风格标签，让每个分身都能看到（含自己的）印象；
+ * - 固定定性语打头，锁死"与人废言"的边界。
+ * 无任何信号时返回 null。
+ */
+function buildSignalsBlock(
+  repos: Repositories,
+  room: RoomRow,
+  persona: PersonaRow,
+  triggerTs: number,
+): string | null {
+  const pending = repos.signals.pendingReactionCounts(room.id, persona.id, triggerTs)
+  const directive = buildExpressionDirective({
+    flowers: pending.flower,
+    tomatoes: pending.tomato,
+  })
+
+  const personaIds = repos.roomMembers
+    .listByRoom(room.id)
+    .map((m) => m.personaId)
+    .filter((id): id is string => Boolean(id))
+  const tagsByPersona = repos.signals.listActiveTagsForPersonas(personaIds, LOCAL_PROFILE_ID)
+  const tagsItems = personaIds
+    .map((id) => {
+      const name = repos.personas.get(id)?.name
+      const ranked = selectTopTags(tagsByPersona.get(id) ?? [], (t) => ({
+        votes: t.votes,
+        createdAt: t.tag.createdAt.getTime(),
+      })).map((t) => t.tag.tagText)
+      return name ? { name, tags: ranked } : null
+    })
+    .filter((x): x is { name: string; tags: string[] } => x !== null)
+  const tagsBlock = buildPersonaTagsBlock(tagsItems)
+
+  if (!directive && !tagsBlock) return null
+  return [SIGNAL_DISCLAIMER, directive, tagsBlock].filter(Boolean).join('\n\n')
 }

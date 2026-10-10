@@ -3,6 +3,7 @@ import type {
   BoardCreateRequest,
   BoardItemDto,
   BoardPatchRequest,
+  CloseCriteriaState,
   DecisionDto,
   DecisionListResponse,
   DecisionObjectionRequest,
@@ -17,8 +18,10 @@ import type {
   Persona,
   PersonaCreate,
   PersonaPatchInput,
+  PersonaSignalsResponse,
   Profile,
   ProfileUpdate,
+  ReactionKind,
   RoomCreate,
   RoomDetailDto,
   RoomMemberDto,
@@ -105,6 +108,30 @@ export const api = {
   archivePersona: (id: string) =>
     request<void>(`/api/personas/${id}`, { method: 'DELETE' }),
 
+  getPersonaSignals: (id: string) =>
+    request<PersonaSignalsResponse>(`/api/personas/${id}/signals`),
+  putPersonaTag: (id: string, text: string) =>
+    request<PersonaSignalsResponse>(`/api/personas/${id}/tags`, {
+      method: 'PUT',
+      body: JSON.stringify({ text }),
+    }),
+  deletePersonaTagVote: (id: string, tagId: string) =>
+    request<PersonaSignalsResponse>(`/api/personas/${id}/tags/${tagId}/vote`, {
+      method: 'DELETE',
+    }),
+  revokePersonaTag: (id: string, tagId: string) =>
+    request<PersonaSignalsResponse>(`/api/personas/${id}/tags/${tagId}`, { method: 'DELETE' }),
+
+  /** 送花/扔番茄：不设数量限制，每次调用都累加一份 */
+  putReaction: (roomId: string, messageId: string, kind: ReactionKind) =>
+    request<{ flower: number; tomato: number }>(
+      `/api/rooms/${roomId}/messages/${messageId}/reactions`,
+      { method: 'PUT', body: JSON.stringify({ kind }) },
+    ),
+  /** 纪要导出地址（直接交给浏览器下载） */
+  roomExportUrl: (roomId: string, includeSignals: boolean) =>
+    `/api/rooms/${roomId}/export?format=md${includeSignals ? '&include=signals' : ''}`,
+
   uploadAvatar: (file: Blob) => {
     const form = new FormData()
     form.append('file', file, 'avatar.png')
@@ -135,6 +162,8 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify({ seatRole }),
     }),
+  getCloseCriteria: (roomId: string) =>
+    request<CloseCriteriaState>(`/api/rooms/${roomId}/close-criteria`),
 
   listMessages: (roomId: string, before?: string) =>
     request<MessagePage>(

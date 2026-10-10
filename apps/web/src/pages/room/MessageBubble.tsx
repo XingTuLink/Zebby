@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   Brain,
@@ -8,7 +8,7 @@ import {
   Quote as QuoteIcon,
   Reply as ReplyIcon,
 } from 'lucide-react'
-import type { MessageDto } from '@zebby/shared'
+import type { MessageDto, ReactionCounts, ReactionKind } from '@zebby/shared'
 import { Avatar } from '../../components/Avatar.js'
 import { Markdown } from '../../components/Markdown.js'
 import { QuoteCards, type HumanRefMeta } from '../../components/QuoteCard.js'
@@ -32,6 +32,10 @@ export interface MessageBubbleProps {
   /** 房主可钉住关键发言 */
   pinnable?: boolean
   onPin?: (pinned: boolean) => void
+  /** 本条花/茄计数 */
+  reactionCounts?: ReactionCounts
+  /** 送花/扔番茄：无数量限制，连点连送（动画在组件内播放） */
+  onSendReaction?: (kind: ReactionKind) => void
 }
 
 export function MessageBubble({
@@ -51,15 +55,34 @@ export function MessageBubble({
   onReply,
   pinnable,
   onPin,
+  reactionCounts,
+  onSendReaction,
 }: MessageBubbleProps) {
   const { t } = useTranslation()
   const isPersona = message.senderKind === 'persona'
   const isSystem = message.senderKind === 'system'
+  const bubbleRef = useRef<HTMLDivElement | null>(null)
+  const fxLayerRef = useRef<HTMLDivElement | null>(null)
   const quotable =
     canAct &&
     onQuote &&
     message.status === 'done' &&
     (message.payload.type === 'text' || message.payload.type === 'quote')
+
+  /** 点击即播放花/茄动效并送出（连点连送，无数量限制） */
+  const handleReactionClick = (kind: ReactionKind) => (ev: ReactMouseEvent<HTMLButtonElement>) => {
+    spawnReactionFx({
+      layer: fxLayerRef.current,
+      kind,
+      fromEl: ev.currentTarget,
+      bubbleEl: bubbleRef.current,
+    })
+    ev.currentTarget.animate(
+      [{ transform: 'scale(1)' }, { transform: 'scale(1.22)' }, { transform: 'scale(1)' }],
+      { duration: 260, easing: 'cubic-bezier(.34,1.56,.64,1)' },
+    )
+    onSendReaction?.(kind)
+  }
 
   if (isSystem) {
     return (
@@ -74,7 +97,11 @@ export function MessageBubble({
   }
 
   return (
-    <div id={`msg-${message.id}`} className={cn('group flex gap-2.5', isPersona ? 'flex-row' : 'flex-row-reverse')}>
+    <div
+      id={`msg-${message.id}`}
+      className={cn('group relative flex gap-2.5', isPersona ? 'flex-row' : 'flex-row-reverse')}
+    >
+      <div ref={fxLayerRef} aria-hidden className="reaction-fx-layer" />
       <Avatar avatarRef={avatarRef} size={34} className="mt-0.5 shrink-0" />
       <div className={cn('flex min-w-0 max-w-[78%] flex-col gap-1', isPersona ? 'items-start' : 'items-end')}>
         <div className="flex items-center gap-1.5 text-xs text-tertiary">
@@ -130,6 +157,7 @@ export function MessageBubble({
           ) : null}
         </div>
         <div
+          ref={bubbleRef}
           className={cn(
             'rounded-card px-3.5 py-2 text-[14px] leading-relaxed',
             isPersona ? 'bg-surface shadow-card' : 'bg-bubble text-content',
@@ -180,8 +208,56 @@ export function MessageBubble({
             {message.costEstimated ? ' ~' : ''}
           </span>
         ) : null}
+        {canAct && onSendReaction && isPersona && message.status === 'done' ? (
+          <div className="flex items-center gap-1.5">
+            <ReactionButton
+              icon={<span aria-hidden>🌸</span>}
+              count={reactionCounts?.flower ?? 0}
+              label={t('signals.sendFlower')}
+              hoverClass="hover:border-success/50 hover:text-success hover:bg-success-soft"
+              onClick={handleReactionClick('flower')}
+            />
+            <ReactionButton
+              icon={<span aria-hidden>🍅</span>}
+              count={reactionCounts?.tomato ?? 0}
+              label={t('signals.sendTomato')}
+              hoverClass="hover:border-danger/50 hover:text-danger hover:bg-danger-soft"
+              onClick={handleReactionClick('tomato')}
+            />
+          </div>
+        ) : null}
       </div>
     </div>
+  )
+}
+
+function ReactionButton({
+  icon,
+  count,
+  label,
+  hoverClass,
+  onClick,
+}: {
+  icon: ReactNode
+  count: number
+  label: string
+  hoverClass: string
+  onClick: (ev: ReactMouseEvent<HTMLButtonElement>) => void
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      title={label}
+      aria-label={label}
+      className={cn(
+        'flex items-center gap-1 rounded-pill border border-line px-1.5 py-0.5 text-[11px] text-tertiary transition-colors duration-150',
+        hoverClass,
+      )}
+    >
+      {icon}
+      <span>{count}</span>
+    </button>
   )
 }
 
@@ -226,4 +302,153 @@ function ThoughtBlock({ reasoning, streaming }: { reasoning: string; streaming: 
       ) : null}
     </div>
   )
+}
+
+/* --------------------------- 花/茄点击动效 --------------------------- */
+
+interface ReactionFxArgs {
+  layer: HTMLDivElement | null
+  kind: ReactionKind
+  fromEl: HTMLElement
+  bubbleEl: HTMLDivElement | null
+}
+
+const rand = (min: number, max: number) => min + Math.random() * (max - min)
+
+/**
+ * 在消息行的粒子层里播放一次性动效：
+ * - 番茄：从按钮沿抛物线砸向气泡，💥 爆开后拍成一坨碎番茄并溅汁；
+ * - 花：主花带着花瓣从按钮摇摆上升、旋转淡出。
+ * prefers-reduced-motion 下降级为原地短淡入淡出。
+ */
+function spawnReactionFx({ layer, kind, fromEl, bubbleEl }: ReactionFxArgs): void {
+  if (!layer) return
+  const layerRect = layer.getBoundingClientRect()
+  const fromRect = fromEl.getBoundingClientRect()
+  const ox = fromRect.left + fromRect.width / 2 - layerRect.left
+  const oy = fromRect.top + fromRect.height / 2 - layerRect.top
+
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    spawnEmoji(layer, kind === 'flower' ? '🌸' : '🍅', ox, oy, 'fx-fade-quiet')
+    return
+  }
+
+  if (kind === 'flower') {
+    spawnFlowerFx(layer, ox, oy)
+    return
+  }
+  spawnTomatoFx(layer, ox, oy, bubbleEl, layerRect)
+}
+
+function spawnFlowerFx(layer: HTMLDivElement, ox: number, oy: number): void {
+  // 四瓣花瓣先飘，主花随后
+  for (let i = 0; i < 4; i += 1) {
+    spawnEmoji(
+      layer,
+      '🌸',
+      ox,
+      oy,
+      'fx-petal',
+      {
+        '--fx-dx': `${rand(-74, 74)}px`,
+        '--fx-dy': `${rand(-120, -185)}px`,
+        '--fx-rot': `${rand(-90, 90)}deg`,
+        '--fx-delay': `${i * 70}ms`,
+        '--fx-size': `${rand(1.1, 1.5)}em`,
+      },
+      1500,
+    )
+  }
+  spawnEmoji(layer, '🌸', ox, oy, 'fx-flower', {
+    '--fx-dx': `${rand(-34, 34)}px`,
+    '--fx-dy': `${rand(-92, -132)}px`,
+    '--fx-rot': `${rand(-46, 46)}deg`,
+    '--fx-sway': `${rand(14, 30)}px`,
+  })
+}
+
+function spawnTomatoFx(
+  layer: HTMLDivElement,
+  ox: number,
+  oy: number,
+  bubbleEl: HTMLDivElement | null,
+  layerRect: DOMRect,
+): void {
+  // 落点：气泡朝头像一侧的上沿附近；没有气泡参照时就近砸在按钮上方
+  let tx = ox + rand(-18, 18)
+  let ty = oy - 40
+  if (bubbleEl) {
+    const r = bubbleEl.getBoundingClientRect()
+    tx = r.left - layerRect.left + rand(10, Math.max(14, r.width * 0.35))
+    ty = r.top - layerRect.top + r.height * rand(0.2, 0.45)
+  }
+  const flying = spawnEmoji(
+    layer,
+    '🍅',
+    ox,
+    oy,
+    'fx-tomato',
+    {
+      '--fx-dx': `${tx - ox}px`,
+      '--fx-dy': `${ty - oy}px`,
+      '--fx-rot': `${rand(-260, -150)}deg`,
+      '--fx-lift': `${rand(-48, -28)}px`,
+    },
+    520,
+  )
+  window.setTimeout(() => {
+    // 撞击闪光
+    spawnEmoji(layer, '💥', tx, ty, 'fx-bonk', {
+      '--fx-rot': `${rand(-25, 25)}deg`,
+    })
+    // 碎成一坨：拍扁的番茄
+    spawnEmoji(
+      layer,
+      '🍅',
+      tx,
+      ty,
+      'fx-splat',
+      {
+        '--fx-rot': `${rand(-18, 18)}deg`,
+      },
+      900,
+    )
+    // 溅出的汁滴
+    for (let i = 0; i < 6; i += 1) {
+      const ang = rand(-Math.PI * 0.95, -Math.PI * 0.05)
+      const dist = rand(30, 62)
+      const drop = document.createElement('span')
+      drop.className = 'fx-juice'
+      drop.setAttribute('aria-hidden', 'true')
+      drop.style.left = `${tx}px`
+      drop.style.top = `${ty}px`
+      drop.style.setProperty('--fx-ddx', `${Math.cos(ang) * dist}px`)
+      drop.style.setProperty('--fx-ddy', `${Math.sin(ang) * dist}px`)
+      drop.style.setProperty('--fx-size', `${rand(8, 13)}px`)
+      layer.appendChild(drop)
+      window.setTimeout(() => drop.remove(), 720)
+    }
+  }, 430)
+}
+
+/** 生成一个绝对定位的 emoji 粒子；ttl 到点自动移除 */
+function spawnEmoji(
+  layer: HTMLDivElement,
+  text: string,
+  x: number,
+  y: number,
+  className: string,
+  vars: Record<string, string> = {},
+  ttl = 1300,
+): HTMLSpanElement {
+  const el = document.createElement('span')
+  el.className = `fx-particle ${className}`
+  el.setAttribute('aria-hidden', 'true')
+  el.textContent = text
+  el.style.left = `${x}px`
+  el.style.top = `${y}px`
+  for (const [k, v] of Object.entries(vars)) el.style.setProperty(k, v)
+  layer.appendChild(el)
+  window.setTimeout(() => el.remove(), ttl)
+  return el
 }

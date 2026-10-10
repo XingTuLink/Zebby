@@ -176,6 +176,38 @@ describe('房间 REST', () => {
     detail = await (await app.request(`/api/rooms/${roomId}`)).json()
     expect(detail.room.settings.idleCloseMinutes).toBeNull()
   })
+
+  test('会议房可携带轮次/预算/时长上限；close-criteria 返回客观状态', async () => {
+    const { app } = setup()
+    const res = await app.request('/api/rooms', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        title: '有界会议',
+        mode: 'meeting',
+        maxRounds: 3,
+        budgetTokens: 1000,
+        budgetCost: 0.5,
+        settings: { maxDurationMinutes: 45 },
+      }),
+    })
+    expect(res.status).toBe(201)
+    const body: any = await res.json()
+    const roomId: string = body.room.id
+    expect(body.room.maxRounds).toBe(3)
+    expect(body.room.settings.maxDurationMinutes).toBe(45)
+
+    const cc: any = await (await app.request(`/api/rooms/${roomId}/close-criteria`)).json()
+    expect(cc.satisfied).toBe(false)
+    expect(cc.reasons).toEqual([])
+    expect(cc.rounds).toBe(0)
+    expect(cc.maxRounds).toBe(3)
+    expect(cc.budgetTokens).toBe(1000)
+    expect(cc.maxDurationMs).toBe(45 * 60_000)
+    expect(cc.taggingIncomplete).toBe(false)
+
+    expect((await app.request('/api/rooms/nope/close-criteria')).status).toBe(404)
+  })
 })
 
 describe('房间消息 REST', () => {

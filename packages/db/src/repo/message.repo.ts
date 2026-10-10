@@ -99,6 +99,23 @@ export class MessageRepository {
       .reverse()
   }
 
+  /**
+   * 房间已落账发言的 token/费用累计（streaming/failed 不计；真人发言用量为 0）。
+   * aborted 计入：预算触顶中止的半截发言已被上游实际计费，硬顶必须把它算进去。
+   */
+  sumDoneUsage(roomId: string): { tokensIn: number; tokensOut: number; cost: number } {
+    const row = this.db
+      .select({
+        tokensIn: sql<number>`coalesce(sum(${messages.tokensIn}), 0)`,
+        tokensOut: sql<number>`coalesce(sum(${messages.tokensOut}), 0)`,
+        cost: sql<number>`coalesce(sum(${messages.cost}), 0)`,
+      })
+      .from(messages)
+      .where(and(eq(messages.roomId, roomId), inArray(messages.status, ['done', 'aborted'])))
+      .get()
+    return { tokensIn: row?.tokensIn ?? 0, tokensOut: row?.tokensOut ?? 0, cost: row?.cost ?? 0 }
+  }
+
   /** 线程全部回复（按插入序）；上限内一次取齐 */
   listThread(roomId: string, threadRootId: string, limit: number): MessageRow[] {
     return this.db

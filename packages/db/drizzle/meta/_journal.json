@@ -22,6 +22,13 @@
       "when": 1791364800000,
       "tag": "0002_messages_fts",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1791641318185,
+      "tag": "0003_majestic_black_tom",
+      "breakpoints": true
     }
   ]
 }

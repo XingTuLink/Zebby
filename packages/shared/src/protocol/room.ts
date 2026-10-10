@@ -33,6 +33,8 @@ export const roomSettingsSchema = z
   .object({
     /** 空闲自动关闭分钟数；null=不自动关闭 */
     idleCloseMinutes: z.number().int().min(1).max(100_000).nullable().optional(),
+    /** 会议总时长上限（分钟）；到达即满足客观收尾条件之一 */
+    maxDurationMinutes: z.number().int().min(1).max(100_000).nullable().optional(),
   })
   .strict()
 export type RoomSettings = z.infer<typeof roomSettingsSchema>

@@ -17,6 +17,7 @@ import {
   TextArea,
 } from '../components/ui.js'
 import { PageHeader } from '../App.js'
+import { PersonaSignals } from '../components/PersonaSignals.js'
 
 function errKeyOf(e: unknown): string {
   return e instanceof ApiError ? e.messageKey : 'error.generic'
@@ -88,6 +89,11 @@ export function PersonasPage() {
                   <p className="mt-1 line-clamp-2 text-xs text-secondary">
                     {p.personality}
                   </p>
+                ) : null}
+                {!p.archivedAt ? (
+                  <div className="mt-2 border-t border-line pt-2">
+                    <PersonaSignals personaId={p.id} />
+                  </div>
                 ) : null}
               </div>
               <div className="flex shrink-0 items-center gap-1">

@@ -11,6 +11,7 @@ import { BoardItemRepository } from './board.repo.js'
 import { SummaryVersionRepository } from './summary.repo.js'
 import { DecisionRepository } from './decision.repo.js'
 import { FileAssetRepository } from './asset.repo.js'
+import { SignalRepository } from './signal.repo.js'
 
 export interface Repositories {
   workspaces: WorkspaceRepository
@@ -25,6 +26,7 @@ export interface Repositories {
   summaryVersions: SummaryVersionRepository
   decisions: DecisionRepository
   fileAssets: FileAssetRepository
+  signals: SignalRepository
 }
 
 export function createRepositories(db: Db): Repositories {
@@ -41,6 +43,7 @@ export function createRepositories(db: Db): Repositories {
     summaryVersions: new SummaryVersionRepository(db),
     decisions: new DecisionRepository(db),
     fileAssets: new FileAssetRepository(db),
+    signals: new SignalRepository(db),
   }
 }
 
@@ -59,6 +62,13 @@ export { DecisionRepository } from './decision.repo.js'
 export type { EventLogWithRowId, AppendEventInput } from './event-log.repo.js'
 export type { NewMessageInput } from './message.repo.js'
 export { FileAssetRepository } from './asset.repo.js'
+export { SignalRepository } from './signal.repo.js'
+export type {
+  MessageReactionCounts,
+  PersonaTotals,
+  TagWithVotes,
+  ReactionChangeResult,
+} from './signal.repo.js'
 export { UniqueViolationError, ForeignKeyViolationError } from './errors.js'
 export type * from './types.js'
 export type { FileAssetRow, NewFileAsset } from './asset.repo.js'

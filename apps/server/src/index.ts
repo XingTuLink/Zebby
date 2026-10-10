@@ -16,6 +16,7 @@ import { InvokeService } from './speech/invoke.js'
 import { SummaryService } from './speech/summarize.js'
 import { BoundaryAnnouncer } from './speech/boundary.js'
 import { DraftService } from './speech/decision.js'
+import { RoundCloseTagger } from './speech/close-tag.js'
 
 /** 默认仅 loopback；ZEBBY_HOST=0.0.0.0 显式开放局域网 */
 const HOST = process.env.ZEBBY_HOST ?? '127.0.0.1'
@@ -52,10 +53,12 @@ hub.manager.setLifecycleHook((roomId, batch) => {
 })
 // 会议压缩器：三段式摘要版本、阈值自动压缩、房主编辑生效
 const summarizer = new SummaryService(repos, cipher, hub)
-// 发言主链路：分身流式作答、真中止、用量记账
-const invoker = new InvokeService(repos, cipher, hub, undefined, summarizer)
-// 决议起草：房主确认后由起草人模型出草案，进入异议窗口
+// 决议起草：客观收尾条件成立后由起草人模型出草案，进入异议窗口
 const drafter = new DraftService(repos, cipher, hub)
+// 每轮收口后的"无新论点"便宜模型打标（失败不误触）
+const closeTagger = new RoundCloseTagger(repos, cipher)
+// 发言主链路：分身流式作答、真中止、用量记账、轮次跟踪、客观收尾闸门
+const invoker = new InvokeService(repos, cipher, hub, undefined, summarizer, closeTagger, drafter)
 const app = createApp({
   repos,
   cipher,

@@ -25,6 +25,8 @@ interface MockOptions {
   replyOverrides?: Map<string, string>
   /** 不同 modelName 回不同思考过程（先发 reasoning_content 两帧，再发正文） */
   reasoning?: Record<string, string[]>
+  /** 分帧慢速正文：每片间隔推送，供节流期（250ms）内的流式预算检查触发 */
+  chunked?: Record<string, string[]>
   /** slow 模型挂起流直到 abort，并记录底层 signal 是否触发（连接真关闭） */
   slowSignal?: { aborted: boolean }
   capturedBodies?: any[]
@@ -45,6 +47,27 @@ function mockFetch(opts: MockOptions = {}): FetchLike {
           )
         if (model === 'slow') {
           // 挂起流：网关中止时通过 reader.cancel() 释放底层连接，cancel 即连接关闭证据
+          return
+        }
+        const chunked = opts.chunked?.[model]
+        if (chunked) {
+          let i = 0
+          const pushNext = () => {
+            try {
+              if (i < chunked.length) {
+                send({ choices: [{ delta: { content: chunked[i] } }] })
+                i += 1
+                setTimeout(pushNext, 120)
+                return
+              }
+              send({ usage: { prompt_tokens: 10, completion_tokens: 40 } })
+              send('[DONE]')
+              controller.close()
+            } catch {
+              // abort 后 reader.cancel()，定时器再入队会抛错：停止推送
+            }
+          }
+          pushNext()
           return
         }
         for (const piece of opts.reasoning?.[model] ?? []) {
@@ -508,5 +531,45 @@ describe('发言主链路', () => {
     })
     const closed = await invoke(h.app, roomId, { target: 'all' })
     expect(closed.status).toBe(409)
+  })
+
+  test('预算硬顶：触顶中止的半截发言补落用量，随后 invoke 一律 409', async () => {
+    const h = await setup(
+      mockFetch({ chunked: { longwinded: Array(8).fill('滔滔不绝长篇大论的一大段') } }),
+    )
+    const { personaId } = await makePersona(h.app, 'longwinded', '话密君', { in: 1, out: 2 })
+    const createRes = await h.app.request('/api/rooms', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ title: '三十token预算房', personaIds: [personaId], budgetTokens: 30 }),
+    })
+    const roomId = ((await createRes.json()) as any).room.id
+
+    const client = watch(roomId, h.port)
+    await client.hello()
+    await waitEvent(client.events, (e) => e.event === 'snapshot')
+    await postHuman(h.app, roomId, '请开始发言')
+
+    const first = await invoke(h.app, roomId, { target: 'all' })
+    expect(first.status).toBe(202)
+    await waitEvent(client.events, (e) => e.event === 'message.created')
+
+    // 流式投影触顶 → 中止并广播 budget
+    const budgetEvt = await waitEvent(client.events, (e) => e.event === 'budget')
+    expect(budgetEvt.payload).toMatchObject({ hit: true, reason: 'tokens' })
+    await waitEvent(client.events, (e) => e.event === 'message.aborted')
+    expect(client.events.some((e) => e.event === 'message.done')).toBe(false)
+
+    // 半截发言已被上游计费：aborted 行必须带着用量落账
+    const ai = h.repos.messages.listLatest(roomId, 10).find((m) => m.senderKind === 'persona')!
+    expect(ai.status).toBe('aborted')
+    expect(ai.tokensIn + ai.tokensOut).toBeGreaterThanOrEqual(30)
+    expect(ai.costEstimated).toBe(true)
+
+    // 硬顶：补账后第二次点名在受理前即被拒，不再启动生成
+    const second = await invoke(h.app, roomId, { target: 'all' })
+    expect(second.status).toBe(409)
+    expect(((await second.json()) as any).error.messageKey).toBe('room.budgetExceeded')
+    client.ws.close()
   })
 })

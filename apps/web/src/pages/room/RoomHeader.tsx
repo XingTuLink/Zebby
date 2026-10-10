@@ -3,9 +3,18 @@ import { useTranslation } from 'react-i18next'
 import { ArrowLeft, CircleStop, Hand, Users } from 'lucide-react'
 import type { Persona, RoomMemberDto } from '@zebby/shared'
 import { Avatar } from '../../components/Avatar.js'
+import { MinutesExportLinks } from '../../components/MinutesExport.js'
 import { Badge, Button } from '../../components/ui.js'
 import { cn } from '../../components/ui.js'
 import type { PresenceMap, SeatRole } from './types.js'
+
+export interface BudgetView {
+  usedTokens: number
+  limitTokens: number | null
+  /** WS 触顶事件标记（比轮询更及时） */
+  hit: boolean
+  reason: 'tokens' | 'cost' | null
+}
 
 const SEAT_LABEL_KEY: Record<SeatRole, 'rooms.seatFacilitator' | 'rooms.seatClerk' | 'rooms.seatDraftsperson'> = {
   facilitator: 'rooms.seatFacilitator',
@@ -14,6 +23,7 @@ const SEAT_LABEL_KEY: Record<SeatRole, 'rooms.seatFacilitator' | 'rooms.seatCler
 }
 
 export interface RoomHeaderProps {
+  roomId: string
   title: string
   isClosed: boolean
   connected: boolean
@@ -21,12 +31,14 @@ export interface RoomHeaderProps {
   personaById: Map<string, Persona>
   presence: PresenceMap
   streamingCount: number
+  budget?: BudgetView | null
   onInvokePersona: (personaId: string) => void
   onAbort: () => void
   onClose: () => void
 }
 
 export function RoomHeader({
+  roomId,
   title,
   isClosed,
   connected,
@@ -34,6 +46,7 @@ export function RoomHeader({
   personaById,
   presence,
   streamingCount,
+  budget,
   onInvokePersona,
   onAbort,
   onClose,
@@ -41,25 +54,26 @@ export function RoomHeader({
   const { t } = useTranslation()
 
   return (
-    <header className="flex items-center gap-3 border-b border-line px-6 py-3.5">
-      <Link
-        to="/"
-        className="rounded-button p-1.5 text-secondary transition-colors hover:bg-muted hover:text-content"
-        aria-label={t('rooms.backToList')}
-      >
-        <ArrowLeft size={18} strokeWidth={1.5} />
-      </Link>
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-2">
-          <h1 className="truncate text-[16px]">{title}</h1>
-          {isClosed ? (
-            <Badge>{t('rooms.statusClosed')}</Badge>
-          ) : (
-            <Badge tone="success">{t('rooms.statusOpen')}</Badge>
-          )}
-          {!connected ? <Badge tone="danger">{t('rooms.reconnecting')}</Badge> : null}
-        </div>
-        <div className="mt-1 flex flex-wrap items-center gap-1.5">
+    <header className="border-b border-line px-6 py-3.5">
+      <div className="flex items-center gap-3">
+        <Link
+          to="/"
+          className="rounded-button p-1.5 text-secondary transition-colors hover:bg-muted hover:text-content"
+          aria-label={t('rooms.backToList')}
+        >
+          <ArrowLeft size={18} strokeWidth={1.5} />
+        </Link>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2">
+            <h1 className="truncate text-[16px]">{title}</h1>
+            {isClosed ? (
+              <Badge>{t('rooms.statusClosed')}</Badge>
+            ) : (
+              <Badge tone="success">{t('rooms.statusOpen')}</Badge>
+            )}
+            {!connected ? <Badge tone="danger">{t('rooms.reconnecting')}</Badge> : null}
+          </div>
+          <div className="mt-1 flex flex-wrap items-center gap-1.5">
           <Users size={13} strokeWidth={1.5} className="text-tertiary" />
           {personaMembers.map((m) => {
             const persona = m.personaId ? personaById.get(m.personaId) : undefined
@@ -100,20 +114,54 @@ export function RoomHeader({
               </button>
             )
           })}
+          </div>
+          {budget && budget.limitTokens !== null ? (
+            <BudgetBar used={budget.usedTokens} limit={budget.limitTokens} hit={budget.hit} reason={budget.reason} />
+          ) : null}
         </div>
+        <MinutesExportLinks roomId={roomId} compact />
+        {streamingCount > 0 ? (
+          <Button variant="danger" onClick={onAbort}>
+            <CircleStop size={15} strokeWidth={1.5} />
+            {t('rooms.abortAll')}
+          </Button>
+        ) : null}
+        {!isClosed ? (
+          <Button variant="ghost" onClick={onClose}>
+            {t('rooms.closeRoom')}
+          </Button>
+        ) : null}
       </div>
-      {streamingCount > 0 ? (
-        <Button variant="danger" onClick={onAbort}>
-          <CircleStop size={15} strokeWidth={1.5} />
-          {t('rooms.abortAll')}
-        </Button>
-      ) : null}
-      {!isClosed ? (
-        <Button variant="ghost" onClick={onClose}>
-          {t('rooms.closeRoom')}
-        </Button>
-      ) : null}
     </header>
+  )
+}
+
+/** 预算用量细条：超限变红；限额为空时不渲染 */
+function BudgetBar({
+  used,
+  limit,
+  hit,
+  reason,
+}: {
+  used: number
+  limit: number
+  hit: boolean
+  reason: 'tokens' | 'cost' | null
+}) {
+  const { t } = useTranslation()
+  const ratio = Math.min(1, used / limit)
+  return (
+    <div className="mt-1.5 flex max-w-md items-center gap-2 text-[10px]" title={t('rooms.budgetTitle')}>
+      <div className="h-1 flex-1 overflow-hidden rounded-pill bg-muted">
+        <div
+          className={cn('h-full rounded-pill transition-all', hit ? 'bg-danger' : 'bg-accent')}
+          style={{ width: `${Math.round(ratio * 100)}%` }}
+        />
+      </div>
+      <span className={cn('shrink-0 tabular-nums', hit ? 'text-danger' : 'text-tertiary')}>
+        {hit ? t('rooms.budgetHit', { reason: reason ? t(`rooms.budgetReason_${reason}`) : '' }) : t('rooms.budgetUsed', { used, limit })}
+      </span>
+    </div>
   )
 }
 
