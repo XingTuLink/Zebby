@@ -60,16 +60,19 @@ export function App() {
         className={cn(
           'flex h-screen shrink-0 flex-col gap-1 border-r border-line transition-[width] duration-200 ease-[var(--ease)]',
           collapsed ? 'w-14 px-2 py-4' : 'w-52 px-3 py-6',
+          // md 以下强制图标轨，给房间三栏让位
+          'max-md:w-14 max-md:px-2 max-md:py-4',
         )}
       >
         <div
           className={cn(
             'flex items-center pb-5',
             collapsed ? 'justify-center px-0' : 'justify-between px-2',
+            'max-md:justify-center max-md:px-0',
           )}
         >
           {collapsed ? null : (
-            <div className="min-w-0">
+            <div className="min-w-0 max-md:hidden">
               <div className="truncate text-lg font-semibold tracking-tight">{t('app.name')}</div>
               <div className="mt-0.5 truncate text-xs text-tertiary">{t('app.tagline')}</div>
             </div>
@@ -104,17 +107,18 @@ export function App() {
                   isActive
                     ? 'bg-accent-soft text-accent'
                     : 'text-secondary hover:bg-muted hover:text-content',
+                  'max-md:justify-center max-md:px-0',
                 )
               }
             >
               <Icon size={17} strokeWidth={1.5} />
-              {collapsed ? null : t(key)}
+              {collapsed ? null : <span className="max-md:hidden">{t(key)}</span>}
             </NavLink>
           ))}
         </nav>
 
         {collapsed ? null : (
-          <div className="mt-auto flex flex-col gap-3 px-1 pt-4">
+          <div className="mt-auto flex max-md:hidden flex-col gap-3 px-1 pt-4">
             <label className="flex flex-col gap-1">
               <span className="text-xs text-tertiary">{t('prefs.language')}</span>
               <Select
@@ -157,13 +161,57 @@ export function App() {
             </div>
           </div>
         )}
+
+        {/* 窄屏（含手动收起态）：底部只留语言与主题的紧凑控件 */}
+        <div
+          className={cn(
+            'mt-auto flex-col gap-2 px-0.5 pt-3',
+            collapsed ? 'flex' : 'hidden max-md:flex',
+          )}
+        >
+          <Select
+            aria-label={t('prefs.language')}
+            value={i18n.language}
+            onChange={(e) => void i18n.changeLanguage(e.target.value)}
+            className="py-1 text-[12px]"
+          >
+            {LANGS.map((l) => (
+              <option key={l} value={l}>
+                {LANG_LABELS[l]}
+              </option>
+            ))}
+          </Select>
+          <div role="radiogroup" className="flex justify-between gap-0.5">
+            {THEME_MODES.map((m) => {
+              const Icon = m === 'system' ? Monitor : m === 'light' ? Sun : Moon
+              return (
+                <button
+                  key={m}
+                  type="button"
+                  role="radio"
+                  aria-checked={mode === m}
+                  title={t(`prefs.theme${m === 'system' ? 'System' : m === 'light' ? 'Light' : 'Dark'}`)}
+                  onClick={() => setMode(m)}
+                  className={cn(
+                    'flex flex-1 items-center justify-center rounded-button py-1.5 transition-colors duration-[180ms]',
+                    mode === m
+                      ? 'bg-accent-soft text-accent'
+                      : 'text-tertiary hover:bg-muted hover:text-content',
+                  )}
+                >
+                  <Icon size={15} strokeWidth={1.5} />
+                </button>
+              )
+            })}
+          </div>
+        </div>
       </aside>
 
       <main className="h-screen min-w-0 flex-1 overflow-hidden">
         {isRoomRoute ? (
           <Outlet />
         ) : (
-          <div className="h-full overflow-y-auto px-8 py-8">
+          <div className="h-full overflow-y-auto px-4 py-6 sm:px-8 sm:py-8">
             <div className="mx-auto w-full max-w-5xl">
               <Outlet />
             </div>
@@ -184,7 +232,7 @@ export function PageHeader({
   action?: React.ReactNode
 }) {
   return (
-    <header className="mb-6 flex items-end justify-between gap-4">
+    <header className="mb-6 flex flex-wrap items-end justify-between gap-4">
       <div>
         <h1 className="text-[22px]">{title}</h1>
         <p className="mt-1 text-[13px] text-secondary">{subtitle}</p>

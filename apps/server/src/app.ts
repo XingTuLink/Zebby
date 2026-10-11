@@ -390,6 +390,11 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
     }
     const d = parsed.data
 
+    // 讨论模板仅会议房使用
+    if (d.template && d.mode !== 'meeting') {
+      throw new ResponseError(400, 'template_requires_meeting', 'room.badRequest')
+    }
+
     // 入座分身必须存在且未归档（去重，保持席位顺序）
     const personas = dedupe(d.personaIds).map((id) => {
       const p = repos.personas.get(id)
@@ -425,7 +430,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
       workspaceId: DEFAULT_WORKSPACE_ID,
       title: d.title,
       mode: d.mode,
-      template: null,
+      template: d.template ?? null,
       enabledClerk: clerkPersonaId !== null,
       enabledFacilitator: facilitatorPersonaId !== null,
       enabledDraftsperson: draftspersonPersonaId !== null,

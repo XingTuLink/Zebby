@@ -20,8 +20,15 @@ export function RightRail({ tabs, active, onSelect, onClose, panels }: RightRail
   return (
     <aside
       className={cn(
-        'flex h-screen shrink-0 flex-col border-l border-line bg-panel transition-[width] duration-200 ease-[var(--ease)]',
-        active ? 'w-80' : 'w-14',
+        'flex h-screen shrink-0 flex-col border-line bg-panel transition-[width,transform] duration-200 ease-[var(--ease)]',
+        // lg 及以上：内联栏，收起为窄图标条
+        'lg:border-l',
+        active ? 'lg:w-80' : 'lg:w-14',
+        // lg 以下：右侧抽屉；未激活时整体离屏不占位
+        'max-lg:fixed max-lg:inset-y-0 max-lg:right-0 max-lg:z-40 max-lg:w-[86vw] max-lg:max-w-80 max-lg:border-l max-lg:shadow-card',
+        active
+          ? 'max-lg:translate-x-0'
+          : 'max-lg:pointer-events-none max-lg:translate-x-full',
       )}
     >
       {active === null ? (
@@ -37,7 +44,7 @@ export function RightRail({ tabs, active, onSelect, onClose, panels }: RightRail
             >
               <Icon size={17} strokeWidth={1.5} />
               {badge && badge > 0 ? (
-                <span className="absolute right-0.5 top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-accent px-1 text-[10px] font-medium leading-none text-white">
+                <span className="absolute right-0.5 top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-accent px-1 text-[10px] font-medium leading-none text-on-accent">
                   {badge}
                 </span>
               ) : null}
@@ -79,7 +86,7 @@ export function RightRail({ tabs, active, onSelect, onClose, panels }: RightRail
               >
                 <Icon size={15} strokeWidth={1.5} />
                 {badge && badge > 0 ? (
-                  <span className="absolute right-1 top-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-accent px-1 text-[9px] font-medium leading-none text-white">
+                  <span className="absolute right-1 top-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-accent px-1 text-[9px] font-medium leading-none text-on-accent">
                     {badge}
                   </span>
                 ) : null}

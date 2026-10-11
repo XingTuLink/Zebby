@@ -24,8 +24,10 @@ function detectLang(): Lang {
 
 void i18n.use(initReactI18next).init({
   resources: {
-    'zh-CN': { translation: zhCN },
-    'en-US': { translation: enUS },
+    // errors 组内是后端错误信封的扁平 messageKey（如 error.generic），
+    // 同时铺到根层使 t(messageKey) 直接命中
+    'zh-CN': { translation: { ...zhCN, ...zhCN.errors } },
+    'en-US': { translation: { ...enUS, ...enUS.errors } },
   },
   lng: detectLang(),
   fallbackLng: 'zh-CN',

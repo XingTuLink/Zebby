@@ -120,6 +120,41 @@ describe('房间 REST', () => {
     expect(body.error.messageKey).toBe('room.personaUnavailable')
   })
 
+  test('会议房携带模板：template 落库并在 DTO 回显', async () => {
+    const { app } = setup()
+    const res = await app.request('/api/rooms', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ title: '辩论场', mode: 'meeting', template: 'debate' }),
+    })
+    expect(res.status).toBe(201)
+    const body: any = await res.json()
+    expect(body.room.template).toBe('debate')
+
+    const list: any = await (await app.request('/api/rooms')).json()
+    expect(list.rooms[0].template).toBe('debate')
+
+    const detail: any = await (await app.request(`/api/rooms/${body.room.id}`)).json()
+    expect(detail.room.template).toBe('debate')
+  })
+
+  test('自由房不允许带模板；非法模板值 → 400', async () => {
+    const { app } = setup()
+    const free = await app.request('/api/rooms', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ title: 'x', template: 'debate' }),
+    })
+    expect(free.status).toBe(400)
+
+    const bad = await app.request('/api/rooms', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ title: 'x', mode: 'meeting', template: 'brainstorm' }),
+    })
+    expect(bad.status).toBe(400)
+  })
+
   test('列表/详情/404', async () => {
     const { app } = setup()
     const created: any = await (

@@ -40,6 +40,7 @@ export function SeatsPanel({ members, isClosed, busy, onChange, personaTotals }:
               <PersonaSignals
                 personaId={m.personaId}
                 compact
+                canVote={!isClosed}
                 liveTotals={personaTotals?.[m.personaId]}
               />
             ) : null}

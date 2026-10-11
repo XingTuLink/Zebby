@@ -1,16 +1,20 @@
-import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import {
   Brain,
+  Check,
   ChevronDown,
+  Copy,
   MessagesSquare,
   Pin,
   Quote as QuoteIcon,
   Reply as ReplyIcon,
 } from 'lucide-react'
-import type { MessageDto, ReactionCounts, ReactionKind } from '@zebby/shared'
+import type { MessageDto, Persona, ReactionCounts, ReactionKind } from '@zebby/shared'
 import { Avatar } from '../../components/Avatar.js'
 import { Markdown } from '../../components/Markdown.js'
+import { PersonaProfilePopover } from '../../components/PersonaProfilePopover.js'
 import { QuoteCards, type HumanRefMeta } from '../../components/QuoteCard.js'
 import { cn } from '../../components/ui.js'
 
@@ -19,6 +23,8 @@ export interface MessageBubbleProps {
   displayName: string
   avatarRef: string | null
   personaLabel: string
+  /** 分身消息附带档案：点头像弹出资料小窗 */
+  persona?: Persona
   highlighted?: boolean
   cardHighlightId?: string | null
   replyToName?: string | null
@@ -43,6 +49,7 @@ export function MessageBubble({
   displayName,
   avatarRef,
   personaLabel,
+  persona,
   highlighted,
   cardHighlightId,
   replyToName,
@@ -63,11 +70,20 @@ export function MessageBubble({
   const isSystem = message.senderKind === 'system'
   const bubbleRef = useRef<HTMLDivElement | null>(null)
   const fxLayerRef = useRef<HTMLDivElement | null>(null)
+  /** 资料小窗锚点头像元素；非空时开窗 */
+  const [profileAnchor, setProfileAnchor] = useState<HTMLButtonElement | null>(null)
+  /** 右键菜单光标位置；非空时开窗 */
+  const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null)
   const quotable =
     canAct &&
     onQuote &&
     message.status === 'done' &&
     (message.payload.type === 'text' || message.payload.type === 'quote')
+
+  /** 可复制纯文本：仅正文/引用消息 */
+  const copyText =
+    message.payload.type === 'text' || message.payload.type === 'quote' ? message.payload.text : null
+  const { copied, copy } = useCopyAction(copyText)
 
   /** 点击即播放花/茄动效并送出（连点连送，无数量限制） */
   const handleReactionClick = (kind: ReactionKind) => (ev: ReactMouseEvent<HTMLButtonElement>) => {
@@ -82,6 +98,58 @@ export function MessageBubble({
       { duration: 260, easing: 'cubic-bezier(.34,1.56,.64,1)' },
     )
     onSendReaction?.(kind)
+  }
+
+  /** 悬停行与右键菜单共用的操作项（顺序即展示顺序） */
+  const actionItems: ActionItem[] = []
+  if (quotable && onQuote) {
+    actionItems.push({
+      key: 'quote',
+      label: t('rooms.quote'),
+      icon: <QuoteIcon size={12} strokeWidth={1.6} />,
+      onClick: onQuote,
+    })
+  }
+  if (pinnable && onPin) {
+    actionItems.push({
+      key: 'pin',
+      label: message.pinned ? t('rooms.unpin') : t('rooms.pin'),
+      icon: <Pin size={12} strokeWidth={1.6} />,
+      onClick: () => onPin(!message.pinned),
+    })
+  }
+  if (canAct && onReply) {
+    actionItems.push({
+      key: 'reply',
+      label: t('rooms.reply'),
+      icon: <ReplyIcon size={12} strokeWidth={1.6} />,
+      onClick: onReply,
+    })
+  }
+  if (copyText != null) {
+    actionItems.push({
+      key: 'copy',
+      label: copied ? t('rooms.copied') : t('rooms.copy'),
+      icon: copied ? (
+        <Check size={12} strokeWidth={1.8} className="text-success" />
+      ) : (
+        <Copy size={12} strokeWidth={1.6} />
+      ),
+      onClick: () => void copy(),
+    })
+  }
+
+  /** 气泡上右键：长消息就近操作。已选中文字时放行浏览器原生菜单，方便复制片段 */
+  const handleContextMenu = (ev: ReactMouseEvent<HTMLDivElement>) => {
+    if (actionItems.length === 0) return
+    if (window.getSelection?.()?.toString().trim()) return
+    ev.preventDefault()
+    const vw = window.innerWidth
+    const vh = window.innerHeight
+    setMenuAt({
+      x: Math.max(8, Math.min(ev.clientX, vw - 184)),
+      y: Math.max(8, Math.min(ev.clientY, vh - actionItems.length * 36 - 16)),
+    })
   }
 
   if (isSystem) {
@@ -102,7 +170,19 @@ export function MessageBubble({
       className={cn('group relative flex gap-2.5', isPersona ? 'flex-row' : 'flex-row-reverse')}
     >
       <div ref={fxLayerRef} aria-hidden className="reaction-fx-layer" />
-      <Avatar avatarRef={avatarRef} size={34} className="mt-0.5 shrink-0" />
+      {isPersona && persona ? (
+        <button
+          type="button"
+          onClick={(e) => setProfileAnchor(e.currentTarget)}
+          title={t('signals.viewProfile')}
+          aria-label={t('signals.viewProfile')}
+          className="mt-0.5 shrink-0 cursor-pointer self-start rounded-card transition-transform duration-150 ease-out hover:scale-[1.07] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+        >
+          <Avatar avatarRef={avatarRef} size={34} />
+        </button>
+      ) : (
+        <Avatar avatarRef={avatarRef} size={34} className="mt-0.5 shrink-0 self-start" />
+      )}
       <div className={cn('flex min-w-0 max-w-[78%] flex-col gap-1', isPersona ? 'items-start' : 'items-end')}>
         <div className="flex items-center gap-1.5 text-xs text-tertiary">
           <span className="font-medium text-secondary">{displayName}</span>
@@ -117,47 +197,30 @@ export function MessageBubble({
             </span>
           ) : null}
           {message.status === 'streaming' ? <span className="animate-pulse text-accent">▍</span> : null}
-          {canAct && onReply ? (
+          {actionItems.length > 0 ? (
             <span className="flex items-center opacity-0 transition-opacity duration-[180ms] group-hover:opacity-100 group-focus-within:opacity-100">
-              {quotable ? (
+              {actionItems.map((item) => (
                 <button
+                  key={item.key}
                   type="button"
-                  onClick={onQuote}
-                  title={t('rooms.quote')}
-                  aria-label={t('rooms.quote')}
-                  className="rounded-pill p-0.5 transition-colors hover:bg-muted hover:text-accent focus-visible:opacity-100"
-                >
-                  <QuoteIcon size={12} strokeWidth={1.6} />
-                </button>
-              ) : null}
-              {pinnable && onPin ? (
-                <button
-                  type="button"
-                  onClick={() => onPin(!message.pinned)}
-                  title={message.pinned ? t('rooms.unpin') : t('rooms.pin')}
-                  aria-label={message.pinned ? t('rooms.unpin') : t('rooms.pin')}
+                  onClick={item.onClick}
+                  title={item.label}
+                  aria-label={item.label}
                   className={cn(
                     'rounded-pill p-0.5 transition-colors hover:bg-muted hover:text-accent focus-visible:opacity-100',
-                    message.pinned && 'text-accent opacity-100',
+                    item.key === 'copy' && copied && 'text-success',
+                    item.key === 'pin' && message.pinned && 'text-accent opacity-100',
                   )}
                 >
-                  <Pin size={12} strokeWidth={1.6} />
+                  {item.icon}
                 </button>
-              ) : null}
-              <button
-                type="button"
-                onClick={onReply}
-                title={t('rooms.reply')}
-                aria-label={t('rooms.reply')}
-                className="rounded-pill p-0.5 transition-colors hover:bg-muted hover:text-accent focus-visible:opacity-100"
-              >
-                <ReplyIcon size={12} strokeWidth={1.6} />
-              </button>
+              ))}
             </span>
           ) : null}
         </div>
         <div
           ref={bubbleRef}
+          onContextMenu={handleContextMenu}
           className={cn(
             'rounded-card px-3.5 py-2 text-[14px] leading-relaxed',
             isPersona ? 'bg-surface shadow-card' : 'bg-bubble text-content',
@@ -208,8 +271,8 @@ export function MessageBubble({
             {message.costEstimated ? ' ~' : ''}
           </span>
         ) : null}
-        {canAct && onSendReaction && isPersona && message.status === 'done' ? (
-          <div className="flex items-center gap-1.5">
+        {isPersona && message.status === 'done' && canAct && onSendReaction ? (
+          <div className="flex flex-wrap items-center gap-1.5">
             <ReactionButton
               icon={<span aria-hidden>🌸</span>}
               count={reactionCounts?.flower ?? 0}
@@ -227,8 +290,133 @@ export function MessageBubble({
           </div>
         ) : null}
       </div>
+      {isPersona && persona && profileAnchor ? (
+        <PersonaProfilePopover
+          persona={persona}
+          personaLabel={personaLabel}
+          canVote={Boolean(canAct)}
+          anchor={profileAnchor}
+          onClose={() => setProfileAnchor(null)}
+        />
+      ) : null}
+      {menuAt ? (
+        <BubbleContextMenu items={actionItems} x={menuAt.x} y={menuAt.y} onClose={() => setMenuAt(null)} />
+      ) : null}
     </div>
   )
+}
+
+interface ActionItem {
+  key: string
+  label: string
+  icon: ReactNode
+  onClick: () => void
+}
+
+/** 气泡右键菜单：长消息时在光标位置就近给出 引用/钉住/回复/复制 */
+function BubbleContextMenu({
+  items,
+  x,
+  y,
+  onClose,
+}: {
+  items: ActionItem[]
+  x: number
+  y: number
+  onClose: () => void
+}) {
+  useEffect(() => {
+    const close = () => onClose()
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose()
+    }
+    window.addEventListener('resize', close)
+    window.addEventListener('scroll', close, true)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('resize', close)
+      window.removeEventListener('scroll', close, true)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [onClose])
+
+  return createPortal(
+    <>
+      <button
+        type="button"
+        tabIndex={-1}
+        aria-label={items[0]?.label}
+        onClick={onClose}
+        onContextMenu={close}
+        className="fixed inset-0 z-40 cursor-default bg-transparent"
+      />
+      <div
+        role="menu"
+        style={{ left: x, top: y }}
+        className="fixed z-50 min-w-[168px] rounded-card border border-line bg-surface py-1 shadow-card"
+      >
+        {items.map((item) => (
+          <button
+            key={item.key}
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              item.onClick()
+              onClose()
+            }}
+            className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[13px] text-secondary transition-colors hover:bg-muted hover:text-content"
+          >
+            <span className="text-tertiary">{item.icon}</span>
+            <span>{item.label}</span>
+          </button>
+        ))}
+      </div>
+    </>,
+    document.body,
+  )
+}
+
+/** 复制消息正文：优先剪贴板 API，失败降级 execCommand；成功后短暂反馈"已复制" */
+function useCopyAction(text: string | null) {
+  const { t } = useTranslation()
+  const [copied, setCopied] = useState(false)
+  const timerRef = useRef<number | null>(null)
+
+  useEffect(
+    () => () => {
+      if (timerRef.current) window.clearTimeout(timerRef.current)
+    },
+    [],
+  )
+
+  const copy = useCallback(async () => {
+    if (text == null) return
+    let ok = false
+    try {
+      await navigator.clipboard.writeText(text)
+      ok = true
+    } catch {
+      try {
+        const ta = document.createElement('textarea')
+        ta.value = text
+        ta.style.position = 'fixed'
+        ta.style.top = '-9999px'
+        document.body.appendChild(ta)
+        ta.select()
+        ok = document.execCommand('copy')
+        document.body.removeChild(ta)
+      } catch {
+        ok = false
+      }
+    }
+    if (ok) {
+      setCopied(true)
+      if (timerRef.current) window.clearTimeout(timerRef.current)
+      timerRef.current = window.setTimeout(() => setCopied(false), 1400)
+    }
+  }, [text])
+
+  return { copied, copy, label: copied ? t('rooms.copied') : t('rooms.copy') }
 }
 
 function ReactionButton({

@@ -20,6 +20,8 @@
   --color-switch-off: #e5e5ea;
   --color-switch-on: #0071e3;
   --color-switch-thumb: #ffffff;
+  --color-on-accent: #ffffff;
+  --color-overlay: rgba(0, 0, 0, 0.3);
   --shadow-card:
     0 1px 3px rgba(0, 0, 0, 0.04), 0 4px 12px rgba(0, 0, 0, 0.03);
 }
@@ -43,6 +45,8 @@
   --color-switch-off: #3a3a3c;
   --color-switch-on: #2997ff;
   --color-switch-thumb: #ffffff;
+  --color-on-accent: #ffffff;
+  --color-overlay: rgba(0, 0, 0, 0.5);
   --shadow-card:
     0 1px 3px rgba(0, 0, 0, 0.3), 0 4px 12px rgba(0, 0, 0, 0.2);
 }
@@ -62,6 +66,7 @@
 /* Tailwind 语义映射：组件只使用语义类名 */
 @theme inline {
   --color-page: var(--color-bg-page);
+  --color-panel: var(--color-bg-page);
   --color-surface: var(--color-surface);
   --color-bubble: var(--color-bubble-self);
   --color-muted: var(--color-muted-block);
@@ -79,6 +84,8 @@
   --color-switch-off: var(--color-switch-off);
   --color-switch-on: var(--color-switch-on);
   --color-switch-thumb: var(--color-switch-thumb);
+  --color-on-accent: var(--color-on-accent);
+  --color-overlay: var(--color-overlay);
 
   --font-sans: var(--font-sans);
 

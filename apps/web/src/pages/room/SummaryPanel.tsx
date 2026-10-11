@@ -102,7 +102,11 @@ export function SummaryPanel({
           <SummarySection title={t('rooms.summaryFacts')} items={summary.body.facts} />
           <SummarySection
             title={t('rooms.summaryDisagreements')}
-            items={summary.body.disagreements.map((d) => `${d.party}：${d.claim}`)}
+            items={summary.body.disagreements.map((d) =>
+              [d.party || t('rooms.summaryUnspecifiedParty'), d.claim].join(
+                t('rooms.summaryPartySep'),
+              ),
+            )}
             tone="danger"
           />
           <SummarySection

@@ -203,6 +203,9 @@ importers:
       '@tanstack/react-query':
         specifier: ^5.104.1
         version: 5.104.1(react@18.3.1)
+      '@zebby/prompts':
+        specifier: workspace:*
+        version: link:../../packages/prompts
       '@zebby/shared':
         specifier: workspace:*
         version: link:../../packages/shared

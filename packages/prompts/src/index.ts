@@ -8,6 +8,14 @@ import { DRAFTSPERSON_PROMPT } from './functions/draftsperson.js'
 
 export { FACILITATOR_PROMPT, CLERK_PROMPT, DRAFTSPERSON_PROMPT }
 export {
+  DISCUSSION_TEMPLATES,
+  DISCUSSION_TEMPLATE_IDS,
+  type DiscussionTemplateId,
+  type DiscussionTemplateSpec,
+  type TemplateRoleKind,
+  type TemplateRoleSpec,
+} from './templates.js'
+export {
   SIGNAL_DISCLAIMER,
   buildExpressionDirective,
   buildPersonaTagsBlock,

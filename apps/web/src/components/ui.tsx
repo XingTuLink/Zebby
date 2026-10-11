@@ -6,6 +6,7 @@ import type {
   TextareaHTMLAttributes,
 } from 'react'
 import { useEffect } from 'react'
+import { useTranslation } from 'react-i18next'
 import { X } from 'lucide-react'
 
 export function cn(...parts: Array<string | false | null | undefined>): string {
@@ -16,7 +17,7 @@ type ButtonVariant = 'primary' | 'secondary' | 'danger' | 'ghost'
 
 const buttonStyles: Record<ButtonVariant, string> = {
   primary:
-    'bg-accent text-white hover:bg-accent-hover active:opacity-90 disabled:opacity-50',
+    'bg-accent text-on-accent hover:bg-accent-hover active:opacity-90 disabled:opacity-50',
   secondary:
     'bg-muted text-content hover:bg-bubble active:opacity-90 disabled:opacity-50',
   danger:
@@ -187,6 +188,8 @@ export function Modal({
     return () => window.removeEventListener('keydown', onKey)
   }, [open, onClose])
 
+  const { t } = useTranslation()
+
   if (!open) return null
   return (
     <div
@@ -195,7 +198,7 @@ export function Modal({
       aria-modal="true"
     >
       <div
-        className="absolute inset-0 bg-black/30"
+        className="absolute inset-0 bg-overlay"
         onClick={onClose}
         aria-hidden
       />
@@ -210,7 +213,7 @@ export function Modal({
           <button
             onClick={onClose}
             className="rounded-button p-1 text-tertiary transition-colors hover:bg-muted hover:text-content"
-            aria-label="close"
+            aria-label={t('common.close')}
           >
             <X size={18} strokeWidth={1.5} />
           </button>

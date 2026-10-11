@@ -92,7 +92,8 @@ export function PersonasPage() {
                 ) : null}
                 {!p.archivedAt ? (
                   <div className="mt-2 border-t border-line pt-2">
-                    <PersonaSignals personaId={p.id} />
+                    {/* 配置页仅作分身档案只读展示；贴标签/投票入口在房间对话气泡上 */}
+                    <PersonaSignals personaId={p.id} canVote={false} />
                   </div>
                 ) : null}
               </div>

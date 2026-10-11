@@ -62,11 +62,11 @@ export function ThreadPopover({
   }
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center p-6">
+    <div className="fixed inset-0 z-40 flex items-center justify-center p-3 sm:p-6">
       <button
         type="button"
         aria-label={t('rooms.threadTitle')}
-        className="absolute inset-0 cursor-default bg-black/30"
+        className="absolute inset-0 cursor-default bg-overlay"
         onClick={onClose}
       />
       <div className="relative flex h-[72vh] w-full max-w-2xl flex-col overflow-hidden rounded-card bg-surface shadow-card">
@@ -92,6 +92,7 @@ export function ThreadPopover({
               displayName={resolveName(root, members, personaById)}
               avatarRef={resolveAvatar(root, personaById, humanAvatar)}
               personaLabel={personaLabel}
+              persona={root.personaId ? personaById.get(root.personaId) : undefined}
               highlighted={highlightId === root.id}
               cardHighlightId={highlightId}
               replyToName={root.replyToId ? resolveRefMeta(root.replyToId)?.name ?? null : null}
@@ -106,6 +107,7 @@ export function ThreadPopover({
                 displayName={resolveName(m, members, personaById)}
                 avatarRef={resolveAvatar(m, personaById, humanAvatar)}
                 personaLabel={personaLabel}
+                persona={m.personaId ? personaById.get(m.personaId) : undefined}
                 highlighted={highlightId === m.id}
                 cardHighlightId={highlightId}
                 replyToName={m.replyToId ? resolveRefMeta(m.replyToId)?.name ?? null : null}

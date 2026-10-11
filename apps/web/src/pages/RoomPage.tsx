@@ -384,7 +384,7 @@ export function RoomPage() {
     [roomId, flashError],
   )
 
-  /** 摘要草稿 ↔ 三段式正文：分歧每行"一方：观点"，无冒号时归为"未注明" */
+  /** 摘要草稿 ↔ 三段式正文：分歧每行"一方：观点"，无冒号时 party 留空，展示层补本地化称呼 */
   function draftToBody(): SummaryBody {
     const lines = (s: string) =>
       s.split('\n').map((x) => x.trim()).filter(Boolean)
@@ -392,7 +392,7 @@ export function RoomPage() {
       const m = line.match(/^([^:：]+)[:：]([\s\S]+)$/)
       return m
         ? { party: m[1]!.trim().slice(0, 200), claim: m[2]!.trim().slice(0, 2000) }
-        : { party: '未注明', claim: line.slice(0, 2000) }
+        : { party: '', claim: line.slice(0, 2000) }
     })
     return {
       facts: lines(summaryDraft.facts).map((x) => x.slice(0, 2000)),
@@ -405,7 +405,9 @@ export function RoomPage() {
     clearSummaryError()
     setSummaryDraft({
       facts: (summary?.body.facts ?? []).join('\n'),
-      disagreements: (summary?.body.disagreements ?? []).map((d) => `${d.party}：${d.claim}`).join('\n'),
+      disagreements: (summary?.body.disagreements ?? [])
+        .map((d) => (d.party ? `${d.party}：${d.claim}` : d.claim))
+        .join('\n'),
       openQuestions: (summary?.body.openQuestions ?? []).join('\n'),
     })
     setSummaryEditing(true)
@@ -653,7 +655,7 @@ export function RoomPage() {
         <QueueBar speakNames={speakNames} handEntries={handEntries} />
 
         {/* 时间线（线程回复收拢，只显示根消息） */}
-        <div ref={timelineRef} className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
+        <div ref={timelineRef} className="min-h-0 flex-1 overflow-y-auto px-3 py-4 sm:px-6 sm:py-5">
           {timelineItems.length === 0 ? (
             <EmptyState icon={<MessagesSquare size={30} strokeWidth={1.25} />} text={t('rooms.timelineEmpty')} />
           ) : (
@@ -687,6 +689,7 @@ export function RoomPage() {
                     displayName={resolveName(m, members, personaById)}
                     avatarRef={resolveAvatar(m, personaById, profileQuery.data?.avatarRef ?? null)}
                     personaLabel={bubbleCommon.personaLabel}
+                    persona={m.personaId ? personaById.get(m.personaId) : undefined}
                     highlighted={highlightId === m.id}
                     cardHighlightId={highlightId}
                     replyToName={m.replyToId ? resolveMeta(m.replyToId)?.name ?? null : null}
@@ -716,7 +719,7 @@ export function RoomPage() {
 
         {/* 错误提示 */}
         {error ? (
-          <div className="mx-6 mb-2 rounded-button bg-danger-soft px-3 py-2 text-[13px] text-danger">
+          <div className="mx-3 mb-2 rounded-button bg-danger-soft px-3 py-2 text-[13px] text-danger sm:mx-6">
             {error}
           </div>
         ) : null}
@@ -738,6 +741,16 @@ export function RoomPage() {
           }}
         />
       </main>
+
+      {/* lg 以下：右栏抽屉遮罩 */}
+      {rightTab ? (
+        <button
+          type="button"
+          aria-label={t('common.close')}
+          onClick={() => setRightTab(null)}
+          className="fixed inset-0 z-30 bg-overlay lg:hidden"
+        />
+      ) : null}
 
       <RightRail
         tabs={railTabs}
@@ -799,6 +812,29 @@ export function RoomPage() {
           ),
         }}
       />
+
+      {/* lg 以下：右栏收起时的浮动页签坞 */}
+      {rightTab === null ? (
+        <div className="fixed bottom-3 right-3 z-20 flex items-center gap-0.5 rounded-pill border border-line bg-surface p-1 shadow-card lg:hidden">
+          {railTabs.map(({ key, icon: Icon, label, badge }) => (
+            <button
+              key={key}
+              type="button"
+              title={label}
+              aria-label={label}
+              onClick={() => setRightTab(key)}
+              className="relative rounded-button p-2.5 text-secondary transition-colors duration-[180ms] hover:bg-muted hover:text-accent"
+            >
+              <Icon size={18} strokeWidth={1.5} />
+              {badge && badge > 0 ? (
+                <span className="absolute right-0.5 top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-accent px-1 text-[10px] font-medium leading-none text-on-accent">
+                  {badge}
+                </span>
+              ) : null}
+            </button>
+          ))}
+        </div>
+      ) : null}
 
       {/* 线程浮层 */}
       {threadRootOpen && threadRoot ? (
