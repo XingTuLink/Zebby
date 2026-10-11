@@ -35,6 +35,7 @@ interface FormState {
   apiKey: string
   priceInput: string
   priceOutput: string
+  numCtx: string
   enabled: boolean
 }
 
@@ -46,6 +47,7 @@ const EMPTY_FORM: FormState = {
   apiKey: '',
   priceInput: '0',
   priceOutput: '0',
+  numCtx: '',
   enabled: true,
 }
 
@@ -284,6 +286,7 @@ function ModelFormModal({
           apiKey: '',
           priceInput: String(model.priceInputPerMtok),
           priceOutput: String(model.priceOutputPerMtok),
+          numCtx: model.numCtx == null ? '' : String(model.numCtx),
           enabled: model.enabled,
         }
       : EMPTY_FORM,
@@ -298,6 +301,8 @@ function ModelFormModal({
     mutationFn: async () => {
       const priceInput = Number(form.priceInput) || 0
       const priceOutput = Number(form.priceOutput) || 0
+      // 上下文窗口仅对 Ollama 有意义；留空/切走协议即置空，沿用 Ollama 默认
+      const numCtx = form.protocol === 'ollama' && form.numCtx ? Number(form.numCtx) : null
       if (editing && model) {
         await api.patchModel(model.id, {
           name: form.name,
@@ -306,6 +311,7 @@ function ModelFormModal({
           modelName: form.modelName,
           priceInputPerMtok: priceInput,
           priceOutputPerMtok: priceOutput,
+          numCtx,
           enabled: form.enabled,
           ...(clearKey
             ? { apiKey: null }
@@ -322,6 +328,7 @@ function ModelFormModal({
           apiKey: form.apiKey || null,
           priceInputPerMtok: priceInput,
           priceOutputPerMtok: priceOutput,
+          numCtx,
           enabled: form.enabled,
         })
       }
@@ -451,6 +458,24 @@ function ModelFormModal({
             />
           </Field>
         </div>
+
+        {form.protocol === 'ollama' ? (
+          <Field
+            label={t('models.numCtx')}
+            htmlFor="m-numctx"
+            hint={t('models.numCtxHint')}
+          >
+            <Input
+              id="m-numctx"
+              type="number"
+              min="1"
+              step="1"
+              dir="ltr"
+              value={form.numCtx}
+              onChange={(e) => set('numCtx', e.target.value)}
+            />
+          </Field>
+        ) : null}
 
         <div className="flex items-center justify-between">
           <span className="text-[13px] font-medium text-secondary">

@@ -21,6 +21,11 @@ export const modelConfigs = sqliteTable('model_configs', {
   /** 每百万 token 的输入/输出价格，按调用时快照写入费用记录 */
   priceInputPerMtok: real('price_input_per_mtok').notNull().default(0),
   priceOutputPerMtok: real('price_output_per_mtok').notNull().default(0),
+  /**
+   * Ollama 上下文窗口 token 数；null = 沿用 Ollama 默认。
+   * 默认窗口偏小时 Ollama 会静默截断 prompt，推理模型还会被思考过程吃光额度导致正文为空。
+   */
+  numCtx: integer('num_ctx'),
   enabled: integer('enabled', { mode: 'boolean' }).notNull().default(true),
   createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
 })

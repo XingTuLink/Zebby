@@ -8,6 +8,7 @@ const BIO_MAX = 500
 const CONTACT_MAX = 200
 const PERSONALITY_MAX = 4000
 const PRICE_MAX = 10_000_000
+const NUM_CTX_MAX = 131_072
 
 export const protocolSchema = z.enum(['openai_compatible', 'ollama'])
 export const avatarKindSchema = z.enum(['default', 'upload'])
@@ -51,12 +52,15 @@ export const modelConfigSchema = z.object({
   /** 每百万 token 单价（输入/输出） */
   priceInputPerMtok: z.number(),
   priceOutputPerMtok: z.number(),
+  /** Ollama 上下文窗口 token 数；null = 沿用 Ollama 默认 */
+  numCtx: z.number().int().nullable(),
   enabled: z.boolean(),
   createdAt: z.number().int(),
 })
 export type ModelConfig = z.infer<typeof modelConfigSchema>
 
 const price = z.number().min(0).max(PRICE_MAX)
+const numCtx = z.number().int().min(1).max(NUM_CTX_MAX)
 const baseUrl = z.string().trim().min(1).max(URL_MAX)
 const modelName = z.string().trim().min(1).max(MODEL_NAME_MAX)
 
@@ -70,6 +74,7 @@ export const modelConfigCreateSchema = z
     apiKey: z.string().max(400).nullish(),
     priceInputPerMtok: price.default(0),
     priceOutputPerMtok: price.default(0),
+    numCtx: numCtx.nullish(),
     enabled: z.boolean().default(true),
   })
   .strict()
@@ -85,6 +90,7 @@ export const modelConfigPatchSchema = z
     apiKey: z.string().max(400).nullish(),
     priceInputPerMtok: price.optional(),
     priceOutputPerMtok: price.optional(),
+    numCtx: numCtx.nullish(),
     enabled: z.boolean().optional(),
   })
   .strict()

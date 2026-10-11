@@ -186,6 +186,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
         keyEncVersion: d.apiKey ? cipher.version : 0,
         priceInputPerMtok: d.priceInputPerMtok,
         priceOutputPerMtok: d.priceOutputPerMtok,
+        numCtx: d.numCtx ?? null,
         enabled: d.enabled,
       })
       return c.json(toModelConfigDto(safe), 201)
@@ -210,6 +211,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
       ...(d.modelName !== undefined ? { modelName: d.modelName } : {}),
       ...(d.priceInputPerMtok !== undefined ? { priceInputPerMtok: d.priceInputPerMtok } : {}),
       ...(d.priceOutputPerMtok !== undefined ? { priceOutputPerMtok: d.priceOutputPerMtok } : {}),
+      ...(d.numCtx !== undefined ? { numCtx: d.numCtx } : {}),
       ...(d.enabled !== undefined ? { enabled: d.enabled } : {}),
     }
     // apiKey：缺省=保持；null/空串=清除；非空=更换并重新加密
@@ -257,6 +259,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
       baseUrl: row.baseUrl,
       modelName: row.modelName,
       apiKey,
+      numCtx: row.numCtx,
     })
     return c.json(modelProbeResultSchema.parse(result))
   })

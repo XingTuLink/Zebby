@@ -17,6 +17,8 @@ import type { FetchLike } from '../types.js'
 export interface OllamaOptions {
   baseUrl: string
   modelName: string
+  /** 上下文窗口 token 数；缺省沿用 Ollama 默认（窗口过小会静默截断 prompt） */
+  numCtx?: number
   connectTimeoutMs?: number
   idleTimeoutMs?: number
   maxRetries?: number
@@ -63,6 +65,7 @@ export class OllamaProvider implements ModelProvider {
     const options: Record<string, number> = {}
     if (req.temperature !== undefined) options.temperature = req.temperature
     if (req.maxTokens !== undefined) options.num_predict = req.maxTokens
+    if (this.opts.numCtx !== undefined) options.num_ctx = this.opts.numCtx
     const body = JSON.stringify({
       model: this.opts.modelName,
       messages: req.messages,

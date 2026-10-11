@@ -82,6 +82,9 @@ export const zhCN = {
     clearKey: '清除已保存的密钥',
     priceInput: '输入单价（元 / 百万 token）',
     priceOutput: '输出单价（元 / 百万 token）',
+    numCtx: '上下文窗口（token）',
+    numCtxHint:
+      '留空沿用 Ollama 默认（通常 4096）；推理模型建议 8192 及以上，过小会导致正文被截断',
     enabled: '启用该配置',
     test: '测试连接',
     testing: '测试中…',

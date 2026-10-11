@@ -60,6 +60,21 @@ describe('Ollama 适配', () => {
     ])
   })
 
+  test('配置 numCtx → 请求体携带 options.num_ctx', async () => {
+    let bodySeen: any = null
+    const fx = track(async (req) => {
+      bodySeen = await req.json()
+      return new Response(
+        ndjson({ message: { role: 'assistant', content: '好' } }) +
+          ndjson({ done: true, prompt_eval_count: 3, eval_count: 1 }),
+        { headers: JSON_HEADERS },
+      )
+    })
+    const prov = new OllamaProvider({ baseUrl: fx.url, modelName: 'q2', numCtx: 16384 })
+    await collect(prov.streamChat(REQ, new AbortController().signal))
+    expect(bodySeen.options).toEqual({ temperature: 0.5, num_predict: 1, num_ctx: 16384 })
+  })
+
   test('thinking 分片 → reasoning 事件，与正文 chunk 分流', async () => {
     const fx = track(
       () =>

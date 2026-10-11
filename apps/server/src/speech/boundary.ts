@@ -92,6 +92,7 @@ export class BoundaryAnnouncer {
         protocol: config.protocol,
         baseUrl: config.baseUrl,
         modelName: config.modelName,
+        numCtx: config.numCtx,
         ...(apiKey ? { apiKey } : {}),
       },
       this.fetchImpl ? { fetchImpl: this.fetchImpl } : {},

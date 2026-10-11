@@ -282,6 +282,9 @@ export const enUS: TranslationDict = {
     clearKey: 'Clear the stored key',
     priceInput: 'Input price (per 1M tokens)',
     priceOutput: 'Output price (per 1M tokens)',
+    numCtx: 'Context window (tokens)',
+    numCtxHint:
+      'Leave blank to use the Ollama default (usually 4096). Reasoning models need 8192 or more; a small window truncates the reply.',
     enabled: 'Enable this configuration',
     test: 'Test connection',
     testing: 'Testing…',

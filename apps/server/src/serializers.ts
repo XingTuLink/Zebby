@@ -49,6 +49,7 @@ export function toModelConfigDto(row: Omit<ModelConfigRow, 'apiKeyEncrypted'>): 
     modelName: row.modelName,
     priceInputPerMtok: row.priceInputPerMtok,
     priceOutputPerMtok: row.priceOutputPerMtok,
+    numCtx: row.numCtx,
     enabled: row.enabled,
     createdAt: row.createdAt.getTime(),
   }

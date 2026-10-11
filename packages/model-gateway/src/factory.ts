@@ -12,6 +12,7 @@ export function createProvider(
     return new OllamaProvider({
       baseUrl: conn.baseUrl,
       modelName: conn.modelName,
+      ...(conn.numCtx != null ? { numCtx: conn.numCtx } : {}),
       ...runtime,
     })
   }
