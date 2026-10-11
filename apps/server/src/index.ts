@@ -20,87 +20,156 @@ import { RoundCloseTagger } from './speech/close-tag.js'
 
 /** 默认仅 loopback；ZEBBY_HOST=0.0.0.0 显式开放局域网 */
 const HOST = process.env.ZEBBY_HOST ?? '127.0.0.1'
-const PORT = Number(process.env.ZEBBY_PORT ?? 5180)
+const PREFERRED_PORT = Number(process.env.ZEBBY_PORT ?? 5180)
+/** 首选端口被占用时最多顺延到 PREFERRED_PORT + PORT_TRIES - 1 */
+const PORT_TRIES = 10
 
 const here = dirname(fileURLToPath(import.meta.url))
 const repoRoot = join(here, '..', '..', '..')
-const webDist = join(repoRoot, 'apps', 'web', 'dist')
-const dataDir = process.env.ZEBBY_DATA_DIR ?? join(repoRoot, 'data')
-
-// 数据库（含自动迁移与迁移前备份）
-const opened = openDatabase({ path: join(dataDir, 'meet.db') })
-const repos = createRepositories(opened.db)
-
-// 本地主密钥（首次启动生成 data/config/master.key）
-const cipher = loadOrCreateCipher(join(dataDir, 'config', 'master.key'))
-
-// 默认工作区与本地用户资料
-ensureDefaults(repos)
-
-// 重启恢复：进程已死，残留的 streaming 消息一律复位为 aborted
-const resetMessages = repos.messages.resetStreamingOnBoot()
-if (resetMessages.length > 0) {
-  console.log(`[zebby-server] 启动复位 ${resetMessages.length} 条中断消息为 aborted`)
-}
-
-const avatarsDir = join(dataDir, 'files', 'avatars')
-// 实时枢纽：房间会话注册表 + WS 频道（eventId/事件窗/扇出）
-const hub = new RoomHub(repos)
-// 发言边界秘书：进出事件合并后由书记席模型出模板播报（无事件/自由模式不调模型）
-const announcer = new BoundaryAnnouncer(repos, cipher, hub)
-hub.manager.setLifecycleHook((roomId, batch) => {
-  void announcer.announce(roomId, batch)
-})
-// 会议压缩器：三段式摘要版本、阈值自动压缩、房主编辑生效
-const summarizer = new SummaryService(repos, cipher, hub)
-// 决议起草：客观收尾条件成立后由起草人模型出草案，进入异议窗口
-const drafter = new DraftService(repos, cipher, hub)
-// 每轮收口后的"无新论点"便宜模型打标（失败不误触）
-const closeTagger = new RoundCloseTagger(repos, cipher)
-// 发言主链路：分身流式作答、真中止、用量记账、轮次跟踪、客观收尾闸门
-const invoker = new InvokeService(repos, cipher, hub, undefined, summarizer, closeTagger, drafter)
-const app = createApp({
-  repos,
-  cipher,
-  avatarsDir,
-  manager: hub.manager,
-  invoker,
-  summarizer,
-  drafter,
-})
-
-// web 构建产物存在时托管入口页、/assets 与前端路由回退
-if (existsSync(webDist)) {
-  app.get('/', serveStatic({ root: webDist, path: 'index.html' }))
-  app.use('/assets/*', serveStatic({ root: webDist }))
-  // public/ 下以固定 URL 访问的根级文件（favicon、站点图标等）
-  app.get('/favicon.png', serveStatic({ root: webDist, path: 'favicon.png' }))
-  app.all('/api/*', (c) =>
-    c.json(
-      { error: { code: 'not_found', messageKey: 'error.notFound' } },
-      404,
-    ),
-  )
-  // 其余路径回退到入口页，交给前端路由
-  app.get('*', serveStatic({ root: webDist, path: 'index.html' }))
-}
+/**
+ * 分发包形态（bun build --compile 时经 --define 注入 ZEBBY_COMPILED=1）：
+ * 单 exe 与 web/ 同级放置，数据写在 exe 旁 data/，解压即用、不污染源码树。
+ * 开发态仍以仓库根为基准。
+ */
+const isStandalone = process.env.ZEBBY_COMPILED === '1'
+const appDir = isStandalone ? dirname(process.execPath) : repoRoot
+const webDist = isStandalone
+  ? join(appDir, 'web', 'dist')
+  : join(repoRoot, 'apps', 'web', 'dist')
+const dataDir = process.env.ZEBBY_DATA_DIR ?? join(appDir, 'data')
 
 const WS_ROOM_PREFIX = '/ws/room/'
 
-const server = Bun.serve({
-  hostname: HOST,
-  port: PORT,
-  fetch(req, srv) {
-    const url = new URL(req.url)
-    if (req.method === 'GET' && url.pathname.startsWith(WS_ROOM_PREFIX)) {
-      const roomId = decodeURIComponent(url.pathname.slice(WS_ROOM_PREFIX.length).split('/')[0] ?? '')
-      const upgraded = hub.handleUpgrade(req, srv, roomId)
-      if (upgraded === undefined) return undefined
-      return upgraded
-    }
-    return app.fetch(req)
-  },
-  websocket: hub.handler,
+main().catch((err) => {
+  console.error('[zebby-server] 启动失败：')
+  console.error(err)
+  // 绿色包由双击启动，失败时若直接退出窗口会一闪而过看不到原因
+  if (isStandalone) {
+    console.log('')
+    console.log('按回车键退出...')
+    void new Promise<void>((resolve) => process.stdin.once('data', () => resolve()))
+  }
 })
 
-console.log(`[zebby-server] listening on http://${HOST}:${server.port}`)
+async function main() {
+  // 数据库（含自动迁移与迁移前备份）；分发包的迁移 SQL 随 exe 同级 migrations/ 分发
+  const opened = openDatabase({
+    path: join(dataDir, 'meet.db'),
+    migrationsFolder: isStandalone ? join(appDir, 'migrations') : undefined,
+  })
+  const repos = createRepositories(opened.db)
+
+  // 本地主密钥（首次启动生成 data/config/master.key）
+  const cipher = loadOrCreateCipher(join(dataDir, 'config', 'master.key'))
+
+  // 默认工作区与本地用户资料
+  ensureDefaults(repos)
+
+  // 重启恢复：进程已死，残留的 streaming 消息一律复位为 aborted
+  const resetMessages = repos.messages.resetStreamingOnBoot()
+  if (resetMessages.length > 0) {
+    console.log(`[zebby-server] 启动复位 ${resetMessages.length} 条中断消息为 aborted`)
+  }
+
+  const avatarsDir = join(dataDir, 'files', 'avatars')
+  // 实时枢纽：房间会话注册表 + WS 频道（eventId/事件窗/扇出）
+  const hub = new RoomHub(repos)
+  // 发言边界秘书：进出事件合并后由书记席模型出模板播报（无事件/自由模式不调模型）
+  const announcer = new BoundaryAnnouncer(repos, cipher, hub)
+  hub.manager.setLifecycleHook((roomId, batch) => {
+    void announcer.announce(roomId, batch)
+  })
+  // 会议压缩器：三段式摘要版本、阈值自动压缩、房主编辑生效
+  const summarizer = new SummaryService(repos, cipher, hub)
+  // 决议起草：客观收尾条件成立后由起草人模型出草案，进入异议窗口
+  const drafter = new DraftService(repos, cipher, hub)
+  // 每轮收口后的"无新论点"便宜模型打标（失败不误触）
+  const closeTagger = new RoundCloseTagger(repos, cipher)
+  // 发言主链路：分身流式作答、真中止、用量记账、轮次跟踪、客观收尾闸门
+  const invoker = new InvokeService(repos, cipher, hub, undefined, summarizer, closeTagger, drafter)
+  const app = createApp({
+    repos,
+    cipher,
+    avatarsDir,
+    manager: hub.manager,
+    invoker,
+    summarizer,
+    drafter,
+  })
+
+  // web 构建产物存在时托管入口页、/assets 与前端路由回退
+  if (existsSync(webDist)) {
+    app.get('/', serveStatic({ root: webDist, path: 'index.html' }))
+    app.use('/assets/*', serveStatic({ root: webDist }))
+    // public/ 下以固定 URL 访问的根级文件（favicon、站点图标等）
+    app.get('/favicon.png', serveStatic({ root: webDist, path: 'favicon.png' }))
+    app.all('/api/*', (c) =>
+      c.json(
+        { error: { code: 'not_found', messageKey: 'error.notFound' } },
+        404,
+      ),
+    )
+    // 其余路径回退到入口页，交给前端路由
+    app.get('*', serveStatic({ root: webDist, path: 'index.html' }))
+  } else {
+    console.warn(`[zebby-server] 未找到前端产物目录：${webDist}（仅 API 可用）`)
+  }
+
+  // 端口被占（如开发服务器还开着）时自动顺延，避免双击后闪退
+  const { server, port } = listenWithFallback()
+
+  const url = `http://${HOST === '0.0.0.0' ? '127.0.0.1' : HOST}:${port}`
+  console.log(`[zebby-server] listening on ${url}`)
+  if (port !== PREFERRED_PORT) {
+    console.log(`[zebby-server] 提示：默认端口 ${PREFERRED_PORT} 被占用，已改用 ${port}`)
+  }
+  // 绿色包双击启动后自动打开浏览器；开发态前端在 Vite 端口，不开
+  if (isStandalone) openBrowser(url)
+
+  function listenWithFallback() {
+    let lastError: unknown
+    for (let p = PREFERRED_PORT; p < PREFERRED_PORT + PORT_TRIES; p++) {
+      try {
+        const server = Bun.serve({
+          hostname: HOST,
+          port: p,
+          fetch(req, srv) {
+            const u = new URL(req.url)
+            if (req.method === 'GET' && u.pathname.startsWith(WS_ROOM_PREFIX)) {
+              const roomId = decodeURIComponent(
+                u.pathname.slice(WS_ROOM_PREFIX.length).split('/')[0] ?? '',
+              )
+              const upgraded = hub.handleUpgrade(req, srv, roomId)
+              if (upgraded === undefined) return undefined
+              return upgraded
+            }
+            return app.fetch(req)
+          },
+          websocket: hub.handler,
+        })
+        return { server, port: p }
+      } catch (err) {
+        lastError = err
+      }
+    }
+    throw new Error(
+      `端口 ${PREFERRED_PORT}–${PREFERRED_PORT + PORT_TRIES - 1} 均被占用，请关闭占用程序或用 ZEBBY_PORT 指定其他端口`,
+      { cause: lastError },
+    )
+  }
+}
+
+/** 调用系统默认浏览器打开地址；各平台命令不同，失败静默 */
+function openBrowser(url: string) {
+  const command =
+    process.platform === 'win32'
+      ? ['cmd', '/c', 'start', '', url]
+      : process.platform === 'darwin'
+        ? ['open', url]
+        : ['xdg-open', url]
+  try {
+    Bun.spawn(command, { stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' })
+  } catch {
+    // 桌面环境缺失等情况下静默，地址已打印在控制台
+  }
+}

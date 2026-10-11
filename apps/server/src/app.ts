@@ -746,7 +746,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
       throw new ResponseError(409, 'room_not_meeting', 'room.notOpen')
     }
     if (!drafter) return errorEnvelope(c, 503, 'draft_unavailable', 'error.internal')
-    const row = await drafter.draft(room)
+    const row = await drafter.draft(room, 'manual')
     if (!row) throw new ResponseError(503, 'draft_failed', 'error.internal')
     return c.json(loadDecisionDto(repos, row, room.id), 201)
   })
@@ -985,8 +985,10 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
     const includeSignals = c.req.query('include') === 'signals'
     const markdown = renderRoomMinutesMarkdown(repos, room, { includeSignals })
 
-    // 不变量 14/6 导出闸：任何密钥材料都不得出现在纪要里（双保险，正常路径无来源）
-    if (/-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(markdown) || /master\.key/i.test(markdown)) {
+    // 不变量 14/6 导出闸：私钥文本材料不得出现在纪要里（双保险，正常路径无来源）。
+    // master.key 本体是 32 字节随机二进制，无法以文本出现在 Markdown；文件名本身非秘密，
+    // 红队讨论"master.key 丢失场景"不应被拦（dogfood 实测误伤）。
+    if (/-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(markdown)) {
       throw new ResponseError(500, 'export_secret_leak', 'error.internal')
     }
 

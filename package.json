@@ -7,6 +7,8 @@
     "typecheck": "pnpm --filter @zebby/shared --filter @zebby/core --filter @zebby/model-gateway --filter @zebby/prompts --filter @zebby/db --filter @zebby/server --filter @zebby/web exec tsc --noEmit",
     "test": "bun test",
     "build": "pnpm --filter @zebby/web build",
+    "build:exe:win": "bun run scripts/build-exe.ts win",
+    "build:exe:linux": "bun run scripts/build-exe.ts linux",
     "dev:server": "pnpm --filter @zebby/server dev",
     "dev:web": "pnpm --filter @zebby/web dev"
   },
