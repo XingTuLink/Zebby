@@ -64,7 +64,7 @@ function setup(mode: 'free' | 'meeting' = 'free') {
     })
   }
 
-  const personaSay = (text = '我的论点是：方案甲风险更低，应该采用方案甲。') =>
+  const personaSay = (text = '我的论点是：方案甲风险更低，应该采用方案甲。', at?: Date) =>
     repos.messages.create({
       roomId: room.id,
       senderKind: 'persona',
@@ -75,6 +75,7 @@ function setup(mode: 'free' | 'meeting' = 'free') {
       payloadJson: JSON.stringify({ type: 'text', text }),
       status: 'done',
       searchText: text,
+      ...(at ? { createdAt: at } : {}),
     })
 
   return { repos, room, cfg, persona, other, personaSay }
@@ -134,7 +135,8 @@ describe('对抗场景二：花/茄只改表达，锁死立场（文案护栏）
 describe('上下文组装：信号以护栏形态真实注入', () => {
   test('自由轨：番茄+双方标签同时出现，定性语打头，立场锁在', () => {
     const { repos, room, persona, other, personaSay } = setup('free')
-    const m = personaSay()
+    // 发言时间早于随后的花/茄：避免同毫秒导致 reactions.createdAt > 消息 createdAt 判假
+    const m = personaSay(undefined, new Date(Date.now() - 1000))
     repos.signals.addReaction(m.id, 'tomato', VOTER)
     repos.signals.addReaction(m.id, 'tomato', VOTER + '-other')
     repos.signals.createOrVoteTag(persona.id, '死板', tagKeyOf('死板'), VOTER)
@@ -175,7 +177,8 @@ describe('上下文组装：信号以护栏形态真实注入', () => {
 
   test('会议轨：信号注入职能 system，同样带立场锁', () => {
     const { repos, room, persona, personaSay } = setup('meeting')
-    const m = personaSay()
+    // 发言时间早于随后的花/茄：避免同毫秒导致 reactions.createdAt > 消息 createdAt 判假
+    const m = personaSay(undefined, new Date(Date.now() - 1000))
     repos.signals.addReaction(m.id, 'tomato', VOTER)
     const msgs = buildPersonaContext(repos, room, persona, Date.now())
     const system = systemText(msgs)
