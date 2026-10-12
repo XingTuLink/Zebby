@@ -9,6 +9,7 @@ import type {
   DecisionDto,
   DecisionListResponse,
   DecisionObjectionRequest,
+  DepartmentListResponse,
   InviteLink,
   InviteLinkCreate,
   InviteLinkList,
@@ -163,6 +164,8 @@ export const api = {
       body: form,
     })
   },
+
+  listDepartments: () => request<DepartmentListResponse>('/api/departments'),
 
   listRooms: () => request<RoomList>('/api/rooms'),
   createRoom: (input: RoomCreate) =>

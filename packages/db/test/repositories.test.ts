@@ -21,7 +21,7 @@ afterEach(() => {
 })
 
 describe('迁移与连接惯例', () => {
-  test('WAL 与外键 pragma 生效，22 张业务表就位（不含 FTS 虚表与影子表）', () => {
+  test('WAL 与外键 pragma 生效，26 张业务表就位（不含 FTS 虚表与影子表）', () => {
     const mode = handle.raw.query('PRAGMA journal_mode').get() as { journal_mode: string }
     expect(mode.journal_mode.toLowerCase()).toBe('wal')
     const fk = handle.raw.query('PRAGMA foreign_keys').get() as { foreign_keys: number }
@@ -32,7 +32,7 @@ describe('迁移与连接惯例', () => {
         "SELECT count(*) AS c FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '__drizzle%' AND name NOT LIKE 'messages_fts%'",
       )
       .get() as { c: number }
-    expect(tables.c).toBe(22)
+    expect(tables.c).toBe(26)
 
     const fts = handle.raw
       .query("SELECT count(*) AS c FROM sqlite_master WHERE type='table' AND name = 'messages_fts'")
@@ -877,6 +877,153 @@ describe('InviteLinkRepository', () => {
     expect(() =>
       repos.inviteLinks.create({ roomId: 'nope', tokenHash: 'h', kind: 'ttl', createdBy: 'u1' }),
     ).toThrow(ForeignKeyViolationError)
+  })
+})
+
+describe('DepartmentRepository', () => {
+  test('建树/取子部门/改名排序；同级按 sort_order 正序，挂不存在父被外键拒绝', () => {
+    const repos = createRepositories(handle.db)
+    const root = repos.departments.create({ name: '研发中心' })
+    const back = repos.departments.create({ name: '后端组', parentId: root.id, sortOrder: 1 })
+    const front = repos.departments.create({ name: '前端组', parentId: root.id, sortOrder: 2 })
+    expect(root.parentId).toBeNull()
+    expect(repos.departments.get(root.id)?.name).toBe('研发中心')
+    expect(repos.departments.children(null).map((d) => d.id)).toEqual([root.id])
+    expect(repos.departments.children(root.id).map((d) => d.id)).toEqual([back.id, front.id])
+    expect(repos.departments.list().map((d) => d.id)).toEqual([root.id, back.id, front.id])
+
+    const renamed = repos.departments.patch(front.id, { name: '前端一组', sortOrder: 0 })
+    expect(renamed?.name).toBe('前端一组')
+    expect(repos.departments.children(root.id).map((d) => d.id)).toEqual([front.id, back.id])
+    expect(repos.departments.patch('missing', { name: 'x' })).toBeNull()
+
+    expect(() => repos.departments.create({ name: '野部门', parentId: 'nope' })).toThrow(
+      ForeignKeyViolationError,
+    )
+  })
+
+  test('删除：无引用可删，被账号或子部门引用时被外键拒绝', () => {
+    const repos = createRepositories(handle.db)
+    const root = repos.departments.create({ name: '研发中心' })
+    repos.departments.create({ name: '前端组', parentId: root.id })
+    const free = repos.departments.create({ name: '市场部' })
+    const holder = repos.departments.create({ name: '财务部' })
+    repos.userProfiles.upsert('u1')
+    repos.users.create({ id: 'u1', username: 'alice', departmentId: holder.id })
+
+    expect(() => repos.departments.remove(root.id)).toThrow(ForeignKeyViolationError)
+    expect(() => repos.departments.remove(holder.id)).toThrow(ForeignKeyViolationError)
+    expect(repos.departments.remove(free.id)).toBe(true)
+    expect(repos.departments.remove('missing')).toBe(false)
+    // 账号改到别的部门后原部门可删
+    repos.users.patch('u1', { departmentId: null })
+    expect(repos.departments.remove(holder.id)).toBe(true)
+  })
+})
+
+describe('RoleRepository', () => {
+  test('挂/撤角色幂等；权限并集去重且不采信未知权限点', () => {
+    const repos = createRepositories(handle.db)
+    repos.userProfiles.upsert('u1')
+    repos.users.create({ id: 'u1', username: 'alice' })
+    const reviewer = repos.roles.create({
+      name: '评审员',
+      permissionsJson: JSON.stringify(['room.create', 'room.export', 'not-a-permission']),
+    })
+    const staff = repos.roles.create({
+      name: '行政',
+      permissionsJson: JSON.stringify(['room.export', 'admin.accounts']),
+    })
+
+    expect(repos.roles.assign('u1', reviewer.id)).toBe(true)
+    expect(repos.roles.assign('u1', reviewer.id)).toBe(false)
+    repos.roles.assign('u1', staff.id)
+    expect(repos.roles.listByUser('u1').map((r) => r.id).sort()).toEqual(
+      [reviewer.id, staff.id].sort(),
+    )
+    expect(repos.roles.permissionsOfUser('u1').sort()).toEqual([
+      'admin.accounts',
+      'room.create',
+      'room.export',
+    ])
+    expect(repos.roles.findByName('行政')?.id).toBe(staff.id)
+    expect(() => repos.roles.create({ name: '行政' })).toThrow(UniqueViolationError)
+
+    expect(repos.roles.revoke('u1', reviewer.id)).toBe(true)
+    expect(repos.roles.revoke('u1', reviewer.id)).toBe(false)
+    expect(repos.roles.permissionsOfUser('u1').sort()).toEqual(['admin.accounts', 'room.export'])
+  })
+
+  test('内置角色幂等补齐且不可删除；自定义角色可删；账号删除级联清绑定', () => {
+    const repos = createRepositories(handle.db)
+    repos.roles.ensureBuiltinRoles()
+    repos.roles.ensureBuiltinRoles()
+    const admin = repos.roles.findByName('admin')!
+    const member = repos.roles.findByName('member')!
+    expect(repos.roles.list()).toHaveLength(2)
+    expect(admin.isBuiltin).toBe(true)
+    expect(JSON.parse(member.permissionsJson)).toEqual(['room.create', 'room.invite', 'room.export'])
+    expect(repos.roles.remove(admin.id)).toBe(false)
+    expect(repos.roles.remove('missing')).toBe(false)
+
+    const custom = repos.roles.create({ name: '临时' })
+    expect(repos.roles.remove(custom.id)).toBe(true)
+
+    repos.userProfiles.upsert('u1')
+    repos.users.create({ id: 'u1', username: 'alice' })
+    repos.roles.assign('u1', member.id)
+    handle.raw.query('DELETE FROM users WHERE id = ?1').run('u1')
+    expect(repos.roles.listByUser('u1')).toEqual([])
+  })
+})
+
+describe('SystemSettingRepository', () => {
+  test('缺键回落默认值；写入生效可覆盖；非法值拒写且不动已存值', () => {
+    const repos = createRepositories(handle.db)
+    expect(repos.systemSettings.get('registration.selfServeEnabled')).toBe(false)
+    expect(repos.systemSettings.get('invite.defaultTtlMinutes')).toBe(1440)
+    expect(repos.systemSettings.get('session.accountTtlDays')).toBe(30)
+    expect(repos.systemSettings.get('room.defaults')).toEqual({
+      budgetTokens: null,
+      budgetCost: null,
+      maxRounds: null,
+    })
+    expect(repos.systemSettings.list()).toHaveLength(0)
+
+    expect(repos.systemSettings.set('registration.selfServeEnabled', true)?.key).toBe(
+      'registration.selfServeEnabled',
+    )
+    expect(repos.systemSettings.get('registration.selfServeEnabled')).toBe(true)
+    repos.systemSettings.set('invite.defaultTtlMinutes', 60)
+    repos.systemSettings.set('invite.defaultTtlMinutes', 30)
+    expect(repos.systemSettings.list()).toHaveLength(2)
+    expect(repos.systemSettings.get('invite.defaultTtlMinutes')).toBe(30)
+
+    // 越界 / 类型不符 / 缺键一律拒写
+    expect(repos.systemSettings.set('invite.defaultTtlMinutes', 1)).toBeNull()
+    expect(repos.systemSettings.set('session.accountTtlDays', 0)).toBeNull()
+    expect(repos.systemSettings.set('room.defaults', { budgetTokens: 'x' })).toBeNull()
+    expect(repos.systemSettings.get('invite.defaultTtlMinutes')).toBe(30)
+
+    expect(repos.systemSettings.remove('invite.defaultTtlMinutes')).toBe(true)
+    expect(repos.systemSettings.remove('invite.defaultTtlMinutes')).toBe(false)
+    expect(repos.systemSettings.get('invite.defaultTtlMinutes')).toBe(1440)
+  })
+
+  test('snapshot 汇总全部键；库中值损坏时该键回落默认且不影响其他键', () => {
+    const repos = createRepositories(handle.db)
+    repos.systemSettings.set('session.accountTtlDays', 15)
+    handle.raw
+      .query('UPDATE system_settings SET value_json = ?1 WHERE key = ?2')
+      .run('{坏 JSON', 'session.accountTtlDays')
+
+    expect(repos.systemSettings.get('session.accountTtlDays')).toBe(30)
+    expect(repos.systemSettings.snapshot()).toEqual({
+      'registration.selfServeEnabled': false,
+      'invite.defaultTtlMinutes': 1440,
+      'session.accountTtlDays': 30,
+      'room.defaults': { budgetTokens: null, budgetCost: null, maxRounds: null },
+    })
   })
 })
 

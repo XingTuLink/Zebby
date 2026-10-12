@@ -105,6 +105,19 @@ export function RoomPage() {
     queryFn: api.getProfile,
     enabled: !isVisitor,
   })
+  // 部门简表仅账号可读，用于展示房间归属；访客不展示
+  const departmentsQuery = useQuery({
+    queryKey: ['departments'],
+    queryFn: api.listDepartments,
+    enabled: !isVisitor,
+  })
+  const departmentLabel =
+    !isVisitor && room
+      ? room.departmentId
+        ? departmentsQuery.data?.departments.find((d) => d.id === room.departmentId)?.name ??
+          null
+        : t('rooms.departmentAll')
+      : null
 
   /** 房主可见邀请链接管理；其余身份（含访客）不可见 */
   const isHost = Boolean(auth?.user && room?.createdBy === auth.user.id)
@@ -661,6 +674,7 @@ export function RoomPage() {
         <RoomHeader
           roomId={roomId}
           title={room.title}
+          departmentLabel={departmentLabel}
           isClosed={isClosed}
           connected={connected}
           personaMembers={personaMembers}

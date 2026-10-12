@@ -29,6 +29,16 @@ export const setupRequestSchema = z
   .strict()
 export type SetupRequest = z.infer<typeof setupRequestSchema>
 
+/** 自助注册：仅在系统配置开启注册时放行；账号以 member 角色落地 */
+export const registerRequestSchema = z
+  .object({
+    username: z.string().trim().min(1).max(64),
+    password: z.string().min(8).max(200),
+    displayName: z.string().trim().min(1).max(NAME_MAX).optional(),
+  })
+  .strict()
+export type RegisterRequest = z.infer<typeof registerRequestSchema>
+
 export const authStatusResponseSchema = z.object({
   /** 尚无任何已设密码的账号：需要先完成首启设置 */
   needsSetup: z.boolean(),
@@ -39,5 +49,7 @@ export const authStatusResponseSchema = z.object({
   sessionKind: sessionKindSchema.nullable(),
   /** 访客会话绑定的房间 id；账号会话与无会话为 null */
   roomId: z.string().nullable(),
+  /** 自助注册是否开启（系统配置 registration.selfServeEnabled） */
+  selfServeRegistrationEnabled: z.boolean(),
 })
 export type AuthStatusResponse = z.infer<typeof authStatusResponseSchema>

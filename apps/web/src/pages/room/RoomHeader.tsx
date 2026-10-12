@@ -1,6 +1,6 @@
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { ArrowLeft, CircleStop, Hand, UserPlus, Users } from 'lucide-react'
+import { ArrowLeft, Building2, CircleStop, Hand, UserPlus, Users } from 'lucide-react'
 import type { Persona, RoomMemberDto } from '@zebby/shared'
 import { Avatar } from '../../components/Avatar.js'
 import { MinutesExportLinks } from '../../components/MinutesExport.js'
@@ -25,6 +25,8 @@ const SEAT_LABEL_KEY: Record<SeatRole, 'rooms.seatFacilitator' | 'rooms.seatCler
 export interface RoomHeaderProps {
   roomId: string
   title: string
+  /** 归属部门名；全组织房间为固定文案；访客等无部门信息时为 null 不展示 */
+  departmentLabel: string | null
   isClosed: boolean
   connected: boolean
   personaMembers: RoomMemberDto[]
@@ -45,6 +47,7 @@ export interface RoomHeaderProps {
 export function RoomHeader({
   roomId,
   title,
+  departmentLabel,
   isClosed,
   connected,
   personaMembers,
@@ -79,6 +82,14 @@ export function RoomHeader({
             ) : (
               <Badge tone="success">{t('rooms.statusOpen')}</Badge>
             )}
+            {departmentLabel ? (
+              <Badge>
+                <span className="flex items-center gap-1">
+                  <Building2 size={11} strokeWidth={1.5} />
+                  {departmentLabel}
+                </span>
+              </Badge>
+            ) : null}
             {!connected ? <Badge tone="danger">{t('rooms.reconnecting')}</Badge> : null}
           </div>
           <div className="mt-1 flex flex-wrap items-center gap-1.5">

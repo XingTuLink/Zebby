@@ -43,6 +43,16 @@ export class RoomMemberRepository {
       .all()
   }
 
+  /** 账号当前在席（未退席）的房间 id 列表，供房间可见范围批量判定 */
+  listActiveRoomIdsByUser(userId: string): string[] {
+    return this.db
+      .select({ roomId: roomMembers.roomId })
+      .from(roomMembers)
+      .where(and(eq(roomMembers.userId, userId), isNull(roomMembers.leftAt)))
+      .all()
+      .map((r) => r.roomId)
+  }
+
   findActiveByPersona(roomId: string, personaId: string): RoomMemberRow | null {
     return (
       this.db

@@ -10,6 +10,7 @@ import {
   closeCriteriaStateSchema,
   decisionListResponseSchema,
   decisionObjectionRequestSchema,
+  departmentListResponseSchema,
   healthResponseSchema,
   historyQuerySchema,
   abortRequestSchema,
@@ -55,10 +56,13 @@ import {
 } from './auth/middleware.js'
 import { registerAuthRoutes } from './routes/auth.js'
 import { registerInviteRoutes } from './routes/invite.js'
+import { registerAdminRoutes } from './routes/admin.js'
 import {
   accountOnly,
+  filterVisibleRooms,
   requireAccountUser,
   requireRoomHost,
+  requireRoomVisible,
   requireRoomWriter,
   resolveRoomActor,
   visitorRoomScope,
@@ -67,6 +71,7 @@ import { isAbusiveTag, normalizeTagText, selectTopTags, tagKeyOf } from './domai
 import { renderRoomMinutesMarkdown } from './export/markdown.js'
 import {
   toBoardItemDto,
+  toDepartmentDto,
   loadDecisionDto,
   toMessageDto,
   toModelConfigDto,
@@ -129,9 +134,14 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
   app.use('/api/model-configs/*', accountOnly())
   app.use('/api/personas', accountOnly())
   app.use('/api/personas/*', accountOnly())
+  // 部门简表仅供账号会话（建房归属选择等）
+  app.use('/api/departments', accountOnly())
   // 访客会话只能访问自己绑定的房间
   app.use('/api/rooms/:id', visitorRoomScope())
   app.use('/api/rooms/:id/*', visitorRoomScope())
+  // 房间存在性与部门可见范围统一闸：不可见一律 404
+  app.use('/api/rooms/:id', requireRoomVisible(repos))
+  app.use('/api/rooms/:id/*', requireRoomVisible(repos))
 
   const requireRoom = (id: string): RoomRow => {
     const room = repos.rooms.get(id)
@@ -143,6 +153,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
     repos.roomMembers.listByRoom(roomId).map(toRoomMemberDto)
 
   registerInviteRoutes(app, repos, requireRoom)
+  registerAdminRoutes(app, repos)
 
   app.get('/api/health', (c) =>
     c.json(
@@ -383,19 +394,28 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
     return c.json(personaSignalsPayload(personaId, requireUserId(c)))
   })
 
+  /* --------------------------------- 部门 --------------------------------- */
+
+  app.get('/api/departments', (c) =>
+    c.json(
+      departmentListResponseSchema.parse({
+        departments: repos.departments.list().map(toDepartmentDto),
+      }),
+    ),
+  )
+
   /* --------------------------------- 房间 --------------------------------- */
 
   app.get('/api/rooms', (c) => {
-    // 访客只能看到自己绑定的房间
     const session = c.get('session')
-    if (session?.kind === 'visitor') {
-      const room = session.roomId ? repos.rooms.get(session.roomId) : null
-      return c.json({ rooms: room ? [toRoomSummaryDto(room)] : [] })
-    }
+    if (!session) throw new ResponseError(401, 'unauthorized', 'auth.unauthorized')
     return c.json({
-      rooms: repos.rooms
-        .listByWorkspace(DEFAULT_WORKSPACE_ID)
-        .map(toRoomSummaryDto),
+      rooms: filterVisibleRooms(
+        repos,
+        repos.rooms.listByWorkspace(DEFAULT_WORKSPACE_ID),
+        session,
+        c.get('user'),
+      ).map(toRoomSummaryDto),
     })
   })
 
@@ -410,6 +430,11 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
     // 讨论模板仅会议房使用
     if (d.template && d.mode !== 'meeting') {
       throw new ResponseError(400, 'template_requires_meeting', 'room.badRequest')
+    }
+
+    // 归属部门必须存在；缺省/null=全组织可见
+    if (d.departmentId && !repos.departments.get(d.departmentId)) {
+      throw new ResponseError(400, 'department_not_found', 'room.departmentNotFound')
     }
 
     // 入座分身必须存在且未归档（去重，保持席位顺序）
@@ -443,6 +468,8 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
     const clerkPersonaId = personaSeat('clerk')
     const draftspersonPersonaId = personaSeat('draftsperson')
 
+    // 未指定上限时回落系统配置的房间默认值（null = 不限）
+    const roomDefaults = repos.systemSettings.get('room.defaults')
     const room = repos.rooms.create({
       workspaceId: DEFAULT_WORKSPACE_ID,
       title: d.title,
@@ -452,10 +479,11 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
       enabledFacilitator: facilitatorPersonaId !== null,
       enabledDraftsperson: draftspersonPersonaId !== null,
       facilitatorPersonaId,
-      budgetTokens: d.budgetTokens ?? null,
-      budgetCost: d.budgetCost ?? null,
-      maxRounds: d.maxRounds ?? null,
+      budgetTokens: d.budgetTokens !== undefined ? d.budgetTokens : roomDefaults.budgetTokens,
+      budgetCost: d.budgetCost !== undefined ? d.budgetCost : roomDefaults.budgetCost,
+      maxRounds: d.maxRounds !== undefined ? d.maxRounds : roomDefaults.maxRounds,
       settingsJson: JSON.stringify(d.settings ?? {}),
+      departmentId: d.departmentId ?? null,
       createdBy: requireUserId(c),
     })
 

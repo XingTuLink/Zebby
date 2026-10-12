@@ -1,7 +1,9 @@
+import { randomUUID } from 'node:crypto'
 import type { Hono } from 'hono'
 import {
   authStatusResponseSchema,
   loginRequestSchema,
+  registerRequestSchema,
   setupRequestSchema,
 } from '@zebby/shared'
 import type { Repositories } from '@zebby/db'
@@ -33,6 +35,7 @@ export function registerAuthRoutes(
         user: user ? toAuthUserDto(repos, user) : null,
         sessionKind: session?.kind ?? null,
         roomId: session?.kind === 'visitor' ? session.roomId : null,
+        selfServeRegistrationEnabled: repos.systemSettings.get('registration.selfServeEnabled'),
       }),
     )
   })
@@ -69,7 +72,8 @@ export function registerAuthRoutes(
     if (parsed.data.displayName) {
       repos.userProfiles.upsert(target.id, { displayName: parsed.data.displayName })
     }
-    c.header('set-cookie', sessionCookie(issueAccountSession(repos, target.id)))
+    const { token, ttlMs } = issueAccountSession(repos, target.id)
+    c.header('set-cookie', sessionCookie(token, ttlMs / 1000))
     return c.json(toAuthUserDto(repos, updated))
   })
 
@@ -89,8 +93,47 @@ export function registerAuthRoutes(
     if (user.status !== 'active') {
       throw new ResponseError(403, 'account_disabled', 'auth.disabled')
     }
-    c.header('set-cookie', sessionCookie(issueAccountSession(repos, user.id)))
+    const { token, ttlMs } = issueAccountSession(repos, user.id)
+    c.header('set-cookie', sessionCookie(token, ttlMs / 1000))
     return c.json(toAuthUserDto(repos, user))
+  })
+
+  // 自助注册：仅当系统配置开启时放行；新账号为 member 角色并挂 member 内置角色
+  app.post('/api/auth/register', async (c) => {
+    if (!repos.systemSettings.get('registration.selfServeEnabled')) {
+      throw new ResponseError(403, 'registration_disabled', 'auth.registrationDisabled')
+    }
+    const parsed = registerRequestSchema.safeParse(await readJson(c))
+    if (!parsed.success) {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
+    }
+    if (repos.users.findByUsername(parsed.data.username)) {
+      throw new ResponseError(409, 'conflict', 'error.duplicate')
+    }
+    const id = randomUUID()
+    const passwordHash = await hashPassword(parsed.data.password)
+    repos.userProfiles.upsert(
+      id,
+      parsed.data.displayName ? { displayName: parsed.data.displayName } : undefined,
+    )
+    let user
+    try {
+      user = repos.users.create({
+        id,
+        username: parsed.data.username,
+        passwordHash,
+        orgRole: 'member',
+        status: 'active',
+        departmentId: null,
+      })
+    } catch (err) {
+      throw mapConstraint(err)
+    }
+    const memberRole = repos.roles.findByName('member')
+    if (memberRole) repos.roles.assign(id, memberRole.id)
+    const { token, ttlMs } = issueAccountSession(repos, id)
+    c.header('set-cookie', sessionCookie(token, ttlMs / 1000))
+    return c.json(toAuthUserDto(repos, user), 201)
   })
 
   app.post('/api/auth/logout', (c) => {

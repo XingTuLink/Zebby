@@ -10,6 +10,7 @@ import {
 } from '@zebby/shared'
 import { RoomSessionManager, type RoomEventSink } from '../session/room-session.js'
 import { SESSION_COOKIE, parseCookie, resolveSession } from '../auth/session.js'
+import { canSeeRoom } from '../domain/access.js'
 import { toBoardItemDto, toMessageDto, toRoomDto, toRoomMemberDto } from '../serializers.js'
 
 /** 连接归属的会话身份：账号会话按 user 认席位，访客会话按席位直认 */
@@ -64,9 +65,17 @@ export class RoomHub {
     const token = parseCookie(req.headers.get('cookie'), SESSION_COOKIE)
     const session = resolveSession(this.repos, token)
     if (!session) return new Response('unauthorized', { status: 401 })
-    // 访客会话只能连自己绑定的房间
-    if (session.kind === 'visitor' && session.roomId !== roomId) {
-      return new Response('forbidden', { status: 403 })
+    // 账号禁用会话立即失效；房间不存在或不在可见范围一律 404（访客只认绑定房间）
+    const user =
+      session.kind === 'account' && session.userId
+        ? this.repos.users.get(session.userId)
+        : null
+    if (session.kind === 'account' && (!user || user.status !== 'active')) {
+      return new Response('unauthorized', { status: 401 })
+    }
+    const room = this.repos.rooms.get(roomId)
+    if (!room || !canSeeRoom(this.repos, room, session, user)) {
+      return new Response('not_found', { status: 404 })
     }
     const identity: WsIdentity = {
       kind: session.kind,

@@ -131,16 +131,19 @@ describe('房间 WS 频道', () => {
     client.ws.close()
   })
 
-  test('房间不存在 → 1008 关闭', async () => {
+  test('房间不存在 → 握手直接 404 拒绝（WS 与 REST 同口径）', async () => {
     await setup()
     const client = connect(port, 'no-such-room')
-    await waitOpen(client.ws)
-    client.ws.send(JSON.stringify({ op: 'hello', clientTs: Date.now() }))
-    const { code } = await Promise.race([
-      client.closed,
-      new Promise<{ code: number }>((_, rej) => setTimeout(() => rej(new Error('未关闭')), 2000)),
+    const opened = await Promise.race([
+      waitOpen(client.ws).then(() => true),
+      new Promise<boolean>((resolve) =>
+        client.ws.addEventListener('error', () => resolve(false), { once: true }),
+      ),
+      new Promise<boolean>((_, rej) =>
+        setTimeout(() => rej(new Error('握手既未成功也未报错')), 2000),
+      ),
     ])
-    expect(code).toBe(1008)
+    expect(opened).toBe(false)
   })
 
   test('eventId 单调；lastEventId 命中事件窗 → replay，过期 → snapshot', async () => {

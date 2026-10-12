@@ -15,6 +15,10 @@ import type {
   users,
   sessions,
   inviteLinks,
+  departments,
+  roles,
+  userRoles,
+  systemSettings,
 } from '../schema/index.js'
 
 export type WorkspaceRow = typeof workspaces.$inferSelect
@@ -85,10 +89,24 @@ export type ReactionKind = 'flower' | 'tomato'
 
 export type UserRow = typeof users.$inferSelect
 export type NewUser = typeof users.$inferInsert
-export type UserPatch = Partial<Pick<UserRow, 'username' | 'passwordHash' | 'orgRole' | 'status'>>
+export type UserPatch = Partial<
+  Pick<UserRow, 'username' | 'passwordHash' | 'orgRole' | 'status' | 'departmentId'>
+>
 
 export type SessionRow = typeof sessions.$inferSelect
 export type NewSession = typeof sessions.$inferInsert
 
 export type InviteLinkRow = typeof inviteLinks.$inferSelect
 export type NewInviteLink = typeof inviteLinks.$inferInsert
+
+export type DepartmentRow = typeof departments.$inferSelect
+export type NewDepartment = typeof departments.$inferInsert
+export type DepartmentPatch = Partial<Pick<DepartmentRow, 'name' | 'parentId' | 'sortOrder'>>
+
+export type RoleRow = typeof roles.$inferSelect
+export type NewRole = typeof roles.$inferInsert
+export type RolePatch = Partial<Pick<RoleRow, 'name' | 'permissionsJson'>>
+
+export type UserRoleRow = typeof userRoles.$inferSelect
+
+export type SystemSettingRow = typeof systemSettings.$inferSelect

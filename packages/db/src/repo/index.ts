@@ -15,6 +15,9 @@ import { SignalRepository } from './signal.repo.js'
 import { UserRepository } from './user.repo.js'
 import { SessionRepository } from './session.repo.js'
 import { InviteLinkRepository } from './invite-link.repo.js'
+import { DepartmentRepository } from './department.repo.js'
+import { RoleRepository } from './role.repo.js'
+import { SystemSettingRepository } from './system-setting.repo.js'
 
 export interface Repositories {
   workspaces: WorkspaceRepository
@@ -33,6 +36,9 @@ export interface Repositories {
   users: UserRepository
   sessions: SessionRepository
   inviteLinks: InviteLinkRepository
+  departments: DepartmentRepository
+  roles: RoleRepository
+  systemSettings: SystemSettingRepository
 }
 
 export function createRepositories(db: Db): Repositories {
@@ -53,6 +59,9 @@ export function createRepositories(db: Db): Repositories {
     users: new UserRepository(db),
     sessions: new SessionRepository(db),
     inviteLinks: new InviteLinkRepository(db),
+    departments: new DepartmentRepository(db),
+    roles: new RoleRepository(db),
+    systemSettings: new SystemSettingRepository(db),
   }
 }
 
@@ -75,6 +84,9 @@ export { SignalRepository } from './signal.repo.js'
 export { UserRepository } from './user.repo.js'
 export { SessionRepository } from './session.repo.js'
 export { InviteLinkRepository } from './invite-link.repo.js'
+export { DepartmentRepository } from './department.repo.js'
+export { RoleRepository, parseRolePermissions } from './role.repo.js'
+export { SystemSettingRepository } from './system-setting.repo.js'
 export type {
   MessageReactionCounts,
   PersonaTotals,

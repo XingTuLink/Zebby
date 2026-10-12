@@ -2,28 +2,35 @@ import {
   messagePayloadSchema,
   roomSettingsSchema,
   summaryBodySchema,
+  type AdminAccount,
+  type AdminRoom,
   type AuthUser,
   type BoardItemDto,
   type DecisionDto,
+  type Department,
   type InviteLink,
   type MessageDto,
   type MessagePayload,
   type ModelConfig,
   type Persona,
   type Profile,
+  type Role,
   type RoomDto,
   type RoomMemberDto,
   type RoomSummaryDto,
   type SummaryVersionDto,
 } from '@zebby/shared'
+import { parseRolePermissions } from '@zebby/db'
 import type {
   BoardItemRow,
   DecisionRow,
+  DepartmentRow,
   InviteLinkRow,
   MessageRow,
   ModelConfigRow,
   PersonaRow,
   Repositories,
+  RoleRow,
   RoomMemberRow,
   RoomRow,
   SummaryVersionRow,
@@ -111,6 +118,7 @@ export function toRoomDto(row: RoomRow): RoomDto {
     budgetCost: row.budgetCost,
     maxRounds: row.maxRounds,
     settings: parseRoomSettings(row.settingsJson),
+    departmentId: row.departmentId,
     createdBy: row.createdBy,
     createdAt: row.createdAt.getTime(),
     closedAt: row.closedAt ? row.closedAt.getTime() : null,
@@ -125,6 +133,7 @@ export function toRoomSummaryDto(row: RoomRow): RoomSummaryDto {
     mode: row.mode,
     template: (row.template as RoomSummaryDto['template']) ?? null,
     status: row.status,
+    departmentId: row.departmentId,
     createdAt: row.createdAt.getTime(),
     closedAt: row.closedAt ? row.closedAt.getTime() : null,
   }
@@ -278,5 +287,54 @@ export function toInviteLinkDto(
     revokedAt: row.revokedAt ? row.revokedAt.getTime() : null,
     createdBy: row.createdBy,
     createdAt: row.createdAt.getTime(),
+  }
+}
+
+/* ------------------------------- 管理后台 ------------------------------- */
+
+/** 后台账号投影：展示名取自资料行、角色取所挂角色 id 列表 */
+export function toAdminAccountDto(repos: Repositories, row: UserRow): AdminAccount {
+  return {
+    id: row.id,
+    username: row.username,
+    displayName: repos.userProfiles.upsert(row.id).displayName,
+    orgRole: row.orgRole,
+    status: row.status,
+    departmentId: row.departmentId,
+    roleIds: repos.roles.listByUser(row.id).map((r) => r.id),
+    createdAt: row.createdAt.getTime(),
+  }
+}
+
+export function toDepartmentDto(row: DepartmentRow): Department {
+  return {
+    id: row.id,
+    name: row.name,
+    parentId: row.parentId,
+    sortOrder: row.sortOrder,
+    createdAt: row.createdAt.getTime(),
+  }
+}
+
+export function toRoleDto(row: RoleRow): Role {
+  return {
+    id: row.id,
+    name: row.name,
+    isBuiltin: row.isBuiltin,
+    permissions: parseRolePermissions(row.permissionsJson),
+    createdAt: row.createdAt.getTime(),
+  }
+}
+
+export function toAdminRoomDto(row: RoomRow): AdminRoom {
+  return {
+    id: row.id,
+    title: row.title,
+    mode: row.mode,
+    status: row.status,
+    departmentId: row.departmentId,
+    createdBy: row.createdBy,
+    createdAt: row.createdAt.getTime(),
+    closedAt: row.closedAt ? row.closedAt.getTime() : null,
   }
 }

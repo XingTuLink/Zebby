@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import type { Hono } from 'hono'
 import {
+  INVITE_TTL_MAX_MINUTES,
+  INVITE_TTL_MIN_MINUTES,
   inviteLinkCreateSchema,
   invitePreviewSchema,
   joinInviteRequestSchema,
@@ -18,11 +20,6 @@ import {
 } from '../auth/session.js'
 import { inviteRejectReason, requireRoomHost } from '../domain/access.js'
 import { toInviteLinkDto, toRoomDto, toRoomMemberDto } from '../serializers.js'
-
-/** ttl 链接有效期缺省与钳制区间（分钟） */
-const TTL_DEFAULT_MINUTES = 1440
-const TTL_MIN_MINUTES = 5
-const TTL_MAX_MINUTES = 10080
 
 const clamp = (n: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, n))
 
@@ -47,18 +44,17 @@ export function registerInviteRoutes(
     }
     const now = new Date()
     const token = newSessionToken()
+    // 未手填 ttl 时取系统配置缺省，再统一钳制到允许区间
+    const ttlMinutes = clamp(
+      parsed.data.ttlMinutes ?? repos.systemSettings.get('invite.defaultTtlMinutes'),
+      INVITE_TTL_MIN_MINUTES,
+      INVITE_TTL_MAX_MINUTES,
+    )
     const row = repos.inviteLinks.create({
       roomId: room.id,
       tokenHash: hashSessionToken(token),
       kind: parsed.data.kind,
-      expiresAt:
-        parsed.data.kind === 'ttl'
-          ? new Date(
-              now.getTime() +
-                clamp(parsed.data.ttlMinutes ?? TTL_DEFAULT_MINUTES, TTL_MIN_MINUTES, TTL_MAX_MINUTES) *
-                  60_000,
-            )
-          : null,
+      expiresAt: parsed.data.kind === 'ttl' ? new Date(now.getTime() + ttlMinutes * 60_000) : null,
       usedBy: null,
       revokedAt: null,
       createdBy: requireUserId(c),

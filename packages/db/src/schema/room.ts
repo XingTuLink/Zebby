@@ -1,6 +1,7 @@
 import { sqliteTable, text, integer, real, index } from 'drizzle-orm/sqlite-core'
 import type { RoomMode, RoomStatus } from '@zebby/shared'
 import { workspaces } from './workspace.js'
+import { departments } from './org.js'
 import { personas } from './model.js'
 
 export const rooms = sqliteTable('rooms', {
@@ -31,6 +32,8 @@ export const rooms = sqliteTable('rooms', {
   settingsJson: text('settings_json').notNull().default('{}'),
   /** 当前生效摘要版本指针，原子切换 */
   currentSummaryVersionId: text('current_summary_version_id'),
+  /** 归属部门：为空即不限定，全组织账号均可见 */
+  departmentId: text('department_id').references(() => departments.id),
   createdBy: text('created_by').notNull(),
   createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
   closedAt: integer('closed_at', { mode: 'timestamp_ms' }),

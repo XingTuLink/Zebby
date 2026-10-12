@@ -55,6 +55,8 @@ export const roomDtoSchema = z.object({
   budgetCost: z.number().nonnegative().nullable(),
   maxRounds: z.number().int().positive().nullable(),
   settings: roomSettingsSchema,
+  /** 归属部门：null=不限定，全组织账号均可见 */
+  departmentId: z.string().nullable(),
   createdBy: z.string(),
   createdAt: z.number().int(),
   closedAt: z.number().int().nullable(),
@@ -69,6 +71,7 @@ export const roomSummaryDtoSchema = roomDtoSchema.pick({
   mode: true,
   template: true,
   status: true,
+  departmentId: true,
   createdAt: true,
   closedAt: true,
 })
@@ -106,6 +109,8 @@ export const roomCreateSchema = z
     budgetCost: z.number().positive().nullable().optional(),
     maxRounds: z.number().int().positive().nullable().optional(),
     settings: roomSettingsSchema.optional(),
+    /** 归属部门：缺省/null=全组织可见；非空必须是已存在部门 id */
+    departmentId: z.string().min(1).nullable().optional(),
   })
   .strict()
 export type RoomCreate = z.infer<typeof roomCreateSchema>

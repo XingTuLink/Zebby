@@ -29,3 +29,8 @@ export function ensureAuthBootstrap(repos: Repositories): void {
     })
   }
 }
+
+/** 幂等补齐内置角色（admin / member）：已存在同名行原样保留，不覆盖后台调过的权限 */
+export function ensureOrgBootstrap(repos: Repositories): void {
+  repos.roles.ensureBuiltinRoles()
+}

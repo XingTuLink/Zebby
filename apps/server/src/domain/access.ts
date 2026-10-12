@@ -1,6 +1,13 @@
 import type { Context, MiddlewareHandler } from 'hono'
-import type { InviteLinkRow, Repositories, RoomMemberRow, RoomRow, UserRow } from '@zebby/db'
-import type { InviteRejectReason, SessionKind } from '@zebby/shared'
+import type {
+  InviteLinkRow,
+  Repositories,
+  RoomMemberRow,
+  RoomRow,
+  SessionRow,
+  UserRow,
+} from '@zebby/db'
+import type { InviteRejectReason, PermissionKey, SessionKind } from '@zebby/shared'
 import { ResponseError } from '../http.js'
 import { requireUser, type AuthVariables } from '../auth/middleware.js'
 
@@ -8,6 +15,69 @@ type AuthContext = Context<{ Variables: AuthVariables }>
 
 /** 房间级身份：房主 > 在席成员 > 临时访客 > 无 */
 export type RoomRole = 'host' | 'member' | 'visitor' | 'none'
+
+/**
+ * 账号对单房的可见判定：组织管理员全量；无归属房间全组织可见；
+ * 其余按部门精确匹配（不沿部门树继承）；房主与在席账号始终可见自己在席的房间。
+ */
+function accountRoomVisible(
+  repos: Repositories,
+  room: RoomRow,
+  user: UserRow,
+  seatedRoomIds?: ReadonlySet<string>,
+): boolean {
+  if (user.orgRole === 'admin') return true
+  if (room.createdBy === user.id) return true
+  if (room.departmentId === null) return true
+  if (room.departmentId === user.departmentId) return true
+  const seated = seatedRoomIds ?? new Set(repos.roomMembers.listActiveRoomIdsByUser(user.id))
+  return seated.has(room.id)
+}
+
+/** 会话对房间是否可见：访客仅其绑定房间，账号按部门与在席关系判定 */
+export function canSeeRoom(
+  repos: Repositories,
+  room: RoomRow,
+  session: SessionRow,
+  user: UserRow | null,
+): boolean {
+  if (session.kind === 'visitor') return session.roomId === room.id
+  if (!user || user.status !== 'active') return false
+  return accountRoomVisible(repos, room, user)
+}
+
+/** 列表批量过滤：账号在席房间只查一次；无有效账号返回空表 */
+export function filterVisibleRooms(
+  repos: Repositories,
+  rooms: RoomRow[],
+  session: SessionRow,
+  user: UserRow | null,
+): RoomRow[] {
+  if (session.kind === 'visitor') {
+    return rooms.filter((r) => r.id === session.roomId)
+  }
+  if (!user || user.status !== 'active') return []
+  const seated = new Set(repos.roomMembers.listActiveRoomIdsByUser(user.id))
+  return rooms.filter((r) => accountRoomVisible(repos, r, user, seated))
+}
+
+/**
+ * 房间存在性与可见范围统一闸：房间不存在或不可见一律 404，
+ * 不向前端暴露房间是否存在。访客越界由前置的 visitorRoomScope 判 403。
+ */
+export function requireRoomVisible(
+  repos: Repositories,
+): MiddlewareHandler<{ Variables: AuthVariables }> {
+  return async (c, next) => {
+    const session = c.get('session')
+    const roomId = c.req.param('id')
+    const room = roomId ? repos.rooms.get(roomId) : null
+    if (!session || !room || !canSeeRoom(repos, room, session, c.get('user'))) {
+      throw new ResponseError(404, 'not_found', 'error.notFound')
+    }
+    await next()
+  }
+}
 
 /** 当前请求在本室的身份；无会话、非本室访客、无席位账号一律 none */
 export function roomRoleOf(repos: Repositories, room: RoomRow, c: AuthContext): RoomRole {
@@ -84,6 +154,26 @@ export function requireAccountUser(c: AuthContext): UserRow {
   if (!session) throw new ResponseError(401, 'unauthorized', 'auth.unauthorized')
   if (session.kind !== 'account') throw new ResponseError(403, 'forbidden', 'auth.forbidden')
   return requireUser(c)
+}
+
+/** 账号权限点判定：组织角色 admin 短路为全量，其余取所挂角色的权限并集 */
+export function hasPermission(repos: Repositories, user: UserRow, key: PermissionKey): boolean {
+  if (user.orgRole === 'admin') return true
+  return repos.roles.permissionsOfUser(user.id).includes(key)
+}
+
+/** 权限点闸：访客 403、无账号 401、权限不足 403 */
+export function requirePermission(
+  repos: Repositories,
+  key: PermissionKey,
+): MiddlewareHandler<{ Variables: AuthVariables }> {
+  return async (c, next) => {
+    const user = requireAccountUser(c)
+    if (!hasPermission(repos, user, key)) {
+      throw new ResponseError(403, 'forbidden', 'auth.forbidden')
+    }
+    await next()
+  }
 }
 
 /** 组织级资源（资料 / 模型配置 / 分身库）的账号闸 */

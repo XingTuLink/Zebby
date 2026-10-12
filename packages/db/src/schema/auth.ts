@@ -1,6 +1,7 @@
 import { sqliteTable, text, integer, index, uniqueIndex } from 'drizzle-orm/sqlite-core'
 import type { InviteLinkKind, OrgRole, SessionKind, UserStatus } from '@zebby/shared'
 import { userProfiles } from './workspace.js'
+import { departments } from './org.js'
 import { rooms, roomMembers } from './room.js'
 
 /** 账号：id 与资料行 1:1，密码为空表示尚未设置（首启引导账号） */
@@ -18,9 +19,11 @@ export const users = sqliteTable(
       .$type<UserStatus>()
       .notNull()
       .default('active'),
+    /** 所属部门：可空即未分配，不参与权限，仅决定可见房间范围 */
+    departmentId: text('department_id').references(() => departments.id),
     createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
   },
-  (t) => [uniqueIndex('users_username_uq').on(t.username)],
+  (t) => [uniqueIndex('users_username_uq').on(t.username), index('users_department_idx').on(t.departmentId)],
 )
 
 /** 会话：主键为随机 token 的 sha256，账号会话与访客会话共用 */

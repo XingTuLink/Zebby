@@ -2,10 +2,10 @@ import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { MessagesSquare, Plus } from 'lucide-react'
+import { Building2, MessagesSquare, Plus } from 'lucide-react'
 import { DISCUSSION_TEMPLATES, DISCUSSION_TEMPLATE_IDS } from '@zebby/prompts'
 import type { TemplateRoleSpec } from '@zebby/prompts'
-import type { ModelConfig, Persona, RoomTemplate, SeatRole } from '@zebby/shared'
+import type { Department, ModelConfig, Persona, RoomTemplate, SeatRole } from '@zebby/shared'
 import { api, ApiError } from '../lib/api.js'
 import { PageHeader } from '../App.js'
 import { Badge, Button, EmptyState, Field, Input, Modal } from '../components/ui.js'
@@ -19,6 +19,8 @@ interface RoomLimits {
   budgetTokens?: number
   maxDurationMinutes?: number
 }
+/** 空串表示不归属部门（全组织可见） */
+type DepartmentSelection = string
 /** 模板角色行：复用已有分身，或用模型配置新建分身并写入角色卡 */
 interface RosterEntry {
   personaName: string
@@ -47,6 +49,10 @@ export function RoomsPage() {
   const roomsQuery = useQuery({ queryKey: ['rooms'], queryFn: api.listRooms })
   const personasQuery = useQuery({ queryKey: ['personas'], queryFn: api.listPersonas })
   const modelsQuery = useQuery({ queryKey: ['model-configs'], queryFn: api.listModels })
+  const departmentsQuery = useQuery({ queryKey: ['departments'], queryFn: api.listDepartments })
+  const departments = departmentsQuery.data?.departments ?? []
+  const departmentNameOf = (id: string | null) =>
+    id ? departments.find((d) => d.id === id)?.name ?? null : null
 
   const createMutation = useMutation({
     mutationFn: (input: {
@@ -57,6 +63,7 @@ export function RoomsPage() {
       limits?: RoomLimits
       template: RoomTemplate | null
       roster: RosterEntry[]
+      departmentId: string | null
     }) =>
       createRoomWithRoster(input),
     onSuccess: (detail) => {
@@ -108,9 +115,13 @@ export function RoomsPage() {
                   )}
                 </span>
               </div>
-              <span className="text-xs text-tertiary">
-                {new Date(room.createdAt).toLocaleString()}
-              </span>
+              <div className="flex items-center gap-3 text-xs text-tertiary">
+                <span>{new Date(room.createdAt).toLocaleString()}</span>
+                <span className="flex items-center gap-1">
+                  <Building2 size={12} strokeWidth={1.5} />
+                  {departmentNameOf(room.departmentId) ?? t('rooms.departmentAll')}
+                </span>
+              </div>
             </button>
           ))}
         </div>
@@ -132,9 +143,19 @@ export function RoomsPage() {
         busy={createMutation.isPending}
         personas={personasQuery.data ?? []}
         models={(modelsQuery.data ?? []).filter((m) => m.enabled !== false)}
+        departments={departments}
         onClose={() => setCreating(false)}
-        onSubmit={(title, mode, personaIds, seatRoles, limits, template, roster) =>
-          createMutation.mutate({ title, mode, personaIds, seatRoles, limits, template, roster })
+        onSubmit={(title, mode, personaIds, seatRoles, limits, template, roster, departmentId) =>
+          createMutation.mutate({
+            title,
+            mode,
+            personaIds,
+            seatRoles,
+            limits,
+            template,
+            roster,
+            departmentId,
+          })
         }
         errorKey={
           createMutation.error instanceof ApiError ? createMutation.error.messageKey : null
@@ -153,6 +174,7 @@ async function createRoomWithRoster(input: {
   limits?: RoomLimits
   template: RoomTemplate | null
   roster: RosterEntry[]
+  departmentId: string | null
 }) {
   const personaIds = [...input.personaIds]
   for (const entry of input.roster) {
@@ -174,6 +196,7 @@ async function createRoomWithRoster(input: {
     mode: input.mode,
     personaIds,
     template: input.template,
+    departmentId: input.departmentId,
     ...(input.mode === 'meeting' ? { seatRoles: input.seatRoles } : {}),
     ...(input.mode === 'meeting' && input.limits?.maxRounds
       ? { maxRounds: input.limits.maxRounds }
@@ -192,6 +215,7 @@ function NewRoomModal({
   busy,
   personas,
   models,
+  departments,
   onClose,
   onSubmit,
   errorKey,
@@ -200,6 +224,7 @@ function NewRoomModal({
   busy: boolean
   personas: Persona[]
   models: ModelConfig[]
+  departments: Department[]
   onClose: () => void
   onSubmit: (
     title: string,
@@ -209,6 +234,7 @@ function NewRoomModal({
     limits: RoomLimits,
     template: RoomTemplate | null,
     roster: RosterEntry[],
+    departmentId: string | null,
   ) => void
   errorKey: string | null
 }) {
@@ -223,6 +249,7 @@ function NewRoomModal({
   const [templateId, setTemplateId] = useState<RoomTemplate | null>(null)
   const [benben, setBenben] = useState(false)
   const [roster, setRoster] = useState<RosterRow[]>([])
+  const [departmentId, setDepartmentId] = useState<DepartmentSelection>('')
   /** 当前由模板自动选中的复用分身 id，切模板时据此回收选中态 */
   const managedIdsRef = useRef<Set<string>>(new Set())
 
@@ -237,6 +264,7 @@ function NewRoomModal({
     setTemplateId(null)
     setBenben(false)
     setRoster([])
+    setDepartmentId('')
     managedIdsRef.current = new Set()
   }
   useEffect(() => {
@@ -361,6 +389,7 @@ function NewRoomModal({
         reusePersonaId: r.reusePersonaId,
         modelConfigId: r.modelConfigId,
       })),
+      departmentId || null,
     )
   }
 
@@ -451,6 +480,20 @@ function NewRoomModal({
               )
             })}
           </div>
+        </Field>
+        <Field label={t('rooms.departmentLabel')} hint={t('rooms.departmentHint')}>
+          <select
+            value={departmentId}
+            onChange={(e) => setDepartmentId(e.target.value)}
+            className="w-full rounded-tag border border-line bg-surface px-2 py-1.5 text-[13px] text-content outline-none focus:border-accent"
+          >
+            <option value="">{t('rooms.departmentAll')}</option>
+            {departments.map((d) => (
+              <option key={d.id} value={d.id}>
+                {d.name}
+              </option>
+            ))}
+          </select>
         </Field>
         {mode === 'meeting' ? (
           <Field label={t('rooms.templateLabel')}>
