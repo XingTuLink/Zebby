@@ -11,21 +11,39 @@ import {
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
+  ShieldCheck,
   Sun,
   UserRound,
   Users,
 } from 'lucide-react'
+import type { PermissionKey } from '@zebby/shared'
 import { LANGS, LANG_LABELS } from './i18n/index.js'
 import { api } from './lib/api.js'
-import { AUTH_QUERY_KEY, useAuthStatus } from './lib/auth.js'
+import { AUTH_QUERY_KEY, hasPermission, useAuthStatus } from './lib/auth.js'
 import { useThemeMode, type ThemeMode } from './lib/theme.js'
 import { cn, Select } from './components/ui.js'
 
-const NAV = [
-  { to: '/', icon: MessagesSquare, key: 'nav.rooms' as const, end: true },
-  { to: '/settings/profile', icon: UserRound, key: 'nav.profile' as const, end: false },
-  { to: '/settings/models', icon: Cpu, key: 'nav.models' as const, end: false },
-  { to: '/settings/personas', icon: Users, key: 'nav.personas' as const, end: false },
+interface NavItem {
+  to: string
+  icon: typeof MessagesSquare
+  key: string
+  end: boolean
+  /** 任一权限点命中即显示；缺省对所有账号可见 */
+  anyPerm?: PermissionKey[]
+}
+
+const NAV: NavItem[] = [
+  { to: '/', icon: MessagesSquare, key: 'nav.rooms', end: true },
+  { to: '/settings/profile', icon: UserRound, key: 'nav.profile', end: false },
+  { to: '/settings/models', icon: Cpu, key: 'nav.models', end: false },
+  { to: '/settings/personas', icon: Users, key: 'nav.personas', end: false },
+  {
+    to: '/admin',
+    icon: ShieldCheck,
+    key: 'nav.admin',
+    end: false,
+    anyPerm: ['admin.accounts', 'admin.org', 'admin.settings'],
+  },
 ]
 
 const THEME_MODES: ThemeMode[] = ['system', 'light', 'dark']
@@ -208,7 +226,10 @@ export function App() {
 
         {isVisitor ? null : (
           <nav className="flex flex-col gap-0.5">
-            {NAV.map(({ to, icon: Icon, key, end }) => (
+            {NAV.filter(
+              (item) =>
+                !item.anyPerm || item.anyPerm.some((perm) => hasPermission(auth, perm)),
+            ).map(({ to, icon: Icon, key, end }) => (
               <NavLink
                 key={to}
                 to={to}

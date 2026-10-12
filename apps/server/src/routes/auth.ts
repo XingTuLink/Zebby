@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import type { Hono } from 'hono'
 import {
+  ALL_PERMISSION_KEYS,
   authStatusResponseSchema,
   loginRequestSchema,
   registerRequestSchema,
   setupRequestSchema,
+  type PermissionKey,
 } from '@zebby/shared'
 import type { Repositories } from '@zebby/db'
 import { ResponseError, errorEnvelope, mapConstraint, readJson } from '../http.js'
@@ -28,6 +30,12 @@ export function registerAuthRoutes(
     const needsSetup = repos.users.list().every((u) => u.passwordHash === null)
     const user = c.get('user')
     const session = c.get('session')
+    const permissions: PermissionKey[] =
+      !user || session?.kind !== 'account'
+        ? []
+        : user.orgRole === 'admin'
+          ? [...ALL_PERMISSION_KEYS]
+          : repos.roles.permissionsOfUser(user.id)
     return c.json(
       authStatusResponseSchema.parse({
         needsSetup,
@@ -36,6 +44,7 @@ export function registerAuthRoutes(
         sessionKind: session?.kind ?? null,
         roomId: session?.kind === 'visitor' ? session.roomId : null,
         selfServeRegistrationEnabled: repos.systemSettings.get('registration.selfServeEnabled'),
+        permissions,
       }),
     )
   })

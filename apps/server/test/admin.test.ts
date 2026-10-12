@@ -154,6 +154,46 @@ describe('管理后台 · 鉴权与权限点', () => {
     ).toBe(201)
     expect((await get(app, '/api/admin/accounts', `zebby_session=${member}`)).status).toBe(403)
   })
+
+  test('/api/auth/status 回传生效权限点：admin 全量、成员取角色并集、访客与无会话为空', async () => {
+    const { app, repos } = setup()
+
+    const status = async (cookie?: string): Promise<{ permissions: string[] }> => {
+      const res = await app.request(
+        '/api/auth/status',
+        cookie ? { headers: { cookie } } : {},
+      )
+      return (await res.json()) as { permissions: string[] }
+    }
+
+    const admin = seedAccountSession(repos, 'boss')
+    expect((await status(`zebby_session=${admin}`)).permissions).toEqual([
+      'room.create',
+      'room.invite',
+      'room.export',
+      'admin.accounts',
+      'admin.org',
+      'admin.settings',
+    ])
+
+    const bare = seedMember(repos, 'bare')
+    expect((await status(`zebby_session=${bare}`)).permissions).toEqual([])
+
+    const role = repos.roles.create({
+      name: '审计',
+      isBuiltin: false,
+      permissionsJson: JSON.stringify(['admin.accounts', 'admin.settings']),
+    })
+    const auditor = seedMember(repos, 'auditor', [role.id])
+    expect((await status(`zebby_session=${auditor}`)).permissions.sort()).toEqual([
+      'admin.accounts',
+      'admin.settings',
+    ])
+
+    const visitor = seedVisitorSession(repos)
+    expect((await status(`zebby_session=${visitor}`)).permissions).toEqual([])
+    expect((await status()).permissions).toEqual([])
+  })
 })
 
 describe('管理后台 · 账号', () => {

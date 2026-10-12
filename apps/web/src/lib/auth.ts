@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import type { AuthStatusResponse } from '@zebby/shared'
+import type { AuthStatusResponse, PermissionKey } from '@zebby/shared'
 import { api } from './api.js'
 
 /** 会话状态查询键：登录/登出/访客进场后 invalidate 即全局刷新 */
@@ -14,3 +14,12 @@ export function useAuthStatus() {
     retry: false,
   })
 }
+
+/** 当前账号是否持有某权限点（orgRole=admin 在后端已短路展开为全量） */
+export function hasPermission(
+  auth: AuthStatusResponse | undefined,
+  key: PermissionKey,
+): boolean {
+  return auth?.permissions.includes(key) ?? false
+}
+

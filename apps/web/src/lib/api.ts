@@ -1,7 +1,22 @@
 import type {
+  AdminAccount,
+  AdminAccountCreateRequest,
+  AdminAccountListResponse,
+  AdminAccountPatchRequest,
+  AdminPasswordResetRequest,
+  AdminRoomListResponse,
   AuthStatusResponse,
   AuthUser,
   AvatarAsset,
+  Department,
+  DepartmentCreateRequest,
+  DepartmentPatchRequest,
+  Role,
+  RoleCreateRequest,
+  RoleListResponse,
+  RolePatchRequest,
+  SystemSettingsPatchRequest,
+  SystemSettingsResponse,
   BoardCreateRequest,
   BoardItemDto,
   BoardPatchRequest,
@@ -166,6 +181,57 @@ export const api = {
   },
 
   listDepartments: () => request<DepartmentListResponse>('/api/departments'),
+
+  /* ------------------------------ 管理后台 /api/admin ------------------------------ */
+
+  listAdminAccounts: () => request<AdminAccountListResponse>('/api/admin/accounts'),
+  createAdminAccount: (input: AdminAccountCreateRequest) =>
+    request<AdminAccount>('/api/admin/accounts', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  patchAdminAccount: (id: string, patch: AdminAccountPatchRequest) =>
+    request<AdminAccount>(`/api/admin/accounts/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+  resetAdminPassword: (id: string, input: AdminPasswordResetRequest) =>
+    request<AdminAccount>(`/api/admin/accounts/${id}/password`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  createDepartment: (input: DepartmentCreateRequest) =>
+    request<Department>('/api/admin/departments', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  patchDepartment: (id: string, patch: DepartmentPatchRequest) =>
+    request<Department>(`/api/admin/departments/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+  deleteDepartment: (id: string) =>
+    request<void>(`/api/admin/departments/${id}`, { method: 'DELETE' }),
+
+  listRoles: () => request<RoleListResponse>('/api/admin/roles'),
+  createRole: (input: RoleCreateRequest) =>
+    request<Role>('/api/admin/roles', { method: 'POST', body: JSON.stringify(input) }),
+  patchRole: (id: string, patch: RolePatchRequest) =>
+    request<Role>(`/api/admin/roles/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+  deleteRole: (id: string) => request<void>(`/api/admin/roles/${id}`, { method: 'DELETE' }),
+
+  listAdminRooms: () => request<AdminRoomListResponse>('/api/admin/rooms'),
+
+  getAdminSettings: () => request<SystemSettingsResponse>('/api/admin/settings'),
+  putAdminSettings: (patch: SystemSettingsPatchRequest) =>
+    request<SystemSettingsResponse>('/api/admin/settings', {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    }),
 
   listRooms: () => request<RoomList>('/api/rooms'),
   createRoom: (input: RoomCreate) =>

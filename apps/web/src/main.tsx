@@ -15,6 +15,13 @@ import { RoomPage } from './pages/RoomPage.js'
 import { SetupPage } from './pages/SetupPage.js'
 import { LoginPage } from './pages/LoginPage.js'
 import { InvitePage } from './pages/InvitePage.js'
+import { AdminIndex, AdminShell } from './pages/admin/AdminShell.js'
+import { AdminAccountsPage } from './pages/admin/AdminAccountsPage.js'
+import { AdminDepartmentsPage } from './pages/admin/AdminDepartmentsPage.js'
+import { AdminRolesPage } from './pages/admin/AdminRolesPage.js'
+import { AdminRoomsPage } from './pages/admin/AdminRoomsPage.js'
+import { AdminSettingsPage } from './pages/admin/AdminSettingsPage.js'
+import { RequirePerm } from './pages/admin/common.js'
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -40,6 +47,49 @@ createRoot(document.getElementById('root')!).render(
               <Route path="/settings/profile" element={<ProfilePage />} />
               <Route path="/settings/models" element={<ModelsPage />} />
               <Route path="/settings/personas" element={<PersonasPage />} />
+              <Route path="/admin" element={<AdminShell />}>
+                <Route index element={<AdminIndex />} />
+                <Route
+                  path="accounts"
+                  element={
+                    <RequirePerm perm="admin.accounts">
+                      <AdminAccountsPage />
+                    </RequirePerm>
+                  }
+                />
+                <Route
+                  path="departments"
+                  element={
+                    <RequirePerm perm="admin.org">
+                      <AdminDepartmentsPage />
+                    </RequirePerm>
+                  }
+                />
+                <Route
+                  path="roles"
+                  element={
+                    <RequirePerm perm="admin.org">
+                      <AdminRolesPage />
+                    </RequirePerm>
+                  }
+                />
+                <Route
+                  path="rooms"
+                  element={
+                    <RequirePerm perm="admin.org">
+                      <AdminRoomsPage />
+                    </RequirePerm>
+                  }
+                />
+                <Route
+                  path="settings"
+                  element={
+                    <RequirePerm perm="admin.settings">
+                      <AdminSettingsPage />
+                    </RequirePerm>
+                  }
+                />
+              </Route>
             </Route>
           </Route>
           <Route path="*" element={<Navigate to="/" replace />} />

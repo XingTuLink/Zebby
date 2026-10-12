@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { orgRoleSchema, sessionKindSchema } from './enums.js'
 import { NAME_MAX } from './settings.js'
+import { permissionKeySchema } from './org.js'
 
 /** 账号对外投影：只含身份与角色，绝不携带任何凭据字段 */
 export const authUserSchema = z.object({
@@ -51,5 +52,7 @@ export const authStatusResponseSchema = z.object({
   roomId: z.string().nullable(),
   /** 自助注册是否开启（系统配置 registration.selfServeEnabled） */
   selfServeRegistrationEnabled: z.boolean(),
+  /** 当前账号生效权限点并集（admin 短路为全量）；访客与无会话为空数组 */
+  permissions: z.array(permissionKeySchema),
 })
 export type AuthStatusResponse = z.infer<typeof authStatusResponseSchema>
