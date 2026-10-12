@@ -49,8 +49,11 @@ export function RoomsPage() {
   const roomsQuery = useQuery({ queryKey: ['rooms'], queryFn: api.listRooms })
   const personasQuery = useQuery({ queryKey: ['personas'], queryFn: api.listPersonas })
   const modelsQuery = useQuery({ queryKey: ['model-configs'], queryFn: api.listModels })
-  const departmentsQuery = useQuery({ queryKey: ['departments'], queryFn: api.listDepartments })
-  const departments = departmentsQuery.data?.departments ?? []
+  const departmentsQuery = useQuery({
+    queryKey: ['departments'],
+    queryFn: async () => (await api.listDepartments()).departments,
+  })
+  const departments = departmentsQuery.data ?? []
   const departmentNameOf = (id: string | null) =>
     id ? departments.find((d) => d.id === id)?.name ?? null : null
 

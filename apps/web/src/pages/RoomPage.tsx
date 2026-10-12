@@ -108,13 +108,13 @@ export function RoomPage() {
   // 部门简表仅账号可读，用于展示房间归属；访客不展示
   const departmentsQuery = useQuery({
     queryKey: ['departments'],
-    queryFn: api.listDepartments,
+    queryFn: async () => (await api.listDepartments()).departments,
     enabled: !isVisitor,
   })
   const departmentLabel =
     !isVisitor && room
       ? room.departmentId
-        ? departmentsQuery.data?.departments.find((d) => d.id === room.departmentId)?.name ??
+        ? departmentsQuery.data?.find((d) => d.id === room.departmentId)?.name ??
           null
         : t('rooms.departmentAll')
       : null
