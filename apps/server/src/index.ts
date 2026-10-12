@@ -33,10 +33,47 @@ const repoRoot = join(here, '..', '..', '..')
  */
 const isStandalone = process.env.ZEBBY_COMPILED === '1'
 const appDir = isStandalone ? dirname(process.execPath) : repoRoot
-const webDist = isStandalone
-  ? join(appDir, 'web', 'dist')
-  : join(repoRoot, 'apps', 'web', 'dist')
-const dataDir = process.env.ZEBBY_DATA_DIR ?? join(appDir, 'data')
+/**
+ * 去掉 Windows 扩展长度路径前缀（\\?\ 或 \\?\UNC\）。
+ * 桌面壳经环境变量传入的资源目录可能带该前缀，而迁移库等下游会以正斜杠拼接子路径；
+ * 逐字路径不归一化斜杠，混用会 ENOENT，故在入口处统一还原为普通路径。
+ */
+const plainPath = (p: string): string => {
+  if (p.startsWith('\\\\?\\UNC\\')) return `\\\\${p.slice('\\\\?\\UNC\\'.length)}`
+  if (p.startsWith('\\\\?\\')) return p.slice(4)
+  return p
+}
+/** 前端产物目录；桌面壳可经 ZEBBY_WEB_DIST 指向自身资源目录 */
+const webDist =
+  (process.env.ZEBBY_WEB_DIST ? plainPath(process.env.ZEBBY_WEB_DIST) : undefined) ??
+  (isStandalone ? join(appDir, 'web', 'dist') : join(repoRoot, 'apps', 'web', 'dist'))
+/** 迁移 SQL 目录；桌面壳可经 ZEBBY_MIGRATIONS_DIR 指向自身资源目录，开发态交由 @zebby/db 默认解析 */
+const migrationsDir = process.env.ZEBBY_MIGRATIONS_DIR
+  ? plainPath(process.env.ZEBBY_MIGRATIONS_DIR)
+  : isStandalone
+    ? join(appDir, 'migrations')
+    : undefined
+const dataDir = process.env.ZEBBY_DATA_DIR
+  ? plainPath(process.env.ZEBBY_DATA_DIR)
+  : join(appDir, 'data')
+
+/**
+ * 桌面壳以 sidecar 拉起时经 ZEBBY_PARENT_PID 传入壳进程号。
+ * 壳被强杀（未走优雅退出）不会回收子进程，这里轮询父进程存活自行了断，避免残留孤儿服务占用端口与数据库。
+ */
+const parentPid = Number.parseInt(process.env.ZEBBY_PARENT_PID ?? '', 10)
+if (Number.isInteger(parentPid) && parentPid > 0) {
+  const watchdog = setInterval(() => {
+    try {
+      process.kill(parentPid, 0)
+    } catch {
+      clearInterval(watchdog)
+      console.log('[zebby-server] 父进程已退出，服务自行终止')
+      process.exit(0)
+    }
+  }, 2000)
+  watchdog.unref()
+}
 
 const WS_ROOM_PREFIX = '/ws/room/'
 
@@ -55,7 +92,7 @@ async function main() {
   // 数据库（含自动迁移与迁移前备份）；分发包的迁移 SQL 随 exe 同级 migrations/ 分发
   const opened = openDatabase({
     path: join(dataDir, 'meet.db'),
-    migrationsFolder: isStandalone ? join(appDir, 'migrations') : undefined,
+    migrationsFolder: migrationsDir,
   })
   const repos = createRepositories(opened.db)
 
@@ -127,8 +164,9 @@ async function main() {
   if (port !== PREFERRED_PORT) {
     console.log(`[zebby-server] 提示：默认端口 ${PREFERRED_PORT} 被占用，已改用 ${port}`)
   }
-  // 绿色包双击启动后自动打开浏览器；开发态前端在 Vite 端口，不开
-  if (isStandalone) openBrowser(url)
+  // 绿色包双击启动后自动打开浏览器；开发态前端在 Vite 端口，不开；
+  // 被桌面壳以 sidecar 拉起时（ZEBBY_OPEN_BROWSER=0）由壳的 WebView 承载，不开系统浏览器
+  if (isStandalone && process.env.ZEBBY_OPEN_BROWSER !== '0') openBrowser(url)
 
   function listenWithFallback() {
     let lastError: unknown

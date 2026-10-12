@@ -27,6 +27,13 @@ bun-debug.log*
 .env.*
 !.env.example
 
+# 桌面壳（Tauri）：Rust 构建产物、生成 schema、sidecar 二进制（构建脚本产出）
+apps/desktop/src-tauri/target/
+apps/desktop/src-tauri/gen/schemas/
+apps/desktop/src-tauri/binaries/
+# 本机 cargo 镜像覆盖（各机网络环境不同，不入库）
+apps/desktop/.cargo/
+
 # 编辑器/系统
 .DS_Store
 Thumbs.db
