@@ -8,6 +8,10 @@ import { createRepositories, openDatabase, type OpenedDatabase } from '@zebby/db
 import { createApp } from '../src/app.js'
 import { ensureDefaults } from '../src/domain.js'
 import { RoomHub } from '../src/ws/room-channel.js'
+import { asAuthedApp, seedAccountSession, sessionCookieHeader } from './helpers/auth.js'
+
+/** 当前用例的 WS 会话 cookie 头，setup 时刷新 */
+let wsCookie = ''
 
 interface WsClient {
   ws: WebSocket
@@ -30,7 +34,9 @@ async function waitFor<T>(
 }
 
 function connect(port: number, roomId: string): WsClient {
-  const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/room/${roomId}`)
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/room/${roomId}`, {
+    headers: { cookie: wsCookie },
+  })
   const events: any[] = []
   ws.addEventListener('message', (e) => events.push(JSON.parse(e.data as string)))
   const closed = new Promise<{ code: number }>((resolve) => {
@@ -61,6 +67,9 @@ describe('房间 WS 频道', () => {
     hub = new RoomHub(repos)
     app = createApp({ repos, cipher, avatarsDir: tmpdir(), manager: hub.manager })
     ensureDefaults(repos)
+    const token = seedAccountSession(repos)
+    wsCookie = sessionCookieHeader(token)
+    app = asAuthedApp(app, token)
 
     const room = await app.request('/api/rooms', {
       method: 'POST',

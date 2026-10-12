@@ -21,7 +21,7 @@ afterEach(() => {
 })
 
 describe('迁移与连接惯例', () => {
-  test('WAL 与外键 pragma 生效，19 张业务表就位（不含 FTS 虚表与影子表）', () => {
+  test('WAL 与外键 pragma 生效，22 张业务表就位（不含 FTS 虚表与影子表）', () => {
     const mode = handle.raw.query('PRAGMA journal_mode').get() as { journal_mode: string }
     expect(mode.journal_mode.toLowerCase()).toBe('wal')
     const fk = handle.raw.query('PRAGMA foreign_keys').get() as { foreign_keys: number }
@@ -32,7 +32,7 @@ describe('迁移与连接惯例', () => {
         "SELECT count(*) AS c FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '__drizzle%' AND name NOT LIKE 'messages_fts%'",
       )
       .get() as { c: number }
-    expect(tables.c).toBe(19)
+    expect(tables.c).toBe(22)
 
     const fts = handle.raw
       .query("SELECT count(*) AS c FROM sqlite_master WHERE type='table' AND name = 'messages_fts'")
@@ -737,6 +737,146 @@ describe('DecisionRepository', () => {
     expect(repos.decisions.listByRoom(a.id).map((d) => d.id)).toEqual([da.id])
     expect(repos.decisions.listByRoom(b.id).map((d) => d.id)).toEqual([db.id])
     expect(repos.decisions.countObjections(db.id)).toBe(0)
+  })
+})
+
+describe('UserRepository', () => {
+  test('账号与资料同 id；用户名唯一；patch 更新角色与状态', () => {
+    const repos = createRepositories(handle.db)
+    repos.userProfiles.upsert('u1')
+    const user = repos.users.create({ id: 'u1', username: 'alice', passwordHash: 'hash' })
+    expect(user.orgRole).toBe('member')
+    expect(user.status).toBe('active')
+    expect(repos.users.get('u1')?.username).toBe('alice')
+    expect(repos.users.findByUsername('alice')?.id).toBe('u1')
+    expect(repos.users.findByUsername('nobody')).toBeNull()
+    expect(repos.users.count()).toBe(1)
+
+    repos.userProfiles.upsert('u2')
+    expect(() => repos.users.create({ id: 'u2', username: 'alice' })).toThrow(UniqueViolationError)
+
+    const patched = repos.users.patch('u1', { orgRole: 'admin', status: 'disabled' })
+    expect(patched?.orgRole).toBe('admin')
+    expect(patched?.status).toBe('disabled')
+    expect(repos.users.patch('missing', { orgRole: 'admin' })).toBeNull()
+  })
+
+  test('账号必须挂在同名资料行上，缺资料被外键拒绝', () => {
+    const repos = createRepositories(handle.db)
+    expect(() => repos.users.create({ id: 'ghost', username: 'ghost' })).toThrow(
+      ForeignKeyViolationError,
+    )
+  })
+})
+
+describe('SessionRepository', () => {
+  function makeAccount(repos: ReturnType<typeof createRepositories>, id = 'u1') {
+    repos.userProfiles.upsert(id)
+    return repos.users.create({ id, username: id, passwordHash: 'hash' })
+  }
+
+  test('账号会话建取/touch/revoke；撤销是软删除，行仍可查', () => {
+    const repos = createRepositories(handle.db)
+    makeAccount(repos)
+    const expires = new Date(Date.now() + 60_000)
+    repos.sessions.create({
+      id: 'tok-hash',
+      kind: 'account',
+      userId: 'u1',
+      expiresAt: expires,
+      lastSeenAt: new Date(0),
+      createdAt: new Date(0),
+    })
+    expect(repos.sessions.get('tok-hash')?.userId).toBe('u1')
+
+    const seen = repos.sessions.touch('tok-hash', new Date(5000))
+    expect(seen?.lastSeenAt.getTime()).toBe(5000)
+
+    expect(repos.sessions.revoke('tok-hash', new Date(6000))?.revokedAt?.getTime()).toBe(6000)
+    expect(repos.sessions.get('tok-hash')?.revokedAt).toBeInstanceOf(Date)
+  })
+
+  test('访客会话绑定房间与席位；revokeAllByUser 只撤销本用户会话', () => {
+    const repos = createRepositories(handle.db)
+    makeAccount(repos, 'u1')
+    makeAccount(repos, 'u2')
+    const ws = repos.workspaces.create({ name: '本地' })
+    const room = repos.rooms.create({
+      workspaceId: ws.id,
+      title: '室',
+      mode: 'free',
+      createdBy: 'u1',
+    })
+    const seat = repos.roomMembers.create({
+      roomId: room.id,
+      memberKind: 'human',
+      userId: null,
+      displayName: '访客',
+      isTempVisitor: true,
+      costOwnerKind: 'config',
+      costOwnerRef: '',
+    })
+    const expires = new Date(Date.now() + 60_000)
+    const base = { expiresAt: expires, lastSeenAt: new Date(0), createdAt: new Date(0) }
+    repos.sessions.create({ id: 'v1', kind: 'visitor', roomId: room.id, memberId: seat.id, ...base })
+    repos.sessions.create({ id: 'a1', kind: 'account', userId: 'u1', ...base })
+    repos.sessions.create({ id: 'a2', kind: 'account', userId: 'u2', ...base })
+
+    expect(repos.sessions.get('v1')?.memberId).toBe(seat.id)
+    expect(repos.sessions.revokeAllByUser('u1', new Date(9000))).toBe(1)
+    expect(repos.sessions.get('a1')?.revokedAt?.getTime()).toBe(9000)
+    expect(repos.sessions.get('a2')?.revokedAt).toBeNull()
+    expect(repos.sessions.get('v1')?.revokedAt).toBeNull()
+  })
+})
+
+describe('InviteLinkRepository', () => {
+  test('token 哈希唯一；按房间列出；一次性链接记使用席位；可作废', () => {
+    const repos = createRepositories(handle.db)
+    const ws = repos.workspaces.create({ name: '本地' })
+    const room = repos.rooms.create({
+      workspaceId: ws.id,
+      title: '室',
+      mode: 'free',
+      createdBy: 'u1',
+    })
+    const link = repos.inviteLinks.create({
+      roomId: room.id,
+      tokenHash: 'hash-a',
+      kind: 'one_time',
+      createdBy: 'u1',
+    })
+    expect(repos.inviteLinks.get(link.id)?.expiresAt).toBeNull()
+    expect(repos.inviteLinks.findByTokenHash('hash-a')?.id).toBe(link.id)
+    expect(repos.inviteLinks.findByTokenHash('nope')).toBeNull()
+
+    expect(() =>
+      repos.inviteLinks.create({
+        roomId: room.id,
+        tokenHash: 'hash-a',
+        kind: 'ttl',
+        createdBy: 'u1',
+      }),
+    ).toThrow(UniqueViolationError)
+
+    const ttl = repos.inviteLinks.create({
+      roomId: room.id,
+      tokenHash: 'hash-b',
+      kind: 'ttl',
+      expiresAt: new Date(Date.now() + 60_000),
+      createdBy: 'u1',
+    })
+    expect(repos.inviteLinks.listByRoom(room.id).map((l) => l.id)).toEqual([link.id, ttl.id])
+
+    expect(repos.inviteLinks.markUsed(link.id, 'seat-1')?.usedBy).toBe('seat-1')
+    expect(repos.inviteLinks.revoke(link.id)?.revokedAt).toBeInstanceOf(Date)
+  })
+
+  test('挂不存在的房间被外键拒绝', () => {
+    const repos = createRepositories(handle.db)
+    expect(() =>
+      repos.inviteLinks.create({ roomId: 'nope', tokenHash: 'h', kind: 'ttl', createdBy: 'u1' }),
+    ).toThrow(ForeignKeyViolationError)
   })
 })
 

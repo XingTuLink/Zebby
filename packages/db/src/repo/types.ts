@@ -12,6 +12,9 @@ import type {
   decisions,
   decisionObjections,
   personaTags,
+  users,
+  sessions,
+  inviteLinks,
 } from '../schema/index.js'
 
 export type WorkspaceRow = typeof workspaces.$inferSelect
@@ -79,3 +82,13 @@ export type NewDecisionObjection = typeof decisionObjections.$inferInsert
 export type PersonaTagRow = typeof personaTags.$inferSelect
 /** 花/番茄（与 schema text 枚举同步） */
 export type ReactionKind = 'flower' | 'tomato'
+
+export type UserRow = typeof users.$inferSelect
+export type NewUser = typeof users.$inferInsert
+export type UserPatch = Partial<Pick<UserRow, 'username' | 'passwordHash' | 'orgRole' | 'status'>>
+
+export type SessionRow = typeof sessions.$inferSelect
+export type NewSession = typeof sessions.$inferInsert
+
+export type InviteLinkRow = typeof inviteLinks.$inferSelect
+export type NewInviteLink = typeof inviteLinks.$inferInsert

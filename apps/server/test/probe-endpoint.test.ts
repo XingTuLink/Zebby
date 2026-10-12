@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { createRepositories, openDatabase, type OpenedDatabase } from '@zebby/db'
 import { createCipher, type SecretCipher } from '@zebby/model-gateway'
 import { createApp } from '../src/app.js'
+import { asAuthedApp, seedAccountSession } from './helpers/auth.js'
 
 let openedDbs: OpenedDatabase[] = []
 let dbPaths: string[] = []
@@ -65,7 +66,7 @@ function setup() {
     return `http://127.0.0.1:${server.port}`
   }
 
-  return { app, makeConfig, fixture }
+  return { app: asAuthedApp(app, seedAccountSession(repos)), makeConfig, fixture }
 }
 
 describe('POST /api/model-configs/:id/test', () => {

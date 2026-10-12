@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm'
+import { asc, eq } from 'drizzle-orm'
 import type { Db } from '../client.js'
 import { userProfiles } from '../schema/index.js'
 import type { UserProfilePatch, UserProfileRow } from './types.js'
@@ -9,6 +9,10 @@ export class UserProfileRepository {
 
   get(id: string): UserProfileRow | null {
     return this.db.select().from(userProfiles).where(eq(userProfiles.id, id)).get() ?? null
+  }
+
+  list(): UserProfileRow[] {
+    return this.db.select().from(userProfiles).orderBy(asc(userProfiles.createdAt)).all()
   }
 
   /** 不存在则插入，存在则只更新 patch 中给出的字段；createdAt 保持首次创建时间 */

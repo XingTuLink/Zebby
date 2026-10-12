@@ -11,7 +11,7 @@ import {
 import { createCipher, type SecretCipher } from '@zebby/model-gateway'
 import { createApp } from '../src/app.js'
 import { DEFAULT_WORKSPACE_ID } from '../src/domain.js'
-import type { Hono } from 'hono'
+import { asAuthedApp, seedAccountSession } from './helpers/auth.js'
 
 let openedDbs: OpenedDatabase[] = []
 let dbPaths: string[] = []
@@ -33,7 +33,7 @@ afterEach(() => {
   avatarDirs = []
 })
 
-function setup(): { app: Hono; repos: ReturnType<typeof createRepositories> } {
+function setup(): { app: ReturnType<typeof createApp>; repos: ReturnType<typeof createRepositories> } {
   const dbPath = join(tmpdir(), `zebby-m3-${randomUUID()}.db`)
   const opened = openDatabase({ path: dbPath })
   openedDbs.push(opened)
@@ -44,10 +44,10 @@ function setup(): { app: Hono; repos: ReturnType<typeof createRepositories> } {
   const avatarsDir = join(tmpdir(), `zebby-m3-avatars-${randomUUID()}`)
   avatarDirs.push(avatarsDir)
   const app = createApp({ repos, cipher, avatarsDir })
-  return { app, repos }
+  return { app: asAuthedApp(app, seedAccountSession(repos)), repos }
 }
 
-async function jsonOk(app: Hono, path: string, init?: RequestInit) {
+async function jsonOk(app: ReturnType<typeof createApp>, path: string, init?: RequestInit) {
   const res = await app.request(path, {
     ...init,
     headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) },
@@ -186,7 +186,7 @@ describe('模型配置 CRUD 与零密钥泄露', () => {
 })
 
 describe('分身 CRUD', () => {
-  async function makeModel(app: Hono, name = 'M') {
+  async function makeModel(app: ReturnType<typeof createApp>, name = 'M') {
     const r = await jsonOk(app, '/api/model-configs', {
       method: 'POST',
       body: JSON.stringify({

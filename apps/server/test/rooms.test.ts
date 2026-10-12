@@ -14,12 +14,12 @@ import { createApp } from '../src/app.js'
 import { ensureDefaults } from '../src/domain.js'
 import { RoomHub } from '../src/ws/room-channel.js'
 import { SummaryService } from '../src/speech/summarize.js'
-import type { Hono } from 'hono'
+import { asAuthedApp, seedAccountSession } from './helpers/auth.js'
 
 let opened: OpenedDatabase | null = null
 let dbPath = ''
 
-function setup(): { app: Hono; raw: OpenedDatabase['raw'] } {
+function setup(): { app: ReturnType<typeof createApp>; raw: OpenedDatabase['raw'] } {
   dbPath = join(tmpdir(), `zebby-rooms-${randomUUID()}.db`)
   opened = openDatabase({ path: dbPath })
   const repos = createRepositories(opened.db)
@@ -34,7 +34,7 @@ function setup(): { app: Hono; raw: OpenedDatabase['raw'] } {
     summarizer,
   })
   ensureDefaults(repos)
-  return { app, raw: opened.raw }
+  return { app: asAuthedApp(app, seedAccountSession(repos)), raw: opened.raw }
 }
 
 afterEach(() => {
@@ -50,7 +50,7 @@ afterEach(() => {
 })
 
 async function createPersona(
-  app: Hono,
+  app: ReturnType<typeof createApp>,
   name = `点点-${randomUUID().slice(0, 8)}`,
 ): Promise<{ personaId: string }> {
   const cfgRes = await app.request('/api/model-configs', {
@@ -386,7 +386,7 @@ describe('房间消息 REST', () => {
 })
 
 describe('待决看板 REST', () => {
-  async function postBoardItem(app: Hono, roomId: string, body: unknown) {
+  async function postBoardItem(app: ReturnType<typeof createApp>, roomId: string, body: unknown) {
     return app.request(`/api/rooms/${roomId}/board`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -583,7 +583,7 @@ describe('会议摘要 REST', () => {
 
 describe('会议职能席位 REST', () => {
   async function createMeeting(
-    app: Hono,
+    app: ReturnType<typeof createApp>,
     seatRoles?: Record<string, string | null>,
     personaIds?: string[],
   ): Promise<{ roomId: string; members: any[] }> {
@@ -601,7 +601,7 @@ describe('会议职能席位 REST', () => {
     return { roomId: body.room.id, members: body.members }
   }
 
-  const patchSeat = (app: Hono, roomId: string, memberId: string, seatRole: string | null) =>
+  const patchSeat = (app: ReturnType<typeof createApp>, roomId: string, memberId: string, seatRole: string | null) =>
     app.request(`/api/rooms/${roomId}/members/${memberId}`, {
       method: 'PATCH',
       headers: { 'content-type': 'application/json' },
@@ -751,7 +751,7 @@ describe('会议职能席位 REST', () => {
 
 /* --------------------------------- 夹具辅助 --------------------------------- */
 
-async function createRoom(app: Hono, title: string): Promise<string> {
+async function createRoom(app: ReturnType<typeof createApp>, title: string): Promise<string> {
   const body: any = await (
     await app.request('/api/rooms', {
       method: 'POST',
@@ -762,7 +762,7 @@ async function createRoom(app: Hono, title: string): Promise<string> {
   return body.room.id
 }
 
-async function patchRoom(app: Hono, roomId: string, patch: unknown): Promise<Response> {
+async function patchRoom(app: ReturnType<typeof createApp>, roomId: string, patch: unknown): Promise<Response> {
   return app.request(`/api/rooms/${roomId}`, {
     method: 'PATCH',
     headers: { 'content-type': 'application/json' },
@@ -771,7 +771,7 @@ async function patchRoom(app: Hono, roomId: string, patch: unknown): Promise<Res
 }
 
 async function postMessage(
-  app: Hono,
+  app: ReturnType<typeof createApp>,
   roomId: string,
   text: string,
   refs?: string[],
@@ -787,7 +787,7 @@ async function postMessage(
 }
 
 async function replyMessage(
-  app: Hono,
+  app: ReturnType<typeof createApp>,
   roomId: string,
   text: string,
   extra: { replyToId?: string; threadRootId?: string | null },

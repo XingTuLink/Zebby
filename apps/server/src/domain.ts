@@ -11,3 +11,21 @@ export function ensureDefaults(repos: Repositories): void {
   }
   repos.userProfiles.upsert(LOCAL_PROFILE_ID)
 }
+
+/**
+ * 把已有资料行接管为账号：users 为空且资料表有行时，为每个资料建一条无密码的管理员账号
+ * （username = 资料 id），使既有房间与席位的 user_id 归属不因引入账号而失效。
+ */
+export function ensureAuthBootstrap(repos: Repositories): void {
+  if (repos.users.count() > 0) return
+  for (const profile of repos.userProfiles.list()) {
+    repos.users.create({
+      id: profile.id,
+      username: profile.id,
+      passwordHash: null,
+      orgRole: 'admin',
+      status: 'active',
+      createdAt: profile.createdAt,
+    })
+  }
+}

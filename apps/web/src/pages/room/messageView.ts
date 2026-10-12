@@ -7,7 +7,8 @@ export function resolveName(
   personaById: Map<string, { name: string }>,
 ): string {
   if (m.senderKind === 'human') {
-    return members.find((x) => x.userId === m.senderId)?.displayName ?? ''
+    // 账号发言记 userId，临时访客发言记席位 id，二者都要能解析出显示名
+    return members.find((x) => x.userId === m.senderId || x.id === m.senderId)?.displayName ?? ''
   }
   if (m.personaId) {
     return (

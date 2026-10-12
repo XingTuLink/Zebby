@@ -36,6 +36,13 @@
       "when": 1791740992243,
       "tag": "0004_elite_leo",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1791772427120,
+      "tag": "0005_aspiring_king_bedlam",
+      "breakpoints": true
     }
   ]
 }

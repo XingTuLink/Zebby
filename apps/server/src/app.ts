@@ -1,6 +1,5 @@
 import { readFileSync } from 'node:fs'
 import { Hono } from 'hono'
-import type { Context } from 'hono'
 import type { ContentfulStatusCode } from 'hono/utils/http-status'
 import {
   HISTORY_LIMIT_DEFAULT,
@@ -35,7 +34,6 @@ import {
 } from '@zebby/shared'
 import {
   ForeignKeyViolationError,
-  UniqueViolationError,
   type ModelConfigPatch,
   type Repositories,
   type RoomRow,
@@ -47,7 +45,24 @@ import {
   sha256Hex,
   sniffImage,
 } from './assets.js'
-import { DEFAULT_WORKSPACE_ID, LOCAL_PROFILE_ID } from './domain.js'
+import { DEFAULT_WORKSPACE_ID } from './domain.js'
+import { ResponseError, errorEnvelope, mapConstraint, readJson } from './http.js'
+import {
+  attachSession,
+  requireSession,
+  requireUserId,
+  type AuthVariables,
+} from './auth/middleware.js'
+import { registerAuthRoutes } from './routes/auth.js'
+import { registerInviteRoutes } from './routes/invite.js'
+import {
+  accountOnly,
+  requireAccountUser,
+  requireRoomHost,
+  requireRoomWriter,
+  resolveRoomActor,
+  visitorRoomScope,
+} from './domain/access.js'
 import { isAbusiveTag, normalizeTagText, selectTopTags, tagKeyOf } from './domain/signal-rules.js'
 import { renderRoomMinutesMarkdown } from './export/markdown.js'
 import {
@@ -82,43 +97,17 @@ export interface AppDeps {
   drafter?: DraftService
 }
 
-type EnvelopeDetail = unknown
+export type AppType = Hono<{ Variables: AuthVariables }>
 
-function errorEnvelope(
-  c: Context,
-  status: ContentfulStatusCode,
-  code: string,
-  messageKey: string,
-  detail?: EnvelopeDetail,
-) {
-  return c.json(
-    { error: { code, messageKey, ...(detail === undefined ? {} : { detail }) } },
-    status,
+/** 免鉴权路径：健康检查、认证入口、邀请链接预览与进场 */
+function isPublicApiPath(path: string): boolean {
+  return (
+    path === '/api/health' || path.startsWith('/api/auth/') || path.startsWith('/api/invite/')
   )
 }
 
-/** 业务可预期的响应错误：由 onError 统一转成错误信封 */
-class ResponseError extends Error {
-  constructor(
-    readonly status: number,
-    readonly code: string,
-    readonly messageKey: string,
-  ) {
-    super(messageKey)
-    this.name = 'ResponseError'
-  }
-}
-
-async function readJson(c: Context): Promise<unknown> {
-  try {
-    return await c.req.json()
-  } catch {
-    return null
-  }
-}
-
-export function createApp({ repos, cipher, avatarsDir, manager, invoker, summarizer, drafter }: AppDeps): Hono {
-  const app = new Hono()
+export function createApp({ repos, cipher, avatarsDir, manager, invoker, summarizer, drafter }: AppDeps): AppType {
+  const app = new Hono<{ Variables: AuthVariables }>()
 
   app.onError((err, c) => {
     if (err instanceof ResponseError) {
@@ -128,6 +117,22 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
     return errorEnvelope(c, 500, 'internal_error', 'error.internal')
   })
 
+  // 会话解析 + 全站准入闸：必须先于业务路由注册
+  app.use('/api/*', attachSession(repos))
+  app.use('/api/*', requireSession(isPublicApiPath))
+  registerAuthRoutes(app, repos)
+
+  // 组织级资源仅账号可达（访客会话一律 403）
+  app.use('/api/profile', accountOnly())
+  app.use('/api/profile/*', accountOnly())
+  app.use('/api/model-configs', accountOnly())
+  app.use('/api/model-configs/*', accountOnly())
+  app.use('/api/personas', accountOnly())
+  app.use('/api/personas/*', accountOnly())
+  // 访客会话只能访问自己绑定的房间
+  app.use('/api/rooms/:id', visitorRoomScope())
+  app.use('/api/rooms/:id/*', visitorRoomScope())
+
   const requireRoom = (id: string): RoomRow => {
     const room = repos.rooms.get(id)
     if (!room) throw new ResponseError(404, 'not_found', 'error.notFound')
@@ -136,6 +141,8 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
 
   const detailMembers = (roomId: string) =>
     repos.roomMembers.listByRoom(roomId).map(toRoomMemberDto)
+
+  registerInviteRoutes(app, repos, requireRoom)
 
   app.get('/api/health', (c) =>
     c.json(
@@ -151,7 +158,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
   /* ------------------------------- 本人资料 ------------------------------- */
 
   app.get('/api/profile', (c) => {
-    return c.json(toProfileDto(repos.userProfiles.upsert(LOCAL_PROFILE_ID)))
+    return c.json(toProfileDto(repos.userProfiles.upsert(requireUserId(c))))
   })
 
   app.put('/api/profile', async (c) => {
@@ -159,7 +166,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
     if (!parsed.success) {
       return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
     }
-    return c.json(toProfileDto(repos.userProfiles.upsert(LOCAL_PROFILE_ID, parsed.data)))
+    return c.json(toProfileDto(repos.userProfiles.upsert(requireUserId(c), parsed.data)))
   })
 
   /* ------------------------------- 模型配置 ------------------------------- */
@@ -306,10 +313,10 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
   /* ----------------------------- 分身信号：花茄/标签 ----------------------------- */
 
   /** 组装分身名片信号：跨房间花茄累计 + Top5 标签（票数 desc、时间 asc） */
-  const personaSignalsPayload = (personaId: string) => {
+  const personaSignalsPayload = (personaId: string, viewerId: string) => {
     const totalsRow = repos.signals.totalsForPersonas([personaId])[personaId]
     const tags = selectTopTags(
-      repos.signals.listActiveTags(personaId, LOCAL_PROFILE_ID),
+      repos.signals.listActiveTags(personaId, viewerId),
       (t) => ({ votes: t.votes, createdAt: t.tag.createdAt.getTime() }),
     ).map((t) => ({
       id: t.tag.id,
@@ -330,7 +337,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
     if (!repos.personas.get(c.req.param('id'))) {
       return errorEnvelope(c, 404, 'not_found', 'error.notFound')
     }
-    return c.json(personaSignalsPayload(c.req.param('id')))
+    return c.json(personaSignalsPayload(c.req.param('id'), requireUserId(c)))
   })
 
   // 贴标签/投票：归一化后攻击描述智力/正确性/人品的标签在创建侧拦截
@@ -351,8 +358,8 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
     if (isAbusiveTag(key)) {
       return errorEnvelope(c, 400, 'tag_rejected', 'signals.tagRejected')
     }
-    repos.signals.createOrVoteTag(personaId, text, key, LOCAL_PROFILE_ID)
-    return c.json(personaSignalsPayload(personaId))
+    repos.signals.createOrVoteTag(personaId, text, key, requireUserId(c))
+    return c.json(personaSignalsPayload(personaId, requireUserId(c)))
   })
 
   // 撤票；零票标签由仓储软撤销，投票历史保留
@@ -361,24 +368,30 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
     if (!repos.personas.get(personaId)) {
       return errorEnvelope(c, 404, 'not_found', 'error.notFound')
     }
-    const result = repos.signals.removeVote(personaId, c.req.param('tagId'), LOCAL_PROFILE_ID)
+    const result = repos.signals.removeVote(personaId, c.req.param('tagId'), requireUserId(c))
     if (result === 'tag_not_found') {
       return errorEnvelope(c, 404, 'not_found', 'error.notFound')
     }
-    return c.json(personaSignalsPayload(personaId))
+    return c.json(personaSignalsPayload(personaId, requireUserId(c)))
   })
 
   // 房主撤下不当标签（软删除留痕；v0.1 单机即房主）
   app.delete('/api/personas/:id/tags/:tagId', (c) => {
     const personaId = c.req.param('id')
-    const revoked = repos.signals.revokeTag(personaId, c.req.param('tagId'), LOCAL_PROFILE_ID)
+    const revoked = repos.signals.revokeTag(personaId, c.req.param('tagId'), requireUserId(c))
     if (!revoked) return errorEnvelope(c, 404, 'not_found', 'error.notFound')
-    return c.json(personaSignalsPayload(personaId))
+    return c.json(personaSignalsPayload(personaId, requireUserId(c)))
   })
 
   /* --------------------------------- 房间 --------------------------------- */
 
   app.get('/api/rooms', (c) => {
+    // 访客只能看到自己绑定的房间
+    const session = c.get('session')
+    if (session?.kind === 'visitor') {
+      const room = session.roomId ? repos.rooms.get(session.roomId) : null
+      return c.json({ rooms: room ? [toRoomSummaryDto(room)] : [] })
+    }
     return c.json({
       rooms: repos.rooms
         .listByWorkspace(DEFAULT_WORKSPACE_ID)
@@ -387,6 +400,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
   })
 
   app.post('/api/rooms', async (c) => {
+    requireAccountUser(c)
     const parsed = roomCreateSchema.safeParse(await readJson(c))
     if (!parsed.success) {
       return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
@@ -442,17 +456,17 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
       budgetCost: d.budgetCost ?? null,
       maxRounds: d.maxRounds ?? null,
       settingsJson: JSON.stringify(d.settings ?? {}),
-      createdBy: LOCAL_PROFILE_ID,
+      createdBy: requireUserId(c),
     })
 
     // 单机单用户：本地真人固定在席（真人不发起模型调用，costOwnerRef 以空串占位）
-    const profile = repos.userProfiles.upsert(LOCAL_PROFILE_ID)
+    const profile = repos.userProfiles.upsert(requireUserId(c))
     try {
       repos.roomMembers.create({
         roomId: room.id,
         memberKind: 'human',
         personaId: null,
-        userId: LOCAL_PROFILE_ID,
+        userId: requireUserId(c),
         displayName: profile.displayName,
         seatRole: null,
         isTempVisitor: false,
@@ -493,6 +507,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
 
   app.patch('/api/rooms/:id', async (c) => {
     const room = requireRoom(c.req.param('id'))
+    requireRoomHost(repos, room, c)
     const parsed = roomPatchSchema.safeParse(await readJson(c))
     if (!parsed.success) {
       return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
@@ -531,6 +546,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
   // 会议房职能席位调整：仅分身在席成员可被指派；同房同席唯一，改派自动卸任前任
   app.patch('/api/rooms/:id/members/:memberId', async (c) => {
     const room = requireRoom(c.req.param('id'))
+    requireRoomHost(repos, room, c)
     if (room.mode !== 'meeting') {
       throw new ResponseError(409, 'not_meeting_room', 'error.badRequest')
     }
@@ -601,6 +617,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
 
   app.post('/api/rooms/:id/board', async (c) => {
     const room = requireRoom(c.req.param('id'))
+    requireAccountUser(c)
     if (room.status !== 'open') {
       throw new ResponseError(409, 'room_not_open', 'room.notOpen')
     }
@@ -610,7 +627,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
     }
     const d = parsed.data
     const members = repos.roomMembers.listByRoom(room.id)
-    const me = members.find((m) => m.userId === LOCAL_PROFILE_ID)
+    const me = members.find((m) => m.userId === requireUserId(c))
     if (!me) throw new ResponseError(409, 'not_a_member', 'room.refInvalid')
 
     if (d.sourceMessageId) {
@@ -644,6 +661,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
 
   app.patch('/api/rooms/:id/board/:itemId', async (c) => {
     const room = requireRoom(c.req.param('id'))
+    requireAccountUser(c)
     const parsed = boardPatchRequestSchema.safeParse(await readJson(c))
     if (!parsed.success) {
       return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
@@ -682,6 +700,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
   // 手动触发一次压缩（仍由秘书/主持人模型产出，source=auto）
   app.post('/api/rooms/:id/summary/refresh', async (c) => {
     const room = requireRoom(c.req.param('id'))
+    requireAccountUser(c)
     if (room.status !== 'open') {
       throw new ResponseError(409, 'room_not_open', 'room.notOpen')
     }
@@ -697,6 +716,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
   // 房主直接编辑摘要：保存即新版本，立即成为后续 AI 上下文（不变量 2）
   app.put('/api/rooms/:id/summary', async (c) => {
     const room = requireRoom(c.req.param('id'))
+    requireRoomHost(repos, room, c)
     const parsed = summaryManualEditRequestSchema.safeParse(await readJson(c))
     if (!parsed.success) {
       return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
@@ -745,6 +765,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
   // 房主确认起草：调起草人模型产出草案，进入异议窗口（草案同时上墙）
   app.post('/api/rooms/:id/decisions/draft', async (c) => {
     const room = requireRoom(c.req.param('id'))
+    requireRoomHost(repos, room, c)
     if (room.status !== 'open' || room.mode !== 'meeting') {
       throw new ResponseError(409, 'room_not_meeting', 'room.notOpen')
     }
@@ -757,6 +778,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
   // 提出异议：原文逐字保留；窗口关闭/已签字则拒绝
   app.post('/api/rooms/:id/decisions/:decisionId/objections', async (c) => {
     const room = requireRoom(c.req.param('id'))
+    requireAccountUser(c)
     const current = settleDecision(requireDecision(room, c.req.param('decisionId')))
     if (room.status !== 'open') {
       throw new ResponseError(409, 'room_not_open', 'room.notOpen')
@@ -774,7 +796,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
     repos.decisions.addObjection({
       decisionId: current.id,
       raiserKind: 'human',
-      raiserId: LOCAL_PROFILE_ID,
+      raiserId: requireUserId(c),
       content: parsed.data.content,
       createdAt: new Date(),
     })
@@ -786,6 +808,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
   // 房主签字归档：立即关闭异议窗口；存在异议的决议带异议原文归档，分歧不得写成共识
   app.post('/api/rooms/:id/decisions/:decisionId/sign', (c) => {
     const room = requireRoom(c.req.param('id'))
+    requireRoomHost(repos, room, c)
     const current = settleDecision(requireDecision(room, c.req.param('decisionId')))
     if (current.status === 'signed') {
       throw new ResponseError(409, 'decision_signed', 'error.badRequest')
@@ -794,7 +817,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
     const updated = repos.decisions.patch(current.id, {
       windowExpiresAt: now,
       status: 'signed',
-      signedBy: LOCAL_PROFILE_ID,
+      signedBy: requireUserId(c),
       signedAt: now,
     })!
     // 窗口期间的异议原文始终保留在异议列表中，部分共识由 objections.length 呈现
@@ -807,6 +830,8 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
     if (room.status !== 'open') {
       throw new ResponseError(409, 'room_not_open', 'room.notOpen')
     }
+    // 在席者（房主/成员/访客）均可发言；账号记 userId，访客记席位 id
+    const actor = resolveRoomActor(repos, room, c)
     const parsed = messageCreateSchema.safeParse(await readJson(c))
     if (!parsed.success) {
       return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
@@ -851,7 +876,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
       const row = repos.messages.create({
         roomId: room.id,
         senderKind: 'human',
-        senderId: LOCAL_PROFILE_ID,
+        senderId: actor.kind === 'visitor' ? actor.memberId! : actor.userId!,
         type,
         payloadJson: JSON.stringify(payload),
         threadRootId,
@@ -869,13 +894,10 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
       if (session) {
         manager!.sink(room.id).emit('message.created', { message: toMessageDto(row) })
         // 真人已发出消息 = 输入确认：清除 typing 让路标记
-        const me = repos.roomMembers
-          .listByRoom(room.id)
-          .find((m) => m.userId === LOCAL_PROFILE_ID)
-        if (me) {
-          session.setTyping(me.id, false)
+        if (actor.seat) {
+          session.setTyping(actor.seat.id, false)
           // 发言即收回举手
-          session.clearHand(me.id)
+          session.clearHand(actor.seat.id)
         }
       }
       return c.json(toMessageDto(row), 201)
@@ -887,6 +909,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
   // 钉住/取消钉住关键发言：仅本室房主（单机版即本机真人）；钉住项不参与压缩
   app.post('/api/rooms/:id/messages/:messageId/pin', async (c) => {
     const room = requireRoom(c.req.param('id'))
+    requireRoomHost(repos, room, c)
     const parsed = messagePinRequestSchema.safeParse(await readJson(c))
     if (!parsed.success) {
       return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
@@ -926,12 +949,13 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
   // 投花/番茄：不设每人数量限制，连点连送，每次都累加
   app.put('/api/rooms/:id/messages/:messageId/reactions', async (c) => {
     const room = requireRoom(c.req.param('id'))
+    const actor = requireRoomWriter(repos, room, c)
     const target = requireReactionTarget(room, c.req.param('messageId'))
     const parsed = reactionCreateRequestSchema.safeParse(await readJson(c))
     if (!parsed.success) {
       return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
     }
-    const result = repos.signals.addReaction(target.id, parsed.data.kind, LOCAL_PROFILE_ID)
+    const result = repos.signals.addReaction(target.id, parsed.data.kind, actor.voterKey)
     if (!result) throw new ResponseError(400, 'reaction_not_allowed', 'error.badRequest')
     manager?.sink(room.id).emit('reaction.updated', {
       messageId: target.id,
@@ -952,12 +976,13 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
   // 撤花/番茄：撤销本机最近一次同类投入（无则幂等返回当前计数）
   app.delete('/api/rooms/:id/messages/:messageId/reactions', (c) => {
     const room = requireRoom(c.req.param('id'))
+    const actor = requireRoomWriter(repos, room, c)
     const target = requireReactionTarget(room, c.req.param('messageId'))
     const parsed = reactionKindQuerySchema.safeParse(c.req.query())
     if (!parsed.success) {
       return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
     }
-    const result = repos.signals.removeReaction(target.id, parsed.data.kind, LOCAL_PROFILE_ID)
+    const result = repos.signals.removeReaction(target.id, parsed.data.kind, actor.voterKey)
     if (!result) throw new ResponseError(400, 'reaction_not_allowed', 'error.badRequest')
     if (result.changed) {
       manager?.sink(room.id).emit('reaction.updated', {
@@ -981,6 +1006,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
 
   app.get('/api/rooms/:id/export', (c) => {
     const room = requireRoom(c.req.param('id'))
+    requireAccountUser(c)
     const format = c.req.query('format') ?? 'md'
     if (format !== 'md') {
       throw new ResponseError(400, 'unsupported_format', 'error.badRequest')
@@ -1008,6 +1034,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
 
   app.post('/api/rooms/:id/invoke', async (c) => {
     const room = requireRoom(c.req.param('id'))
+    requireAccountUser(c)
     if (room.status !== 'open') {
       throw new ResponseError(409, 'room_not_open', 'room.notOpen')
     }
@@ -1073,6 +1100,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
   // 真中止：透传到进行中请求的 AbortController，半截草稿由发言链路收口
   app.post('/api/rooms/:id/abort', async (c) => {
     const room = requireRoom(c.req.param('id'))
+    requireAccountUser(c)
     const parsed = abortRequestSchema.safeParse(await readJson(c))
     if (!parsed.success) {
       return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
@@ -1185,14 +1213,4 @@ function extractExcerpt(payloadJson: string): string {
   } catch {
     return ''
   }
-}
-
-function mapConstraint(err: unknown): Error {
-  if (err instanceof UniqueViolationError) {
-    return new ResponseError(409, 'conflict', 'error.duplicate')
-  }
-  if (err instanceof ForeignKeyViolationError) {
-    return new ResponseError(409, 'reference', 'error.reference')
-  }
-  return err instanceof Error ? err : new Error(String(err))
 }

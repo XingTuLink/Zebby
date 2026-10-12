@@ -26,3 +26,18 @@ export type RoomStatus = z.infer<typeof roomStatusSchema>
 
 export const reactionKindSchema = z.enum(['flower', 'tomato'])
 export type ReactionKind = z.infer<typeof reactionKindSchema>
+
+/** 组织级角色：管理员可维护全局配置，成员仅参与房间 */
+export const orgRoleSchema = z.enum(['admin', 'member'])
+export type OrgRole = z.infer<typeof orgRoleSchema>
+
+export const userStatusSchema = z.enum(['active', 'disabled'])
+export type UserStatus = z.infer<typeof userStatusSchema>
+
+/** 会话种类：账号会话绑定用户，访客会话绑定房间内临时席位 */
+export const sessionKindSchema = z.enum(['account', 'visitor'])
+export type SessionKind = z.infer<typeof sessionKindSchema>
+
+/** 邀请链接时效：one_time 用一次即废，ttl 到期前可多次使用 */
+export const inviteLinkKindSchema = z.enum(['one_time', 'ttl'])
+export type InviteLinkKind = z.infer<typeof inviteLinkKindSchema>

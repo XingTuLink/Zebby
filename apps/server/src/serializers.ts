@@ -2,8 +2,10 @@ import {
   messagePayloadSchema,
   roomSettingsSchema,
   summaryBodySchema,
+  type AuthUser,
   type BoardItemDto,
   type DecisionDto,
+  type InviteLink,
   type MessageDto,
   type MessagePayload,
   type ModelConfig,
@@ -17,6 +19,7 @@ import {
 import type {
   BoardItemRow,
   DecisionRow,
+  InviteLinkRow,
   MessageRow,
   ModelConfigRow,
   PersonaRow,
@@ -25,6 +28,7 @@ import type {
   RoomRow,
   SummaryVersionRow,
   UserProfileRow,
+  UserRow,
 } from '@zebby/db'
 
 export function toProfileDto(row: UserProfileRow): Profile {
@@ -36,6 +40,16 @@ export function toProfileDto(row: UserProfileRow): Profile {
     bio: row.bio,
     contact: row.contact,
     contactVisibility: row.contactVisibility,
+  }
+}
+
+/** 账号投影：展示名取自资料行（缺失则回落到用户名） */
+export function toAuthUserDto(repos: Repositories, row: UserRow): AuthUser {
+  return {
+    id: row.id,
+    username: row.username,
+    orgRole: row.orgRole,
+    displayName: repos.userProfiles.upsert(row.id).displayName,
   }
 }
 
@@ -233,6 +247,36 @@ export function toMessageDto(row: MessageRow): MessageDto {
     cost: row.cost,
     costEstimated: row.costEstimated,
     modelConfigId: row.modelConfigId,
+    createdAt: row.createdAt.getTime(),
+  }
+}
+
+/* -------------------------------- 邀请链接 -------------------------------- */
+
+/** 链接状态：撤销 > 已用 > 过期 > 生效（按此优先级判定） */
+export function inviteLinkStatus(row: InviteLinkRow, now = new Date()): InviteLink['status'] {
+  if (row.revokedAt) return 'revoked'
+  if (row.kind === 'one_time' && row.usedBy) return 'used'
+  if (row.expiresAt && row.expiresAt.getTime() <= now.getTime()) return 'expired'
+  return 'active'
+}
+
+/** 邀请链接投影：明文 token 仅由调用方在创建响应中传入一次 */
+export function toInviteLinkDto(
+  row: InviteLinkRow,
+  now = new Date(),
+  token: string | null = null,
+): InviteLink {
+  return {
+    id: row.id,
+    roomId: row.roomId,
+    kind: row.kind,
+    status: inviteLinkStatus(row, now),
+    token,
+    usedBy: row.usedBy,
+    expiresAt: row.expiresAt ? row.expiresAt.getTime() : null,
+    revokedAt: row.revokedAt ? row.revokedAt.getTime() : null,
+    createdBy: row.createdBy,
     createdAt: row.createdAt.getTime(),
   }
 }

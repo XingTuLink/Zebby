@@ -6,16 +6,25 @@ import {
   type BroadcastEvent,
   type ClientOp,
   type LifecycleMember,
+  type SessionKind,
 } from '@zebby/shared'
 import { RoomSessionManager, type RoomEventSink } from '../session/room-session.js'
-import { LOCAL_PROFILE_ID } from '../domain.js'
+import { SESSION_COOKIE, parseCookie, resolveSession } from '../auth/session.js'
 import { toBoardItemDto, toMessageDto, toRoomDto, toRoomMemberDto } from '../serializers.js'
+
+/** 连接归属的会话身份：账号会话按 user 认席位，访客会话按席位直认 */
+interface WsIdentity {
+  kind: SessionKind
+  userId: string | null
+  memberId: string | null
+}
 
 /** 单连接挂载数据 */
 export interface WSData {
   roomId: string
   connId: string
   helloed: boolean
+  identity: WsIdentity
   /** 握手后归属的席位；未握手为 undefined */
   member?: LifecycleMember
   pingTimer?: ReturnType<typeof setInterval>
@@ -51,7 +60,24 @@ export class RoomHub {
   /** HTTP 面升级入口：/ws/room/:roomId；返回 undefined 表示已接管升级 */
   handleUpgrade(req: Request, server: Server<WSData>, roomId: string): Response | undefined {
     if (!roomId) return new Response('room id required', { status: 400 })
-    if (server.upgrade(req, { data: { roomId, connId: randomUUID(), helloed: false } satisfies WSData })) {
+    // 身份来自会话 cookie：无有效会话不得建连
+    const token = parseCookie(req.headers.get('cookie'), SESSION_COOKIE)
+    const session = resolveSession(this.repos, token)
+    if (!session) return new Response('unauthorized', { status: 401 })
+    // 访客会话只能连自己绑定的房间
+    if (session.kind === 'visitor' && session.roomId !== roomId) {
+      return new Response('forbidden', { status: 403 })
+    }
+    const identity: WsIdentity = {
+      kind: session.kind,
+      userId: session.userId,
+      memberId: session.memberId,
+    }
+    if (
+      server.upgrade(req, {
+        data: { roomId, connId: randomUUID(), helloed: false, identity } satisfies WSData,
+      })
+    ) {
       return undefined
     }
     return new Response('websocket upgrade failed', { status: 400 })
@@ -137,11 +163,14 @@ export class RoomHub {
 
     this.startHeartbeat(ws)
 
-    // 本地真人上线（引用计数 + 重连宽限由会话统一裁定）
-    const memberRow = this.repos.roomMembers
-      .listByRoom(roomId)
-      .find((m) => m.userId === LOCAL_PROFILE_ID)
-    if (memberRow) {
+    // 按会话身份认领本室席位：账号会话按 user 匹配，访客会话直接按席位 id
+    const identity = ws.data.identity
+    const memberRow = identity.memberId
+      ? this.repos.roomMembers.get(identity.memberId)
+      : identity.userId
+        ? this.repos.roomMembers.listByRoom(roomId).find((m) => m.userId === identity.userId)
+        : undefined
+    if (memberRow && memberRow.roomId === roomId) {
       const member: LifecycleMember = {
         memberId: memberRow.id,
         memberKind: memberRow.memberKind,

@@ -12,6 +12,9 @@ import { SummaryVersionRepository } from './summary.repo.js'
 import { DecisionRepository } from './decision.repo.js'
 import { FileAssetRepository } from './asset.repo.js'
 import { SignalRepository } from './signal.repo.js'
+import { UserRepository } from './user.repo.js'
+import { SessionRepository } from './session.repo.js'
+import { InviteLinkRepository } from './invite-link.repo.js'
 
 export interface Repositories {
   workspaces: WorkspaceRepository
@@ -27,6 +30,9 @@ export interface Repositories {
   decisions: DecisionRepository
   fileAssets: FileAssetRepository
   signals: SignalRepository
+  users: UserRepository
+  sessions: SessionRepository
+  inviteLinks: InviteLinkRepository
 }
 
 export function createRepositories(db: Db): Repositories {
@@ -44,6 +50,9 @@ export function createRepositories(db: Db): Repositories {
     decisions: new DecisionRepository(db),
     fileAssets: new FileAssetRepository(db),
     signals: new SignalRepository(db),
+    users: new UserRepository(db),
+    sessions: new SessionRepository(db),
+    inviteLinks: new InviteLinkRepository(db),
   }
 }
 
@@ -63,6 +72,9 @@ export type { EventLogWithRowId, AppendEventInput } from './event-log.repo.js'
 export type { NewMessageInput } from './message.repo.js'
 export { FileAssetRepository } from './asset.repo.js'
 export { SignalRepository } from './signal.repo.js'
+export { UserRepository } from './user.repo.js'
+export { SessionRepository } from './session.repo.js'
+export { InviteLinkRepository } from './invite-link.repo.js'
 export type {
   MessageReactionCounts,
   PersonaTotals,

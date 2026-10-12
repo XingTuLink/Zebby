@@ -10,7 +10,7 @@ import { createApp } from '../src/app.js'
 import { ensureDefaults } from '../src/domain.js'
 import { InvokeService } from '../src/speech/invoke.js'
 import { RoomHub } from '../src/ws/room-channel.js'
-import type { Hono } from 'hono'
+import { asAuthedApp, seedAccountSession } from './helpers/auth.js'
 
 type ErrorEnvelope = { error: { code: string; messageKey: string } }
 
@@ -74,7 +74,7 @@ function setup() {
       searchText: text,
     })
 
-  return { app, repos, room, persona, cfg, personaMessage }
+  return { app: asAuthedApp(app, seedAccountSession(repos)), repos, room, persona, cfg, personaMessage }
 }
 
 afterEach(() => {

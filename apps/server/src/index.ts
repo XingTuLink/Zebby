@@ -10,7 +10,7 @@ import { serveStatic } from 'hono/bun'
 import { createRepositories, openDatabase } from '@zebby/db'
 import { loadOrCreateCipher } from '@zebby/model-gateway'
 import { createApp } from './app.js'
-import { ensureDefaults } from './domain.js'
+import { ensureAuthBootstrap, ensureDefaults } from './domain.js'
 import { RoomHub } from './ws/room-channel.js'
 import { InvokeService } from './speech/invoke.js'
 import { SummaryService } from './speech/summarize.js'
@@ -64,6 +64,8 @@ async function main() {
 
   // 默认工作区与本地用户资料
   ensureDefaults(repos)
+  // 既有资料接管为账号（无密码管理员，等待首启设置）
+  ensureAuthBootstrap(repos)
 
   // 重启恢复：进程已死，残留的 streaming 消息一律复位为 aborted
   const resetMessages = repos.messages.resetStreamingOnBoot()

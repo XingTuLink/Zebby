@@ -142,7 +142,7 @@ export function RoomPage() {
       if (!x) return undefined
       if (x.senderKind === 'human') {
         return {
-          name: members.find((mm) => mm.userId === x.senderId)?.displayName ?? '',
+          name: members.find((mm) => mm.userId === x.senderId || mm.id === x.senderId)?.displayName ?? '',
           avatarRef: profileQuery.data?.avatarRef ?? null,
         }
       }

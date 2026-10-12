@@ -3,7 +3,6 @@ import { rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import type { Hono } from 'hono'
 import { createCipher, type FetchLike } from '@zebby/model-gateway'
 import {
   createRepositories,
@@ -15,6 +14,7 @@ import { createApp } from '../src/app.js'
 import { ensureDefaults } from '../src/domain.js'
 import { RoomHub } from '../src/ws/room-channel.js'
 import { InvokeService } from '../src/speech/invoke.js'
+import { asAuthedApp, seedAccountSession, sessionCookieHeader } from './helpers/auth.js'
 
 /* ------------------------------- 模型端 mock ------------------------------ */
 
@@ -93,7 +93,7 @@ function mockFetch(opts: MockOptions = {}): FetchLike {
 /* -------------------------------- 夹具 -------------------------------- */
 
 interface Harness {
-  app: Hono
+  app: ReturnType<typeof createApp>
   hub: RoomHub
   repos: Repositories
   port: number
@@ -102,6 +102,8 @@ interface Harness {
 let opened: OpenedDatabase | null = null
 let dbPath = ''
 let live: { stop: (c?: boolean) => void } | null = null
+/** 当前用例的 WS 会话 cookie，供 watch() 建连携带 */
+let wsToken = ''
 
 async function setup(fetchImpl: FetchLike): Promise<Harness> {
   dbPath = join(tmpdir(), `zebby-invoke-${randomUUID()}.db`)
@@ -112,6 +114,7 @@ async function setup(fetchImpl: FetchLike): Promise<Harness> {
   const invoker = new InvokeService(repos, cipher, hub, fetchImpl)
   const app = createApp({ repos, cipher, avatarsDir: tmpdir(), manager: hub.manager, invoker })
   ensureDefaults(repos)
+  const token = seedAccountSession(repos)
 
   const server = Bun.serve({
     port: 0,
@@ -127,11 +130,13 @@ async function setup(fetchImpl: FetchLike): Promise<Harness> {
     websocket: hub.handler,
   })
   live = server
-  return { app, hub, repos, port: server.port! }
+  // WS 建连需要会话 cookie：记为模块态供 watch() 使用
+  wsToken = token
+  return { app: asAuthedApp(app, token), hub, repos, port: server.port! }
 }
 
 async function makePersona(
-  app: Hono,
+  app: ReturnType<typeof createApp>,
   modelName: string,
   name: string,
   prices?: { in: number; out: number },
@@ -158,7 +163,7 @@ async function makePersona(
   return { personaId: persona.id as string, personaName }
 }
 
-async function openRoom(app: Hono, personaIds: string[], title = '评审室'): Promise<string> {
+async function openRoom(app: ReturnType<typeof createApp>, personaIds: string[], title = '评审室'): Promise<string> {
   const res = await app.request('/api/rooms', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -167,7 +172,7 @@ async function openRoom(app: Hono, personaIds: string[], title = '评审室'): P
   return ((await res.json()) as any).room.id
 }
 
-async function postHuman(app: Hono, roomId: string, text: string): Promise<void> {
+async function postHuman(app: ReturnType<typeof createApp>, roomId: string, text: string): Promise<void> {
   await app.request(`/api/rooms/${roomId}/messages`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -176,7 +181,9 @@ async function postHuman(app: Hono, roomId: string, text: string): Promise<void>
 }
 
 function watch(roomId: string, port: number) {
-  const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/room/${roomId}`)
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/room/${roomId}`, {
+    headers: { cookie: sessionCookieHeader(wsToken) },
+  })
   const events: any[] = []
   ws.addEventListener('message', (e) => events.push(JSON.parse(e.data as string)))
   return {
@@ -201,7 +208,7 @@ async function waitEvent(events: any[], pred: (e: any) => boolean, timeoutMs = 3
   }
 }
 
-async function invoke(app: Hono, roomId: string, body: unknown): Promise<Response> {
+async function invoke(app: ReturnType<typeof createApp>, roomId: string, body: unknown): Promise<Response> {
   return app.request(`/api/rooms/${roomId}/invoke`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },

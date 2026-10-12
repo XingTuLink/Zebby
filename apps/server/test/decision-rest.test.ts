@@ -5,9 +5,9 @@ import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { createRepositories, openDatabase, type OpenedDatabase, type Repositories } from '@zebby/db'
 import { createCipher, type SecretCipher } from '@zebby/model-gateway'
-import type { Hono } from 'hono'
 import { createApp } from '../src/app.js'
 import { RoomHub } from '../src/ws/room-channel.js'
+import { asAuthedApp, seedAccountSession } from './helpers/auth.js'
 
 let opened: OpenedDatabase | null = null
 let dbPath = ''
@@ -24,7 +24,7 @@ afterEach(() => {
   }
 })
 
-function setup(): { app: Hono; repos: Repositories; roomId: string } {
+function setup(): { app: ReturnType<typeof createApp>; repos: Repositories; roomId: string } {
   dbPath = join(tmpdir(), `zebby-dec-${randomUUID()}.db`)
   opened = openDatabase({ path: dbPath })
   const repos = createRepositories(opened.db)
@@ -47,7 +47,7 @@ function setup(): { app: Hono; repos: Repositories; roomId: string } {
     avatarsDir: join(tmpdir(), `av-${randomUUID()}`),
     manager: hub.manager,
   })
-  return { app, repos, roomId: room.id }
+  return { app: asAuthedApp(app, seedAccountSession(repos)), repos, roomId: room.id }
 }
 
 const makeDecision = (repos: Repositories, roomId: string, windowMs: number | null) =>
