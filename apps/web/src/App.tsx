@@ -1,8 +1,11 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { NavLink, Outlet, useLocation } from 'react-router-dom'
+import { useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import {
+  ChevronDown,
   Cpu,
+  LogOut,
   MessagesSquare,
   Monitor,
   Moon,
@@ -13,6 +16,8 @@ import {
   Users,
 } from 'lucide-react'
 import { LANGS, LANG_LABELS } from './i18n/index.js'
+import { api } from './lib/api.js'
+import { AUTH_QUERY_KEY, useAuthStatus } from './lib/auth.js'
 import { useThemeMode, type ThemeMode } from './lib/theme.js'
 import { cn, Select } from './components/ui.js'
 
@@ -37,10 +42,41 @@ function readCollapsed(): boolean {
 export function App() {
   const { t, i18n } = useTranslation()
   const { mode, setMode } = useThemeMode()
+  const queryClient = useQueryClient()
+  const { data: auth } = useAuthStatus()
   const [collapsed, setCollapsed] = useState(readCollapsed)
   const location = useLocation()
   // 房间页自己占满主区（三栏布局）；其余页面保持带留白的滚动页
   const isRoomRoute = /^\/rooms\/[^/]+/.test(location.pathname)
+  // 访客只有受邀房间的访问权，隐藏账号级导航
+  const isVisitor = auth?.sessionKind === 'visitor'
+  const accountName = auth?.user ? auth.user.displayName || auth.user.username : null
+  const accountInitial = (accountName ?? t('auth.visitor')).slice(0, 1).toUpperCase()
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false)
+  const accountMenuRef = useRef<HTMLDivElement>(null)
+
+  // 账号菜单：点击外部或 Esc 关闭，切换路由亦关闭
+  useEffect(() => {
+    if (!accountMenuOpen) return
+    const onPointerDown = (e: MouseEvent) => {
+      if (accountMenuRef.current && !accountMenuRef.current.contains(e.target as Node)) {
+        setAccountMenuOpen(false)
+      }
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setAccountMenuOpen(false)
+    }
+    document.addEventListener('mousedown', onPointerDown)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [accountMenuOpen])
+
+  useEffect(() => {
+    setAccountMenuOpen(false)
+  }, [location.pathname])
 
   const toggleCollapsed = () => {
     setCollapsed((prev) => {
@@ -52,6 +88,16 @@ export function App() {
       }
       return next
     })
+  }
+
+  const handleLogout = async () => {
+    setAccountMenuOpen(false)
+    try {
+      await api.logout()
+    } catch {
+      // 登出失败也继续刷新会话状态
+    }
+    void queryClient.invalidateQueries({ queryKey: AUTH_QUERY_KEY })
   }
 
   return (
@@ -93,29 +139,98 @@ export function App() {
           </button>
         </div>
 
-        <nav className="flex flex-col gap-0.5">
-          {NAV.map(({ to, icon: Icon, key, end }) => (
-            <NavLink
-              key={to}
-              to={to}
-              end={end}
-              title={collapsed ? t(key) : undefined}
-              className={({ isActive }) =>
-                cn(
-                  'flex items-center rounded-button py-2 text-[13px] font-medium transition-colors duration-[180ms]',
-                  collapsed ? 'justify-center px-0' : 'gap-2.5 px-3',
-                  isActive
-                    ? 'bg-accent-soft text-accent'
-                    : 'text-secondary hover:bg-muted hover:text-content',
-                  'max-md:justify-center max-md:px-0',
-                )
-              }
+        {/* 当前身份：头像按钮展开账号菜单（登出收在菜单内） */}
+        <div ref={accountMenuRef} className="relative mb-3 border-b border-line pb-3">
+          <button
+            type="button"
+            onClick={() => setAccountMenuOpen((prev) => !prev)}
+            aria-haspopup="menu"
+            aria-expanded={accountMenuOpen}
+            title={accountName ?? t('auth.visitor')}
+            className={cn(
+              'flex w-full items-center rounded-button transition-colors hover:bg-muted',
+              collapsed ? 'justify-center p-1' : 'gap-2 px-1.5 py-1',
+              'max-md:justify-center max-md:p-1',
+            )}
+          >
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-accent-soft text-[12px] font-medium text-accent">
+              {accountInitial}
+            </span>
+            {collapsed ? null : (
+              <span className="min-w-0 flex-1 text-left max-md:hidden">
+                <span className="block truncate text-[13px] font-medium">
+                  {accountName ?? t('auth.visitor')}
+                </span>
+                <span className="block truncate text-[11px] text-tertiary">
+                  {auth?.user ? auth.user.username : t('auth.visitor')}
+                </span>
+              </span>
+            )}
+            {collapsed ? null : (
+              <ChevronDown
+                size={14}
+                strokeWidth={1.5}
+                className="shrink-0 text-tertiary max-md:hidden"
+              />
+            )}
+          </button>
+
+          {accountMenuOpen ? (
+            <div
+              role="menu"
+              className={cn(
+                'absolute z-50 w-52 overflow-hidden rounded-card border border-line bg-surface py-1 shadow-card',
+                collapsed ? 'bottom-0 left-full ml-2' : 'left-0 top-full mt-1 w-full',
+                'max-md:bottom-0 max-md:left-full max-md:ml-2 max-md:mt-0 max-md:w-52',
+              )}
             >
-              <Icon size={17} strokeWidth={1.5} />
-              {collapsed ? null : <span className="max-md:hidden">{t(key)}</span>}
-            </NavLink>
-          ))}
-        </nav>
+              <div className="px-3 py-1.5">
+                <div className="truncate text-[13px] font-medium">
+                  {accountName ?? t('auth.visitor')}
+                </div>
+                <div className="truncate text-[11px] text-tertiary">
+                  {auth?.user ? auth.user.username : t('auth.visitor')}
+                </div>
+              </div>
+              <div className="my-1 border-t border-line" />
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => void handleLogout()}
+                className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[13px] text-secondary transition-colors hover:bg-muted hover:text-content"
+              >
+                <LogOut size={15} strokeWidth={1.5} />
+                {t('auth.logout')}
+              </button>
+            </div>
+          ) : null}
+        </div>
+
+        {isVisitor ? null : (
+          <nav className="flex flex-col gap-0.5">
+            {NAV.map(({ to, icon: Icon, key, end }) => (
+              <NavLink
+                key={to}
+                to={to}
+                end={end}
+                title={collapsed ? t(key) : undefined}
+                className={({ isActive }) =>
+                  cn(
+                    'flex items-center rounded-button py-2 text-[13px] font-medium transition-colors duration-[180ms]',
+                    collapsed ? 'justify-center px-0' : 'gap-2.5 px-3',
+                    isActive
+                      ? 'bg-accent-soft text-accent'
+                      : 'text-secondary hover:bg-muted hover:text-content',
+                    'max-md:justify-center max-md:px-0',
+                  )
+                }
+              >
+                <Icon size={17} strokeWidth={1.5} />
+                {collapsed ? null : <span className="max-md:hidden">{t(key)}</span>}
+              </NavLink>
+            ))}
+          </nav>
+        )}
 
         {collapsed ? null : (
           <div className="mt-auto flex max-md:hidden flex-col gap-3 px-1 pt-4">

@@ -59,6 +59,8 @@ describe('认证与首启', () => {
     expect(body.needsSetup).toBe(true)
     expect(body.authenticated).toBe(false)
     expect(body.user).toBeNull()
+    expect(body.sessionKind).toBeNull()
+    expect(body.roomId).toBeNull()
   })
 
   test('setup 建管理员并自动登入；cookie 为 httpOnly 且响应不含哈希', async () => {
@@ -82,6 +84,8 @@ describe('认证与首启', () => {
     const statusBody: any = await status.json()
     expect(statusBody.needsSetup).toBe(false)
     expect(statusBody.authenticated).toBe(true)
+    expect(statusBody.sessionKind).toBe('account')
+    expect(statusBody.roomId).toBeNull()
   })
 
   test('setup 二次调用 → 409；密码过短 → 400', async () => {

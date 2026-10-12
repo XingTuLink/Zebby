@@ -1,4 +1,6 @@
 import type {
+  AuthStatusResponse,
+  AuthUser,
   AvatarAsset,
   BoardCreateRequest,
   BoardItemDto,
@@ -7,8 +9,15 @@ import type {
   DecisionDto,
   DecisionListResponse,
   DecisionObjectionRequest,
+  InviteLink,
+  InviteLinkCreate,
+  InviteLinkList,
+  InvitePreview,
   InvokeAccepted,
   InvokeRequest,
+  JoinInviteRequest,
+  JoinInviteResponse,
+  LoginRequest,
   MessageDto,
   MessagePage,
   ModelConfig,
@@ -26,6 +35,7 @@ import type {
   RoomDetailDto,
   RoomMemberDto,
   RoomList,
+  SetupRequest,
   SummaryCurrentResponse,
   SummaryManualEditRequest,
   SummaryVersionDto,
@@ -69,6 +79,19 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  getAuthStatus: () => request<AuthStatusResponse>('/api/auth/status'),
+  setup: (input: SetupRequest) =>
+    request<AuthUser>('/api/auth/setup', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  login: (input: LoginRequest) =>
+    request<AuthUser>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  logout: () => request<void>('/api/auth/logout', { method: 'POST' }),
+
   getProfile: () => request<Profile>('/api/profile'),
   updateProfile: (patch: ProfileUpdate) =>
     request<Profile>('/api/profile', {
@@ -164,6 +187,27 @@ export const api = {
     }),
   getCloseCriteria: (roomId: string) =>
     request<CloseCriteriaState>(`/api/rooms/${roomId}/close-criteria`),
+
+  listInviteLinks: (roomId: string) =>
+    request<InviteLinkList>(`/api/rooms/${roomId}/invite-links`),
+  createInviteLink: (roomId: string, input: InviteLinkCreate) =>
+    request<InviteLink>(`/api/rooms/${roomId}/invite-links`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  revokeInviteLink: (roomId: string, linkId: string) =>
+    request<InviteLink>(`/api/rooms/${roomId}/invite-links/${linkId}`, {
+      method: 'DELETE',
+    }),
+
+  /** 公开预览：无需会话，仅回房间名与链接可用性 */
+  getInvitePreview: (token: string) =>
+    request<InvitePreview>(`/api/invite/${encodeURIComponent(token)}`),
+  joinInvite: (token: string, input: JoinInviteRequest) =>
+    request<JoinInviteResponse>(`/api/invite/${encodeURIComponent(token)}/join`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
 
   listMessages: (roomId: string, before?: string) =>
     request<MessagePage>(

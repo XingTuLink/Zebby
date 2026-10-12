@@ -1,6 +1,6 @@
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { ArrowLeft, CircleStop, Hand, Users } from 'lucide-react'
+import { ArrowLeft, CircleStop, Hand, UserPlus, Users } from 'lucide-react'
 import type { Persona, RoomMemberDto } from '@zebby/shared'
 import { Avatar } from '../../components/Avatar.js'
 import { MinutesExportLinks } from '../../components/MinutesExport.js'
@@ -32,6 +32,11 @@ export interface RoomHeaderProps {
   presence: PresenceMap
   streamingCount: number
   budget?: BudgetView | null
+  /** 访客身份：不可点名、不可导出、不可关房、不可管理邀请 */
+  isGuest: boolean
+  /** 房主身份：可关房与管理邀请链接 */
+  isHost: boolean
+  onManageInvite: () => void
   onInvokePersona: (personaId: string) => void
   onAbort: () => void
   onClose: () => void
@@ -47,6 +52,9 @@ export function RoomHeader({
   presence,
   streamingCount,
   budget,
+  isGuest,
+  isHost,
+  onManageInvite,
   onInvokePersona,
   onAbort,
   onClose,
@@ -78,16 +86,17 @@ export function RoomHeader({
           {personaMembers.map((m) => {
             const persona = m.personaId ? personaById.get(m.personaId) : undefined
             const state = presence[m.id]
+            const invokeDisabled = isClosed || isGuest
             return (
               <button
                 key={m.id}
                 type="button"
-                disabled={isClosed}
+                disabled={invokeDisabled}
                 onClick={() => m.personaId && onInvokePersona(m.personaId)}
                 title={t('rooms.invokePersona', { name: m.displayName })}
                 className={cn(
                   'flex items-center gap-1.5 rounded-pill border px-2 py-0.5 text-xs transition-colors duration-[180ms]',
-                  isClosed
+                  invokeDisabled
                     ? 'border-line text-tertiary'
                     : 'border-line text-secondary hover:border-accent hover:text-accent',
                 )}
@@ -119,14 +128,20 @@ export function RoomHeader({
             <BudgetBar used={budget.usedTokens} limit={budget.limitTokens} hit={budget.hit} reason={budget.reason} />
           ) : null}
         </div>
-        <MinutesExportLinks roomId={roomId} compact />
+        {isGuest ? null : <MinutesExportLinks roomId={roomId} compact />}
+        {isHost ? (
+          <Button variant="ghost" onClick={onManageInvite}>
+            <UserPlus size={15} strokeWidth={1.5} />
+            {t('invite.title')}
+          </Button>
+        ) : null}
         {streamingCount > 0 ? (
           <Button variant="danger" onClick={onAbort}>
             <CircleStop size={15} strokeWidth={1.5} />
             {t('rooms.abortAll')}
           </Button>
         ) : null}
-        {!isClosed ? (
+        {!isClosed && isHost ? (
           <Button variant="ghost" onClick={onClose}>
             {t('rooms.closeRoom')}
           </Button>

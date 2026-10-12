@@ -25,11 +25,14 @@ export function registerAuthRoutes(
     // 尚无任何已设密码的账号即需要首启设置
     const needsSetup = repos.users.list().every((u) => u.passwordHash === null)
     const user = c.get('user')
+    const session = c.get('session')
     return c.json(
       authStatusResponseSchema.parse({
         needsSetup,
         authenticated: user !== null,
         user: user ? toAuthUserDto(repos, user) : null,
+        sessionKind: session?.kind ?? null,
+        roomId: session?.kind === 'visitor' ? session.roomId : null,
       }),
     )
   })

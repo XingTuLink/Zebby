@@ -13,7 +13,9 @@ import type {
   SummaryVersionDto,
 } from '@zebby/shared'
 import { api, ApiError } from '../lib/api.js'
+import { useAuthStatus } from '../lib/auth.js'
 import type { HumanRefMeta } from '../components/QuoteCard.js'
+import { InviteLinksDialog } from '../components/InviteLinksDialog.js'
 import { Button, EmptyState } from '../components/ui.js'
 import { BoardPanel } from './room/BoardPanel.js'
 import { Composer, type ComposerChip } from './room/Composer.js'
@@ -32,6 +34,9 @@ export function RoomPage() {
   const { roomId } = useParams<{ roomId: string }>()
   const { t } = useTranslation()
   const queryClient = useQueryClient()
+  const { data: auth } = useAuthStatus()
+  // 访客只有本房访问权，账号级资源（分身/资料）不可读
+  const isVisitor = auth?.sessionKind === 'visitor'
 
   const {
     room,
@@ -58,6 +63,7 @@ export function RoomPage() {
 
   // 仅属于页面交互的本地态
   const [boardDraft, setBoardDraft] = useState('')
+  const [inviteOpen, setInviteOpen] = useState(false)
   const [summaryEditing, setSummaryEditing] = useState(false)
   const [summaryBusy, setSummaryBusy] = useState(false)
   const [summaryDraft, setSummaryDraft] = useState<SummaryDraft>({
@@ -88,8 +94,20 @@ export function RoomPage() {
     queryFn: () => api.getRoom(roomId!),
     enabled: Boolean(roomId),
   })
-  const personasQuery = useQuery({ queryKey: ['personas'], queryFn: api.listPersonas })
-  const profileQuery = useQuery({ queryKey: ['profile'], queryFn: api.getProfile })
+  // 分身库与资料属组织级资源，访客会话读取会 403，直接不发请求
+  const personasQuery = useQuery({
+    queryKey: ['personas'],
+    queryFn: api.listPersonas,
+    enabled: !isVisitor,
+  })
+  const profileQuery = useQuery({
+    queryKey: ['profile'],
+    queryFn: api.getProfile,
+    enabled: !isVisitor,
+  })
+
+  /** 房主可见邀请链接管理；其余身份（含访客）不可见 */
+  const isHost = Boolean(auth?.user && room?.createdBy === auth.user.id)
 
   const isMeetingRoom = room?.mode === 'meeting'
   const summaryQuery = useQuery({
@@ -582,17 +600,19 @@ export function RoomPage() {
     .map((id) => ({ id, name: members.find((m) => m.id === id)?.displayName ?? id }))
   const myHandRaised = humanMember ? queue.hands.includes(humanMember.id) : false
 
-  /** 右栏功能页签；会议模式额外开放席位/摘要/决议 */
-  const railTabs: RailTab[] = [
-    { key: 'board', icon: ListTodo, label: t('rooms.board'), badge: board.length },
-    ...(isMeetingRoom
-      ? [
-          { key: 'seats' as const, icon: UserCog, label: t('rooms.seats') },
-          { key: 'summary' as const, icon: ScrollText, label: t('rooms.summary') },
-          { key: 'decisions' as const, icon: FileSignature, label: t('rooms.decisions'), badge: decisions.length },
-        ]
-      : []),
-  ]
+  /** 右栏功能页签；会议模式额外开放席位/摘要/决议；访客无任何功能页签 */
+  const railTabs: RailTab[] = isVisitor
+    ? []
+    : [
+        { key: 'board', icon: ListTodo, label: t('rooms.board'), badge: board.length },
+        ...(isMeetingRoom
+          ? [
+              { key: 'seats' as const, icon: UserCog, label: t('rooms.seats') },
+              { key: 'summary' as const, icon: ScrollText, label: t('rooms.summary') },
+              { key: 'decisions' as const, icon: FileSignature, label: t('rooms.decisions'), badge: decisions.length },
+            ]
+          : []),
+      ]
 
   const chipTargetId = quoteTargetId ?? replyTargetId
   const chipMeta = chipTargetId ? resolveMeta(chipTargetId) : undefined
@@ -648,6 +668,9 @@ export function RoomPage() {
           presence={presence}
           streamingCount={streamingCount}
           budget={budgetView}
+          isGuest={isVisitor}
+          isHost={isHost}
+          onManageInvite={() => setInviteOpen(true)}
           onInvokePersona={(id) => void handleInvoke(id)}
           onAbort={() => void handleAbort()}
           onClose={() => void handleClose()}
@@ -732,7 +755,7 @@ export function RoomPage() {
           onSend={() => void handleSend()}
           onTyping={(typing) => send({ op: 'typing', state: typing })}
           onToggleHand={() => send({ op: myHandRaised ? 'lower_hand' : 'raise_hand' })}
-          showInvokeAll={personaMembers.length > 0 && !isClosed}
+          showInvokeAll={personaMembers.length > 0 && !isClosed && !isVisitor}
           onInvokeAll={() => void handleInvoke('all')}
           chip={composerChip}
           onCancelChip={() => {
@@ -752,69 +775,71 @@ export function RoomPage() {
         />
       ) : null}
 
-      <RightRail
-        tabs={railTabs}
-        active={rightTab}
-        onSelect={setRightTab}
-        onClose={() => setRightTab(null)}
-        panels={{
-          board: (
-            <BoardPanel
-              board={board}
-              isClosed={isClosed}
-              draft={boardDraft}
-              onDraftChange={setBoardDraft}
-              onCreate={() => void handleCreateBoard()}
-              onPatch={(itemId, patch) => void patchBoard(itemId, patch)}
-              assigneeName={boardAssigneeName}
-            />
-          ),
-          seats: (
-            <SeatsPanel
-              members={personaMembers}
-              isClosed={isClosed}
-              busy={seatBusy}
-              personaTotals={personaTotals}
-              onChange={(memberId, role) => void changeSeat(memberId, role)}
-            />
-          ),
-          summary: (
-            <SummaryPanel
-              summary={summary}
-              isClosed={isClosed}
-              editing={summaryEditing}
-              busy={summaryBusy}
-              error={summaryError}
-              draft={summaryDraft}
-              onDraftChange={(field, value) =>
-                setSummaryDraft((prev) => ({ ...prev, [field]: value }))
-              }
-              onStartEdit={startSummaryEdit}
-              onSave={() => void saveSummaryEdit()}
-              onCancel={() => setSummaryEditing(false)}
-              onRefresh={() => void refreshSummary()}
-            />
-          ),
-          decisions: (
-            <DecisionsPanel
-              roomId={roomId}
-              decisions={decisions}
-              isClosed={isClosed}
-              busy={decisionsBusy}
-              drafts={objectionDrafts}
-              onDraftChange={(decisionId, value) =>
-                setObjectionDrafts((prev) => ({ ...prev, [decisionId]: value }))
-              }
-              onDraft={() => void draftDecision()}
-              onObject={(decisionId) => void objectDecision(decisionId)}
-              onSign={(decisionId) => void signDecision(decisionId)}
-            />
-          ),
-        }}
-      />
+      {railTabs.length > 0 ? (
+        <RightRail
+          tabs={railTabs}
+          active={rightTab}
+          onSelect={setRightTab}
+          onClose={() => setRightTab(null)}
+          panels={{
+            board: (
+              <BoardPanel
+                board={board}
+                isClosed={isClosed}
+                draft={boardDraft}
+                onDraftChange={setBoardDraft}
+                onCreate={() => void handleCreateBoard()}
+                onPatch={(itemId, patch) => void patchBoard(itemId, patch)}
+                assigneeName={boardAssigneeName}
+              />
+            ),
+            seats: (
+              <SeatsPanel
+                members={personaMembers}
+                isClosed={isClosed}
+                busy={seatBusy}
+                personaTotals={personaTotals}
+                onChange={(memberId, role) => void changeSeat(memberId, role)}
+              />
+            ),
+            summary: (
+              <SummaryPanel
+                summary={summary}
+                isClosed={isClosed}
+                editing={summaryEditing}
+                busy={summaryBusy}
+                error={summaryError}
+                draft={summaryDraft}
+                onDraftChange={(field, value) =>
+                  setSummaryDraft((prev) => ({ ...prev, [field]: value }))
+                }
+                onStartEdit={startSummaryEdit}
+                onSave={() => void saveSummaryEdit()}
+                onCancel={() => setSummaryEditing(false)}
+                onRefresh={() => void refreshSummary()}
+              />
+            ),
+            decisions: (
+              <DecisionsPanel
+                roomId={roomId}
+                decisions={decisions}
+                isClosed={isClosed}
+                busy={decisionsBusy}
+                drafts={objectionDrafts}
+                onDraftChange={(decisionId, value) =>
+                  setObjectionDrafts((prev) => ({ ...prev, [decisionId]: value }))
+                }
+                onDraft={() => void draftDecision()}
+                onObject={(decisionId) => void objectDecision(decisionId)}
+                onSign={(decisionId) => void signDecision(decisionId)}
+              />
+            ),
+          }}
+        />
+      ) : null}
 
       {/* lg 以下：右栏收起时的浮动页签坞 */}
-      {rightTab === null ? (
+      {railTabs.length > 0 && rightTab === null ? (
         <div className="fixed bottom-3 right-3 z-20 flex items-center gap-0.5 rounded-pill border border-line bg-surface p-1 shadow-card lg:hidden">
           {railTabs.map(({ key, icon: Icon, label, badge }) => (
             <button
@@ -858,6 +883,15 @@ export function RoomPage() {
             return ok
           }}
           scrollRef={threadScrollRef}
+        />
+      ) : null}
+
+      {/* 房主专属：邀请链接管理 */}
+      {isHost && roomId ? (
+        <InviteLinksDialog
+          roomId={roomId}
+          open={inviteOpen}
+          onClose={() => setInviteOpen(false)}
         />
       ) : null}
     </div>

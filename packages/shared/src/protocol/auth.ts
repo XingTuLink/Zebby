@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { orgRoleSchema } from './enums.js'
+import { orgRoleSchema, sessionKindSchema } from './enums.js'
 import { NAME_MAX } from './settings.js'
 
 /** 账号对外投影：只含身份与角色，绝不携带任何凭据字段 */
@@ -32,7 +32,12 @@ export type SetupRequest = z.infer<typeof setupRequestSchema>
 export const authStatusResponseSchema = z.object({
   /** 尚无任何已设密码的账号：需要先完成首启设置 */
   needsSetup: z.boolean(),
+  /** 存在有效账号会话（不含访客会话） */
   authenticated: z.boolean(),
   user: authUserSchema.nullable(),
+  /** 会话种类：账号 / 访客；无会话为 null */
+  sessionKind: sessionKindSchema.nullable(),
+  /** 访客会话绑定的房间 id；账号会话与无会话为 null */
+  roomId: z.string().nullable(),
 })
 export type AuthStatusResponse = z.infer<typeof authStatusResponseSchema>

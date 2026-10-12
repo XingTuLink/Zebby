@@ -6,11 +6,15 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import './i18n/index.js'
 import './styles/tokens.css'
 import { App } from './App.js'
+import { RequireAuth } from './components/RequireAuth.js'
 import { ProfilePage } from './pages/ProfilePage.js'
 import { ModelsPage } from './pages/ModelsPage.js'
 import { PersonasPage } from './pages/PersonasPage.js'
 import { RoomsPage } from './pages/RoomsPage.js'
 import { RoomPage } from './pages/RoomPage.js'
+import { SetupPage } from './pages/SetupPage.js'
+import { LoginPage } from './pages/LoginPage.js'
+import { InvitePage } from './pages/InvitePage.js'
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -26,12 +30,17 @@ createRoot(document.getElementById('root')!).render(
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
         <Routes>
-          <Route element={<App />}>
-            <Route path="/" element={<RoomsPage />} />
-            <Route path="/rooms/:roomId" element={<RoomPage />} />
-            <Route path="/settings/profile" element={<ProfilePage />} />
-            <Route path="/settings/models" element={<ModelsPage />} />
-            <Route path="/settings/personas" element={<PersonasPage />} />
+          <Route path="/setup" element={<SetupPage />} />
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="/invite/:token" element={<InvitePage />} />
+          <Route element={<RequireAuth />}>
+            <Route element={<App />}>
+              <Route path="/" element={<RoomsPage />} />
+              <Route path="/rooms/:roomId" element={<RoomPage />} />
+              <Route path="/settings/profile" element={<ProfilePage />} />
+              <Route path="/settings/models" element={<ModelsPage />} />
+              <Route path="/settings/personas" element={<PersonasPage />} />
+            </Route>
           </Route>
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

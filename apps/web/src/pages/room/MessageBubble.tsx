@@ -17,6 +17,7 @@ import { Markdown } from '../../components/Markdown.js'
 import { PersonaProfilePopover } from '../../components/PersonaProfilePopover.js'
 import { QuoteCards, type HumanRefMeta } from '../../components/QuoteCard.js'
 import { cn } from '../../components/ui.js'
+import { copyText } from '../../lib/clipboard.js'
 
 export interface MessageBubbleProps {
   message: MessageDto
@@ -391,24 +392,7 @@ function useCopyAction(text: string | null) {
 
   const copy = useCallback(async () => {
     if (text == null) return
-    let ok = false
-    try {
-      await navigator.clipboard.writeText(text)
-      ok = true
-    } catch {
-      try {
-        const ta = document.createElement('textarea')
-        ta.value = text
-        ta.style.position = 'fixed'
-        ta.style.top = '-9999px'
-        document.body.appendChild(ta)
-        ta.select()
-        ok = document.execCommand('copy')
-        document.body.removeChild(ta)
-      } catch {
-        ok = false
-      }
-    }
+    const ok = await copyText(text)
     if (ok) {
       setCopied(true)
       if (timerRef.current) window.clearTimeout(timerRef.current)

@@ -199,6 +199,14 @@ describe('邀请链接与访客准入', () => {
     expect(msg.status).toBe(201)
     expect(((await msg.json()) as any).senderId).toBe(joinBody.memberId)
 
+    // 状态接口如实回报访客会话与其绑定房间
+    const status = await app.request('/api/auth/status', { headers: { cookie: visitorCookie } })
+    const statusBody: any = await status.json()
+    expect(statusBody.sessionKind).toBe('visitor')
+    expect(statusBody.roomId).toBe(roomId)
+    expect(statusBody.authenticated).toBe(false)
+    expect(statusBody.user).toBeNull()
+
     // 不可建房
     const create = await app.request('/api/rooms', {
       method: 'POST',
