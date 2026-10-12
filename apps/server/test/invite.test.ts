@@ -204,6 +204,7 @@ describe('邀请链接与访客准入', () => {
     const statusBody: any = await status.json()
     expect(statusBody.sessionKind).toBe('visitor')
     expect(statusBody.roomId).toBe(roomId)
+    expect(statusBody.memberId).toBe(joinBody.memberId)
     expect(statusBody.authenticated).toBe(false)
     expect(statusBody.user).toBeNull()
 

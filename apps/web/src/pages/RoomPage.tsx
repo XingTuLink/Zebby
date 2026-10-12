@@ -28,7 +28,7 @@ import { SummaryPanel, type SummaryDraft } from './room/SummaryPanel.js'
 import { ThreadPopover } from './room/ThreadPopover.js'
 import type { RailTab, RightTab, SeatRole, TimelineNode } from './room/types.js'
 import { useRoomLive } from './room/useRoomLive.js'
-import { resolveAvatar, resolveName } from './room/messageView.js'
+import { isOwnMessage, resolveAvatar, resolveName } from './room/messageView.js'
 
 export function RoomPage() {
   const { roomId } = useParams<{ roomId: string }>()
@@ -37,6 +37,8 @@ export function RoomPage() {
   const { data: auth } = useAuthStatus()
   // 访客只有本房访问权，账号级资源（分身/资料）不可读
   const isVisitor = auth?.sessionKind === 'visitor'
+  // 消息左右归属：账号比 user id，访客比席位 id
+  const selfIdentity = { userId: auth?.user?.id ?? null, memberId: auth?.memberId ?? null }
 
   const {
     room,
@@ -747,6 +749,7 @@ export function RoomPage() {
                     onPin={(pinned) => void togglePin(m.id, pinned)}
                     reactionCounts={reactions[m.id]}
                     onSendReaction={(kind) => sendReaction(m.id, kind)}
+                    isOwn={isOwnMessage(m, selfIdentity)}
                   />
                 )
               })}
@@ -890,6 +893,7 @@ export function RoomPage() {
           popoverReplyId={popoverReplyId}
           setPopoverReplyId={setPopoverReplyId}
           canSend={!isClosed}
+          self={selfIdentity}
           onClose={() => setThreadRootOpen(null)}
           onSubmit={async (text, replyToId) => {
             const ok = await submitMessage(text, { replyToId })

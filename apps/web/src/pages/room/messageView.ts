@@ -29,3 +29,15 @@ export function resolveAvatar(
   if (m.personaId) return personaById.get(m.personaId)?.avatarRef ?? null
   return null
 }
+
+/**
+ * 消息是否为当前会话本人所发：账号会话比 user id，访客会话比在席席位 id；
+ * 分身与其他真人的消息一律为否（他人消息靠左、本人消息靠右）。
+ */
+export function isOwnMessage(
+  m: MessageDto,
+  self: { userId?: string | null; memberId?: string | null },
+): boolean {
+  if (m.senderKind !== 'human') return false
+  return m.senderId === self.userId || m.senderId === self.memberId
+}

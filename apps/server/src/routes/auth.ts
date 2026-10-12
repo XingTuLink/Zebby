@@ -43,6 +43,7 @@ export function registerAuthRoutes(
         user: user ? toAuthUserDto(repos, user) : null,
         sessionKind: session?.kind ?? null,
         roomId: session?.kind === 'visitor' ? session.roomId : null,
+        memberId: session?.kind === 'visitor' ? session.memberId : null,
         selfServeRegistrationEnabled: repos.systemSettings.get('registration.selfServeEnabled'),
         permissions,
       }),

@@ -5,7 +5,7 @@ import type { MessageDto, Persona, RoomMemberDto } from '@zebby/shared'
 import type { HumanRefMeta } from '../../components/QuoteCard.js'
 import { Button, TextArea } from '../../components/ui.js'
 import { MessageBubble } from './MessageBubble.js'
-import { resolveAvatar, resolveName } from './messageView.js'
+import { isOwnMessage, resolveAvatar, resolveName } from './messageView.js'
 
 export interface ThreadPopoverProps {
   root: MessageDto
@@ -20,6 +20,8 @@ export interface ThreadPopoverProps {
   popoverReplyId: string | null
   setPopoverReplyId: (id: string | null) => void
   canSend: boolean
+  /** 当前会话本人身份（账号 user id / 访客席位 id），用于消息左右归属 */
+  self: { userId?: string | null; memberId?: string | null }
   onClose: () => void
   onSubmit: (text: string, replyToId: string | null) => Promise<boolean>
   scrollRef: React.RefObject<HTMLDivElement>
@@ -38,6 +40,7 @@ export function ThreadPopover({
   popoverReplyId,
   setPopoverReplyId,
   canSend,
+  self,
   onClose,
   onSubmit,
   scrollRef,
@@ -98,6 +101,7 @@ export function ThreadPopover({
               replyToName={root.replyToId ? resolveRefMeta(root.replyToId)?.name ?? null : null}
               resolveRefMeta={resolveRefMeta}
               onJumpRef={onJumpRef}
+              isOwn={isOwnMessage(root, self)}
             />
             {replies.length > 0 ? <div className="border-t border-line" /> : null}
             {replies.map((m) => (
@@ -115,6 +119,7 @@ export function ThreadPopover({
                 onJumpRef={onJumpRef}
                 canAct={canSend}
                 onReply={() => setPopoverReplyId(m.id)}
+                isOwn={isOwnMessage(m, self)}
               />
             ))}
           </div>

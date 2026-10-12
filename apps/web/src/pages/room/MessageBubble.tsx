@@ -43,6 +43,8 @@ export interface MessageBubbleProps {
   reactionCounts?: ReactionCounts
   /** 送花/扔番茄：无数量限制，连点连送（动画在组件内播放） */
   onSendReaction?: (kind: ReactionKind) => void
+  /** 当前会话本人发言：靠右气泡；分身与其他真人靠左 */
+  isOwn?: boolean
 }
 
 export function MessageBubble({
@@ -65,6 +67,7 @@ export function MessageBubble({
   onPin,
   reactionCounts,
   onSendReaction,
+  isOwn = false,
 }: MessageBubbleProps) {
   const { t } = useTranslation()
   const isPersona = message.senderKind === 'persona'
@@ -168,7 +171,7 @@ export function MessageBubble({
   return (
     <div
       id={`msg-${message.id}`}
-      className={cn('group relative flex gap-2.5', isPersona ? 'flex-row' : 'flex-row-reverse')}
+      className={cn('group relative flex gap-2.5', isOwn ? 'flex-row-reverse' : 'flex-row')}
     >
       <div ref={fxLayerRef} aria-hidden className="reaction-fx-layer" />
       {isPersona && persona ? (
@@ -184,7 +187,7 @@ export function MessageBubble({
       ) : (
         <Avatar avatarRef={avatarRef} size={34} className="mt-0.5 shrink-0 self-start" />
       )}
-      <div className={cn('flex min-w-0 max-w-[78%] flex-col gap-1', isPersona ? 'items-start' : 'items-end')}>
+      <div className={cn('flex min-w-0 max-w-[78%] flex-col gap-1', isOwn ? 'items-end' : 'items-start')}>
         <div className="flex items-center gap-1.5 text-xs text-tertiary">
           <span className="font-medium text-secondary">{displayName}</span>
           {isPersona ? <span className="rounded-tag bg-accent-soft px-1.5 text-[10px] text-accent">{personaLabel}</span> : null}
@@ -224,7 +227,7 @@ export function MessageBubble({
           onContextMenu={handleContextMenu}
           className={cn(
             'rounded-card px-3.5 py-2 text-[14px] leading-relaxed',
-            isPersona ? 'bg-surface shadow-card' : 'bg-bubble text-content',
+            isOwn ? 'bg-bubble text-content' : 'bg-surface shadow-card',
             message.status === 'aborted' && 'text-tertiary line-through opacity-70',
             message.status === 'failed' && 'text-danger',
             highlighted && 'msg-bubble--hl',

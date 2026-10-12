@@ -50,6 +50,8 @@ export const authStatusResponseSchema = z.object({
   sessionKind: sessionKindSchema.nullable(),
   /** 访客会话绑定的房间 id；账号会话与无会话为 null */
   roomId: z.string().nullable(),
+  /** 访客会话绑定的在席席位 id（前端用于识别本人发言）；账号会话与无会话为 null */
+  memberId: z.string().nullable(),
   /** 自助注册是否开启（系统配置 registration.selfServeEnabled） */
   selfServeRegistrationEnabled: z.boolean(),
   /** 当前账号生效权限点并集（admin 短路为全量）；访客与无会话为空数组 */
