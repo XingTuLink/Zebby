@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { asc, eq } from 'drizzle-orm'
+import { asc, eq, sql } from 'drizzle-orm'
 import type { Db } from '../client.js'
 import { modelConfigs } from '../schema/index.js'
 import type {
@@ -64,6 +64,48 @@ export class ModelConfigRepository {
     } catch (err) {
       rethrowConstraintError(err)
     }
+  }
+
+  /**
+   * 把指定配置设为工作区唯一默认：同事务先清空同工作区其余标记，
+   * 保证「至多一个默认」的不变量。
+   */
+  setDefault(workspaceId: string, id: string): SafeModelConfig | null {
+    try {
+      const row = this.db.transaction((tx) => {
+        // 目标不存在时直接中止事务，不得先清空现有默认
+        const target = tx
+          .select({ id: modelConfigs.id })
+          .from(modelConfigs)
+          .where(eq(modelConfigs.id, id))
+          .get()
+        if (!target) return null
+        tx.update(modelConfigs)
+          .set({ isDefault: false })
+          .where(eq(modelConfigs.workspaceId, workspaceId))
+          .run()
+        return tx
+          .update(modelConfigs)
+          .set({ isDefault: true })
+          .where(eq(modelConfigs.id, id))
+          .returning()
+          .get()
+      })
+      return row ? toSafeModelConfig(row) : null
+    } catch (err) {
+      rethrowConstraintError(err)
+    }
+  }
+
+  /** 工作区内是否已有任何模型配置（首个配置自动成为默认） */
+  existsInWorkspace(workspaceId: string): boolean {
+    const row = this.db
+      .select({ one: sql<number>`1` })
+      .from(modelConfigs)
+      .where(eq(modelConfigs.workspaceId, workspaceId))
+      .limit(1)
+      .get()
+    return row !== undefined
   }
 
   /**

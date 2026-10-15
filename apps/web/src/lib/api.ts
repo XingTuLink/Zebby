@@ -20,6 +20,7 @@ import type {
   BoardCreateRequest,
   BoardItemDto,
   BoardPatchRequest,
+  ChangePasswordRequest,
   CloseCriteriaState,
   DecisionDto,
   DecisionListResponse,
@@ -43,11 +44,14 @@ import type {
   Persona,
   PersonaCreate,
   PersonaPatchInput,
+  PersonaRefineRequest,
+  PersonaRefineResponse,
   PersonaSignalsResponse,
   Profile,
   ProfileUpdate,
   ReactionKind,
   RoomCreate,
+  RoomPatch,
   RoomDetailDto,
   RoomMemberDto,
   RoomList,
@@ -107,6 +111,11 @@ export const api = {
       body: JSON.stringify(input),
     }),
   logout: () => request<void>('/api/auth/logout', { method: 'POST' }),
+  changePassword: (input: ChangePasswordRequest) =>
+    request<void>('/api/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
 
   getProfile: () => request<Profile>('/api/profile'),
   updateProfile: (patch: ProfileUpdate) =>
@@ -146,6 +155,11 @@ export const api = {
     }),
   archivePersona: (id: string) =>
     request<void>(`/api/personas/${id}`, { method: 'DELETE' }),
+  refinePersonality: (input: PersonaRefineRequest) =>
+    request<PersonaRefineResponse>('/api/personas/refine-personality', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
 
   getPersonaSignals: (id: string) =>
     request<PersonaSignalsResponse>(`/api/personas/${id}/signals`),
@@ -240,6 +254,11 @@ export const api = {
       body: JSON.stringify(input),
     }),
   getRoom: (id: string) => request<RoomDetailDto>(`/api/rooms/${id}`),
+  patchRoom: (id: string, input: RoomPatch) =>
+    request<RoomDetailDto>(`/api/rooms/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    }),
   closeRoom: (id: string) =>
     request<RoomDetailDto>(`/api/rooms/${id}`, {
       method: 'PATCH',
@@ -289,6 +308,7 @@ export const api = {
       refs?: string[]
       threadRootId?: string | null
       replyToId?: string | null
+      mentionPersonaIds?: string[]
     },
   ) =>
     request<MessageDto>(`/api/rooms/${roomId}/messages`, {
@@ -298,6 +318,9 @@ export const api = {
         ...(input.refs ? { refs: input.refs.map((messageId) => ({ messageId })) } : {}),
         ...(input.threadRootId !== undefined ? { threadRootId: input.threadRootId } : {}),
         ...(input.replyToId !== undefined ? { replyToId: input.replyToId } : {}),
+        ...(input.mentionPersonaIds?.length
+          ? { mentionPersonaIds: input.mentionPersonaIds }
+          : {}),
       }),
     }),
   pinMessage: (roomId: string, messageId: string, pinned: boolean) =>

@@ -137,6 +137,41 @@ describe('ModelConfigRepository', () => {
     expect(patched).not.toHaveProperty('apiKeyEncrypted')
     expect(toSafeModelConfig).toBeTypeOf('function')
   })
+
+  test('setDefault 保证工作区内默认标记唯一；existsInWorkspace 反映有无配置', () => {
+    const repos = createRepositories(handle.db)
+    const ws = repos.workspaces.create({ name: '默认工作区' })
+    const otherWs = repos.workspaces.create({ name: '其他工作区' })
+    const base = {
+      protocol: 'ollama' as const,
+      baseUrl: 'http://127.0.0.1:11434',
+      modelName: 'q2',
+    }
+    expect(repos.modelConfigs.existsInWorkspace(ws.id)).toBe(false)
+
+    const a = repos.modelConfigs.create({ ...base, workspaceId: ws.id, name: 'A' })
+    const b = repos.modelConfigs.create({ ...base, workspaceId: ws.id, name: 'B' })
+    expect(repos.modelConfigs.existsInWorkspace(ws.id)).toBe(true)
+    expect(repos.modelConfigs.existsInWorkspace(otherWs.id)).toBe(false)
+
+    repos.modelConfigs.setDefault(ws.id, a.id)
+    expect(repos.modelConfigs.get(a.id)?.isDefault).toBe(true)
+    expect(repos.modelConfigs.get(b.id)?.isDefault).toBe(false)
+
+    // 转移默认：旧默认必须被清除，全工作区恰有一个 true
+    repos.modelConfigs.setDefault(ws.id, b.id)
+    expect(repos.modelConfigs.get(a.id)?.isDefault).toBe(false)
+    expect(repos.modelConfigs.get(b.id)?.isDefault).toBe(true)
+    const defaults = repos.modelConfigs
+      .listByWorkspace(ws.id)
+      .filter((m) => m.isDefault)
+    expect(defaults).toHaveLength(1)
+    expect(defaults[0]!.id).toBe(b.id)
+
+    // 不存在的 id：返回 null，不改动现有默认
+    expect(repos.modelConfigs.setDefault(ws.id, 'no-such-id')).toBeNull()
+    expect(repos.modelConfigs.get(b.id)?.isDefault).toBe(true)
+  })
 })
 
 describe('PersonaRepository', () => {

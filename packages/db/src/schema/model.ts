@@ -27,6 +27,8 @@ export const modelConfigs = sqliteTable('model_configs', {
    */
   numCtx: integer('num_ctx'),
   enabled: integer('enabled', { mode: 'boolean' }).notNull().default(true),
+  /** 工作区内至多一个默认模型：新建分身等场景的显式预选，不依赖列表顺序 */
+  isDefault: integer('is_default', { mode: 'boolean' }).notNull().default(false),
   createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
 })
 

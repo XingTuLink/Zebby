@@ -55,6 +55,8 @@ export const modelConfigSchema = z.object({
   /** Ollama 上下文窗口 token 数；null = 沿用 Ollama 默认 */
   numCtx: z.number().int().nullable(),
   enabled: z.boolean(),
+  /** 工作区内至多一个默认模型；新建分身等场景按此显式预选 */
+  isDefault: z.boolean(),
   createdAt: z.number().int(),
 })
 export type ModelConfig = z.infer<typeof modelConfigSchema>
@@ -76,6 +78,8 @@ export const modelConfigCreateSchema = z
     priceOutputPerMtok: price.default(0),
     numCtx: numCtx.nullish(),
     enabled: z.boolean().default(true),
+    /** 显式设为工作区默认（同工作区其余配置自动取消标记） */
+    isDefault: z.boolean().optional(),
   })
   .strict()
 export type ModelConfigCreate = z.infer<typeof modelConfigCreateSchema>
@@ -92,6 +96,7 @@ export const modelConfigPatchSchema = z
     priceOutputPerMtok: price.optional(),
     numCtx: numCtx.nullish(),
     enabled: z.boolean().optional(),
+    isDefault: z.boolean().optional(),
   })
   .strict()
 export type ModelConfigPatch = z.infer<typeof modelConfigPatchSchema>
@@ -132,6 +137,27 @@ export const personaPatchSchema = z
   })
   .strict()
 export type PersonaPatchInput = z.infer<typeof personaPatchSchema>
+
+/** 性格「优化表达」：用所选模型把草稿/一句话扩写成完整分身性格 */
+export const personaRefineSchema = z
+  .object({
+    modelConfigId: z.string().min(1),
+    /** 分身名（可空）；帮助模型贴合身份 */
+    name: z.string().trim().max(NAME_MAX).default(''),
+    /** 现有性格草稿（可空，但 name/personality 至少一个非空） */
+    personality: z.string().max(PERSONALITY_MAX).default(''),
+  })
+  .strict()
+  .refine((d) => d.name.trim().length > 0 || d.personality.trim().length > 0, {
+    message: 'name or personality required',
+    path: ['personality'],
+  })
+export type PersonaRefineRequest = z.infer<typeof personaRefineSchema>
+
+export const personaRefineResponseSchema = z
+  .object({ personality: z.string().min(1).max(PERSONALITY_MAX) })
+  .strict()
+export type PersonaRefineResponse = z.infer<typeof personaRefineResponseSchema>
 
 /* ---------------------------------- 头像资源 ---------------------------------- */
 

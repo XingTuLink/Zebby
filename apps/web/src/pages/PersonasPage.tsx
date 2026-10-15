@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Cherry, Pencil, Plus, Tags, Trash2, Users } from 'lucide-react'
+import { Cherry, Pencil, Plus, Sparkles, Tags, Trash2, Users } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { Persona } from '@zebby/shared'
 import { api, ApiError } from '../lib/api.js'
 import { Avatar, AvatarPicker } from '../components/Avatar.js'
+import { PERSONA_TEMPLATE_IDS } from '../lib/persona-templates.js'
+import { pickDefaultModel } from '../lib/model-default.js'
 import {
   Badge,
   Button,
@@ -189,8 +191,9 @@ function PersonaFormModal({
   const [errorKey, setErrorKey] = useState<string | null>(null)
 
   useEffect(() => {
-    if (!persona && !form.modelConfigId && modelsQuery.data?.[0]) {
-      setForm((f) => ({ ...f, modelConfigId: modelsQuery.data![0]!.id }))
+    if (!persona && !form.modelConfigId) {
+      const preferred = pickDefaultModel(modelsQuery.data ?? [])
+      if (preferred) setForm((f) => ({ ...f, modelConfigId: preferred.id }))
     }
     // 仅在模型列表首次到达时补默认值
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -229,6 +232,38 @@ function PersonaFormModal({
     onError: (e) => setErrorKey(errKeyOf(e)),
   })
 
+  const [refining, setRefining] = useState(false)
+
+  async function handleRefine() {
+    if (!form.modelConfigId || refining) return
+    if (!form.name.trim() && !form.personality.trim()) {
+      setErrorKey('personas.refineNeedInput')
+      return
+    }
+    setRefining(true)
+    setErrorKey(null)
+    try {
+      const res = await api.refinePersonality({
+        modelConfigId: form.modelConfigId,
+        name: form.name,
+        personality: form.personality,
+      })
+      set('personality', res.personality)
+    } catch (e) {
+      setErrorKey(errKeyOf(e))
+    } finally {
+      setRefining(false)
+    }
+  }
+
+  function applyTemplate(id: string) {
+    setForm((f) => ({
+      ...f,
+      name: tt(`personas.tpl.${id}.name`),
+      personality: tt(`personas.tpl.${id}.personality`),
+    }))
+  }
+
   const modelLabel =
     modelsQuery.data?.find((m) => m.id === form.modelConfigId)?.name ?? ''
 
@@ -252,6 +287,27 @@ function PersonaFormModal({
     >
       <div className="grid grid-cols-1 gap-5 md:grid-cols-[1fr_220px]">
         <div className="flex flex-col gap-4">
+          {!persona ? (
+            <div className="flex flex-col gap-1.5">
+              <span className="text-[13px] font-medium text-secondary">
+                {t('personas.templates')}
+              </span>
+              <div className="flex flex-wrap gap-2">
+                {PERSONA_TEMPLATE_IDS.map((id) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => applyTemplate(id)}
+                    className="rounded-pill border border-line px-2.5 py-1 text-xs text-secondary transition-colors duration-[180ms] hover:border-accent hover:text-accent"
+                  >
+                    {tt(`personas.tpl.${id}.name`)}
+                  </button>
+                ))}
+              </div>
+              <span className="text-xs text-tertiary">{t('personas.templatesHint')}</span>
+            </div>
+          ) : null}
+
           <Field label={t('personas.model')} required htmlFor="p-model">
             <Select
               id="p-model"
@@ -290,7 +346,28 @@ function PersonaFormModal({
             />
           </Field>
 
-          <Field label={t('personas.personality')} htmlFor="p-personality">
+          <Field
+            htmlFor="p-personality"
+            label={
+              <span className="flex w-full items-center justify-between gap-2">
+                <span>{t('personas.personality')}</span>
+                <button
+                  type="button"
+                  onClick={() => void handleRefine()}
+                  disabled={refining || !form.modelConfigId}
+                  title={
+                    form.modelConfigId
+                      ? t('personas.refineHint')
+                      : t('personas.refineNeedModel')
+                  }
+                  className="inline-flex items-center gap-1 rounded-pill border border-line px-2 py-0.5 text-xs font-normal text-accent transition-colors duration-[180ms] hover:border-accent disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {refining ? <Spinner /> : <Sparkles size={12} strokeWidth={1.6} />}
+                  {t('personas.refine')}
+                </button>
+              </span>
+            }
+          >
             <TextArea
               id="p-personality"
               rows={5}

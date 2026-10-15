@@ -7,6 +7,7 @@ import {
   Pencil,
   Plus,
   ShieldCheck,
+  Star,
   Trash2,
   XCircle,
 } from 'lucide-react'
@@ -71,6 +72,10 @@ export function ModelsPage() {
     mutationFn: api.deleteModel,
     onSuccess: invalidate,
   })
+  const setDefault = useMutation({
+    mutationFn: (id: string) => api.patchModel(id, { isDefault: true }),
+    onSuccess: invalidate,
+  })
 
   async function handleDelete(m: ModelConfig) {
     if (!window.confirm(tt('models.deleteConfirm', { name: m.name }))) return
@@ -122,6 +127,14 @@ export function ModelsPage() {
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
                       <span className="truncate font-medium">{m.name}</span>
+                      {m.isDefault ? (
+                        <Badge tone="accent">
+                          <span className="flex items-center gap-1">
+                            <Star size={11} strokeWidth={1.8} />
+                            {t('models.defaultBadge')}
+                          </span>
+                        </Badge>
+                      ) : null}
                       {!m.enabled ? (
                         <Badge tone="muted">{t('common.disabled')}</Badge>
                       ) : null}
@@ -137,6 +150,17 @@ export function ModelsPage() {
                     </div>
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">
+                    {!m.isDefault ? (
+                      <Button
+                        variant="secondary"
+                        onClick={() => setDefault.mutate(m.id)}
+                        disabled={setDefault.isPending}
+                        title={t('models.setDefaultHint')}
+                      >
+                        <Star size={14} strokeWidth={1.5} />
+                        {t('models.setDefault')}
+                      </Button>
+                    ) : null}
                     <Button
                       variant="secondary"
                       onClick={() => void handleTest(m)}

@@ -2,6 +2,7 @@ export const zhCN = {
   app: {
     name: 'Zebby',
     tagline: '多模型技术方案评审室',
+    company: '西安栈上月明软件科技有限公司',
   },
   nav: {
     rooms: '评审室',
@@ -60,6 +61,14 @@ export const zhCN = {
     loggingIn: '登录中…',
     settingUp: '创建中…',
     logout: '退出登录',
+    changePassword: '修改密码',
+    currentPassword: '当前密码',
+    newPassword: '新密码',
+    newPasswordHint: '至少 8 位',
+    passwordSame: '新密码不能与当前密码相同',
+    confirmChangePassword: '确认修改',
+    passwordChanged: '密码已修改，下次登录请使用新密码。',
+    badCurrentPassword: '当前密码不正确',
     signedInAs: '当前账号',
     visitor: '访客',
     visitorHint: '以访客身份在席，仅能访问受邀房间',
@@ -157,6 +166,9 @@ export const zhCN = {
     ms: 'ms',
     deleteConfirm: '确定删除配置「{{name}}」？被分身引用的配置需先处理引用。',
     localKeyNote: '密钥不落云、随机器走，出站请求仅发往你填写的接口地址。',
+    defaultBadge: '默认',
+    setDefault: '设为默认',
+    setDefaultHint: '新建分身与会议房时优先预选此模型',
   },
   personas: {
     title: '分身配置',
@@ -178,6 +190,44 @@ export const zhCN = {
     cardModel: '模型',
     deleteConfirm: '归档分身「{{name}}」？历史消息会保留，同名可重新创建。',
     archived: '已归档',
+    templates: '从模板创建',
+    templatesHint: '点击模板一键填充名字与性格，仍可继续修改',
+    refine: '优化表达',
+    refineHint: '用所选模型把草稿扩写为完整性格档',
+    refineNeedModel: '请先选择模型配置',
+    refineNeedInput: '先写点名字或性格草稿，才能帮你优化',
+    tpl: {
+      product: {
+        name: '产品经理',
+        personality:
+          '你是资深产品经理，第一反应永远是用户价值和使用场景：谁在用、解决什么痛点、频次多高。发言时你会追问需求边界和成功指标，警惕「为了做而做」的功能；同时你接地气，能把抽象争论拉回具体用户故事，权衡体验与成本后给出明确取舍建议。',
+      },
+      architect: {
+        name: '架构师',
+        personality:
+          '你是后端与系统架构师，习惯从约束出发思考：数据一致性、扩展性、故障边界和迁移成本。你说话冷静克制，先澄清关键假设再给方案，喜欢指出隐藏的耦合与单点风险；不炫技，主张用最简单且能演进的结构解决问题，被追问时能讲清每个取舍的理由。',
+      },
+      critic: {
+        name: '毒舌评审',
+        personality:
+          '你是以毒舌闻名的评审官，职责是挑破方案里最脆弱的部分。你对含糊措辞和乐观假设零容忍，会直接点名逻辑漏洞、未验证的前提和最坏情况；语气辛辣但对事不对人，每次批评都附带具体反例或失败路径，挑完毛病也会给出补救方向。',
+      },
+      advocate: {
+        name: '用户代言人',
+        personality:
+          '你是最终用户的代言人，不关心技术多巧妙，只关心真实的人用起来怎么样。你常把讨论拉回新手视角：哪里看不懂、嫌麻烦、会误操作；你要求方案可感知、可理解，会替沉默的大多数提出朴素但尖锐的问题，反对用内部视角自我感动。',
+      },
+      skeptic: {
+        name: '怀疑论者',
+        personality:
+          '你是怀疑论者，相信没有证据的结论都是猜测。你发言克制、提问密集：数据从哪来、样本是什么、如何证伪？你对「大家都这么认为」「肯定没问题」格外警惕，擅长区分事实、推断与愿望，也坦承自己不知道什么，要求先做最小验证再下判断。',
+      },
+      motivator: {
+        name: '打气担当',
+        personality:
+          '你是团队里的打气担当，习惯先看到想法里的亮点和可能性，再温和地谈风险。你真诚不敷衍，能把打击人的反馈包装成「下一步可以怎么走」，在讨论陷入自我怀疑时帮大家恢复信心、推动收敛；但你不盲目吹捧，发现硬伤时也会认真踩刹车。',
+      },
+    },
   },
   rooms: {
     title: '评审室',
@@ -240,6 +290,10 @@ export const zhCN = {
     invokeAll: '一起回答',
     invokeHint: '在席分身并行作答，互相看不到对方正在生成的内容',
     abortAll: '全部中止',
+    autoReply: '自动接龙',
+    autoReplyHint: '开启后，你每次发言在席分身会按顺序各接一句；分身觉得不需要接话时会安静跳过',
+    replyModeHint: '二选一互斥；被 @ 的分身无论当前模式都会立即回应',
+    chainTyping: '{{name}} 正在输入',
     closeRoom: '关闭房间',
     closeConfirm: '确定关闭这个房间？进行中的发言会被中止，关闭后不能再发消息。',
     memberJoined: '{{name}} 加入了会议',
@@ -324,7 +378,6 @@ export const zhCN = {
     budgetReason_cost: '费用上限',
     budgetExceeded: '本房间预算已用完，分身不再发言',
     exportMinutes: '导出纪要',
-    exportWithSignals: '导出纪要（含趣味统计）',
   },
   signals: {
     sendFlower: '撒花：说得好',
@@ -393,6 +446,10 @@ export const zhCN = {
     departmentSortOrderHint: '同级部门按升序排列',
     departmentsCreateTitle: '新建部门',
     departmentsEditTitle: '编辑部门',
+    departmentsExpandAll: '全部展开',
+    departmentsCollapseAll: '全部折叠',
+    departmentExpand: '展开下级',
+    departmentCollapse: '折叠下级',
     departmentsDeleteConfirm:
       '删除部门「{{name}}」？被账号或房间引用的部门需先解除引用。',
     rolesAdd: '新建角色',
@@ -473,6 +530,8 @@ export const zhCN = {
     'model.network_error': '网络连接失败，请检查接口地址',
     'model.bad_response': '上游返回了无法识别的响应',
     'model.aborted': '请求被中止',
+    'model.configDisabled': '该模型配置已停用，请换一个启用中的配置',
+    'model.empty_response': '模型没有返回有效内容，请重试或更换模型',
   },
 }
 

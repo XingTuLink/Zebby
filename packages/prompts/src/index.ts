@@ -21,6 +21,12 @@ export {
   buildPersonaTagsBlock,
   type ExpressionSignal,
 } from './signals.js'
+export {
+  AUTO_CHAIN_DIRECTIVE,
+  CHAIN_SILENCE_MARKER,
+  CHAIN_SILENCE_VARIANTS,
+} from './chain.js'
+export { PERSONALITY_REFINER_PROMPT, buildRefinerUserMessage } from './refine-personality.js'
 
 /** 席位职能 → 职能层 prompt 映射；无职能席位返回 undefined */
 export const SEAT_FUNCTION_PROMPTS: Record<string, string> = {

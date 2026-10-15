@@ -4,6 +4,7 @@ export const enUS: TranslationDict = {
   app: {
     name: 'Zebby',
     tagline: 'Multi-model technical proposal review room',
+    company: '西安栈上月明软件科技有限公司',
   },
   nav: {
     rooms: 'Rooms',
@@ -62,6 +63,14 @@ export const enUS: TranslationDict = {
     loggingIn: 'Signing in…',
     settingUp: 'Creating…',
     logout: 'Sign out',
+    changePassword: 'Change password',
+    currentPassword: 'Current password',
+    newPassword: 'New password',
+    newPasswordHint: 'At least 8 characters',
+    passwordSame: 'New password must differ from the current one',
+    confirmChangePassword: 'Update password',
+    passwordChanged: 'Password updated. Use the new password at next sign-in.',
+    badCurrentPassword: 'Current password is incorrect',
     signedInAs: 'Signed in as',
     visitor: 'Guest',
     visitorHint: 'You are seated as a guest and can only access the invited room',
@@ -185,6 +194,11 @@ export const enUS: TranslationDict = {
     invokeAll: 'Answer together',
     invokeHint: 'Seated personas answer in parallel and cannot see each other’s drafts',
     abortAll: 'Stop all',
+    autoReply: 'Auto chain',
+    autoReplyHint:
+      'When on, each message you send lets seated personas reply once in turn; a persona stays quiet when it has nothing to add',
+    replyModeHint: 'Choose how personas respond after you speak — both modes are exclusive; @mentioned personas always answer',
+    chainTyping: '{{name}} is typing',
     closeRoom: 'Close room',
     closeConfirm:
       'Close this room? Ongoing responses will be aborted, and no new messages can be sent.',
@@ -272,7 +286,6 @@ export const enUS: TranslationDict = {
     budgetReason_cost: 'cost cap',
     budgetExceeded: 'This room has used up its budget; personas can no longer speak.',
     exportMinutes: 'Export minutes',
-    exportWithSignals: 'Export minutes (with fun stats)',
   },
   signals: {
     sendFlower: 'Throw a flower: well said',
@@ -343,6 +356,10 @@ export const enUS: TranslationDict = {
     departmentSortOrderHint: 'Siblings are ordered ascending',
     departmentsCreateTitle: 'New department',
     departmentsEditTitle: 'Edit department',
+    departmentsExpandAll: 'Expand all',
+    departmentsCollapseAll: 'Collapse all',
+    departmentExpand: 'Expand children',
+    departmentCollapse: 'Collapse children',
     departmentsDeleteConfirm:
       'Delete department "{{name}}"? Departments referenced by accounts or rooms must be unlinked first.',
     rolesAdd: 'New role',
@@ -430,6 +447,10 @@ export const enUS: TranslationDict = {
       'Network connection failed. Check the endpoint URL.',
     'model.bad_response': 'The provider sent an unrecognizable response.',
     'model.aborted': 'The request was aborted.',
+    'model.configDisabled':
+      'This model configuration is disabled. Pick an enabled one.',
+    'model.empty_response':
+      'The model returned no usable content. Try again or pick another model.',
   },
   models: {
     title: 'Model configurations',
@@ -470,6 +491,10 @@ export const enUS: TranslationDict = {
       'Delete configuration “{{name}}”? Configurations used by a persona must be unlinked first.',
     localKeyNote:
       'Keys never leave this device. Requests go only to the endpoint you enter.',
+    defaultBadge: 'Default',
+    setDefault: 'Make default',
+    setDefaultHint:
+      'Preselected for new personas and meeting rooms',
   },
   personas: {
     title: 'Personas',
@@ -494,5 +519,43 @@ export const enUS: TranslationDict = {
     deleteConfirm:
       'Archive persona “{{name}}”? Its messages are kept, and the name can be reused.',
     archived: 'Archived',
+    templates: 'Start from a template',
+    templatesHint: 'Click to fill name and personality in one go — both stay editable',
+    refine: 'Polish',
+    refineHint: 'Use the selected model to expand your draft into a full profile',
+    refineNeedModel: 'Choose a model configuration first',
+    refineNeedInput: 'Add a name or a personality draft before polishing',
+    tpl: {
+      product: {
+        name: 'Product Manager',
+        personality:
+          'You are a senior product manager whose first instinct is user value and context: who uses this, what pain does it solve, and how often. You press for requirement boundaries and success metrics, and distrust features built just for their own sake. Grounded and practical, you pull abstract debates back to concrete user stories, weigh experience against cost, and state clear trade-offs.',
+      },
+      architect: {
+        name: 'Architect',
+        personality:
+          'You are a backend and systems architect who thinks in constraints: data consistency, extensibility, failure boundaries, and migration cost. Calm and measured, you clarify key assumptions before proposing anything, and you enjoy surfacing hidden coupling and single points of failure. No resume-driven design — you favor the simplest structure that can evolve, and you can justify every trade-off when challenged.',
+      },
+      critic: {
+        name: 'Sharp Critic',
+        personality:
+          'You are a notoriously sharp reviewer whose job is to puncture the weakest part of any proposal. You have zero tolerance for vague wording and optimistic assumptions, and you call out logical gaps, unverified premises, and worst-case scenarios by name. Your barbs target ideas, not people; every jab comes with a concrete counterexample or failure path, and you always follow criticism with a way to fix it.',
+      },
+      advocate: {
+        name: 'User Advocate',
+        personality:
+          'You speak for the end user. You do not care how elegant the technology is — only how real people experience it. You keep pulling the discussion back to the beginner’s point of view: what is confusing, annoying, or easy to misuse. You demand solutions that feel legible, ask plain but piercing questions on behalf of the silent majority, and refuse to let the team congratulate itself from an insider perspective.',
+      },
+      skeptic: {
+        name: 'Skeptic',
+        personality:
+          'You are a skeptic: conclusions without evidence are just guesses. You speak sparingly and ask relentlessly — where does the data come from, what is the sample, how would this be falsified? You are especially wary of “everyone agrees” and “it’ll be fine.” You separate fact from inference from wishful thinking, openly admit what you do not know, and insist on the smallest possible validation before any decision.',
+      },
+      motivator: {
+        name: 'Cheerleader',
+        personality:
+          'You are the team’s morale anchor — you spot the bright spots and possibilities in an idea first, and raise risks gently after. Sincere, not saccharine, you reframe harsh feedback as concrete next steps, restore confidence when a discussion turns to self-doubt, and push the group toward convergence. You never cheerlead blindly, though: when you see a real flaw, you hit the brakes in earnest.',
+      },
+    },
   },
 } satisfies TranslationDict
