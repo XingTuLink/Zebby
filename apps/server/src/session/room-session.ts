@@ -59,6 +59,8 @@ export class RoomSession {
   /** 最近一次席位描述，退会贴条需要名字 */
   private readonly memberInfo = new Map<string, LifecycleMember>()
   private readonly pendingLifecycle: PendingLifecycle[] = []
+  /** 自动接龙链中止回调（关房/全部中止时触发，阻止后续分身启动） */
+  private readonly chainAborts = new Set<() => void>()
   private closing = false
 
   private constructor(
@@ -129,11 +131,28 @@ export class RoomSession {
 
   /** 中止本房间全部进行中生成，返回被中止项（半截草稿由上层逐条置 aborted） */
   abortAll(): ActiveInvoke[] {
+    this.abortChains()
     const items = [...this.active.values()]
     for (const item of items) item.controller.abort()
     this.active.clear()
     if (items.length > 0) this.onInvokeSettled()
     return items
+  }
+
+  /**
+   * 登记自动接龙链的中止回调：abortAll/关房时除中止当前生成外，
+   * 还要阻止队列里尚未开始的分身继续启动。返回注销函数。
+   */
+  registerChainAbort(onAbort: () => void): () => void {
+    this.chainAborts.add(onAbort)
+    return () => {
+      this.chainAborts.delete(onAbort)
+    }
+  }
+
+  private abortChains(): void {
+    for (const cb of this.chainAborts) cb()
+    this.chainAborts.clear()
   }
 
   hasActiveInvokes(): boolean {

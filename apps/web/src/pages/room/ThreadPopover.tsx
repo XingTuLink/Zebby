@@ -13,7 +13,8 @@ export interface ThreadPopoverProps {
   members: RoomMemberDto[]
   personaById: Map<string, Persona>
   humanAvatar: string | null
-  personaLabel: string
+  /** 分身标签：坐职能席时显示主持人/秘书/起草人，否则显示通用分身文案 */
+  resolvePersonaLabel: (personaId: string | null) => string
   highlightId: string | null
   resolveRefMeta: (id: string) => HumanRefMeta | undefined
   onJumpRef: (id: string) => void
@@ -33,7 +34,7 @@ export function ThreadPopover({
   members,
   personaById,
   humanAvatar,
-  personaLabel,
+  resolvePersonaLabel,
   highlightId,
   resolveRefMeta,
   onJumpRef,
@@ -94,7 +95,7 @@ export function ThreadPopover({
               message={root}
               displayName={resolveName(root, members, personaById)}
               avatarRef={resolveAvatar(root, personaById, humanAvatar)}
-              personaLabel={personaLabel}
+              personaLabel={resolvePersonaLabel(root.personaId)}
               persona={root.personaId ? personaById.get(root.personaId) : undefined}
               highlighted={highlightId === root.id}
               cardHighlightId={highlightId}
@@ -110,7 +111,7 @@ export function ThreadPopover({
                 message={m}
                 displayName={resolveName(m, members, personaById)}
                 avatarRef={resolveAvatar(m, personaById, humanAvatar)}
-                personaLabel={personaLabel}
+                personaLabel={resolvePersonaLabel(m.personaId)}
                 persona={m.personaId ? personaById.get(m.personaId) : undefined}
                 highlighted={highlightId === m.id}
                 cardHighlightId={highlightId}

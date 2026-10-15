@@ -188,7 +188,14 @@ export function MessageBubble({
         <Avatar avatarRef={avatarRef} size={34} className="mt-0.5 shrink-0 self-start" />
       )}
       <div className={cn('flex min-w-0 max-w-[78%] flex-col gap-1', isOwn ? 'items-end' : 'items-start')}>
-        <div className="flex items-center gap-1.5 text-xs text-tertiary">
+        {/* 自己的发言反向排列：悬停操作按钮虽被隐藏仍占位，放在名字左侧，
+            名字才能贴住右侧头像，而不是被挤到气泡中间 */}
+        <div
+          className={cn(
+            'flex items-center gap-1.5 text-xs text-tertiary',
+            isOwn && 'flex-row-reverse',
+          )}
+        >
           <span className="font-medium text-secondary">{displayName}</span>
           {isPersona ? <span className="rounded-tag bg-accent-soft px-1.5 text-[10px] text-accent">{personaLabel}</span> : null}
           {message.pinned ? (

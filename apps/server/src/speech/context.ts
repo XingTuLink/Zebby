@@ -1,6 +1,7 @@
 import type { ChatMessage } from '@zebby/core'
 import type { MessageRow, PersonaRow, Repositories, RoomRow } from '@zebby/db'
 import {
+  AUTO_CHAIN_DIRECTIVE,
   SEAT_FUNCTION_PROMPTS,
   SIGNAL_DISCLAIMER,
   buildExpressionDirective,
@@ -59,19 +60,79 @@ const HUMAN_VERBATIM_RULE =
   '真人发言是逐字证据：需要概括时也不得改变其原意，禁止把保留意见写成赞同，' +
   '禁止把有分歧的内容写成共识；拿不准原意时引用原话而不是替他总结。'
 
-/** 一条发言 → 带 ID 前缀的历史行 */
-function historyLine(repos: Repositories, roomId: string, m: MessageRow): string {
-  return `[${m.id}] ${speakerName(repos, roomId, m)}：${payloadText(m.payloadJson)}`
+/**
+ * 一条发言 → 历史行。
+ * 会议轨带消息 ID 前缀（供引用块 zebby-refs 指认）；自由轨不带 ID——
+ * 模型会模仿喂入格式，把 [id] 抄进自己的输出，而自由轨并不提供引用能力。
+ */
+function historyLine(repos: Repositories, roomId: string, m: MessageRow, withId: boolean): string {
+  const name = speakerName(repos, roomId, m)
+  const text = payloadText(m.payloadJson)
+  return withId ? `[${m.id}] ${name}：${text}` : `${name}：${text}`
 }
 
-function isContentful(m: MessageRow): boolean {
-  return payloadText(m.payloadJson).trim().length > 0
+/** 房间内全部可能出现在历史行里的说话人名（真人席位名 + 分身名） */
+function roomSpeakerNames(repos: Repositories, roomId: string): Set<string> {
+  const names = new Set<string>()
+  for (const member of repos.roomMembers.listByRoom(roomId)) {
+    names.add(member.displayName)
+    if (member.personaId) {
+      const persona = repos.personas.get(member.personaId)
+      if (persona) names.add(persona.name)
+    }
+  }
+  return names
+}
+
+/**
+ * 该行是否算有效历史内容：非空，且不是"整段只抄了一个在席成员名"的无效发言。
+ * 后者是模型把说话人标签当台词写出来（如整条只有「默默」），
+ * 一旦回流会被其他分身当成格式样本模仿，这里直接挡在上下文之外。
+ */
+function isContentful(m: MessageRow, names: ReadonlySet<string>): boolean {
+  const text = payloadText(m.payloadJson).trim()
+  if (text.length === 0) return false
+  return !names.has(text)
+}
+
+/** 是否为本分身自己的发言 */
+function isOwnMessage(m: MessageRow, persona: PersonaRow): boolean {
+  return m.personaId !== null && m.personaId === persona.id
+}
+
+/**
+ * 历史行 → 对话消息。自己的发言不署名：模型只会模仿喂入格式，
+ * 把带名字前缀的行当成"发言要先报名字"的示范，从而开口就吐自己的名字。
+ * 只有别人（真人、其他分身）的行带「名字：正文」并归入 user 角色。
+ */
+function historyMessage(
+  repos: Repositories,
+  roomId: string,
+  m: MessageRow,
+  persona: PersonaRow,
+  withId: boolean,
+): ChatMessage {
+  const text = payloadText(m.payloadJson)
+  if (isOwnMessage(m, persona)) {
+    return { role: 'assistant', content: withId ? `[${m.id}] ${text}` : text }
+  }
+  return { role: 'user', content: historyLine(repos, roomId, m, withId) }
 }
 
 export interface BuildContextOptions {
   /** 当前发言顺序（分身名），会议模式注入情境区块 */
   currentSpeakOrder?: string[]
+  /** 自由模式自动接龙链：注入轮流发言与静默标记规则 */
+  autoChain?: boolean
+  /** 真人在最新消息里显式 @ 了本分身：必须正面回应，禁止静默 */
+  mentioned?: boolean
 }
+
+/** @ 点名硬指令：任何模式下被点到都必须正面回应真人 */
+const MENTION_DIRECTIVE =
+  '# 点名规则\n' +
+  '真人刚刚在消息里用 @ 点了你的名，这条消息是直接对你说的：你必须正面回应，' +
+  '严禁输出静默标记，严禁假装没看见或安排别人代答。直接回答真人的问题或接住他的话题。'
 
 /**
  * 为单个分身独立构建本次请求请求上下文（双轨）。
@@ -92,19 +153,26 @@ export function buildPersonaContext(
   triggerTs: number,
   opts: BuildContextOptions = {},
 ): ChatMessage[] {
-  const systemParts = [
-    `你叫${persona.name}，正在参与一场多人技术方案评审讨论。`,
-    persona.personality ? `你的性格与表达风格：${persona.personality}` : '',
-    '只依据你能看到的讨论内容发言，不要替别人编造观点，回答简洁自然。',
-    CITATION_RULES,
-    ANTI_INJECTION,
-  ]
-
   // 趣味信号（花/茄单次衰减 + 全房间标签印象）：两轨都注入，只影响表达不影响立场
   const signalsBlock = buildSignalsBlock(repos, room, persona, triggerTs)
+  // 在席说话人名集合：用于把"整段只抄了一个名字"的无效发言挡在历史之外
+  const speakerNames = roomSpeakerNames(repos, room.id)
 
   if (room.mode !== 'meeting') {
-    // 自由轨：纯窗口原文
+    // 自由轨：开放群聊，话题不限，无议题时就自然闲聊
+    const systemParts = [
+      `你叫${persona.name}，正在一个多人在线群聊里和真人以及其他 AI 伙伴聊天。`,
+      persona.personality ? `你的性格与表达风格：${persona.personality}` : '',
+      '话题完全开放：聊技术、聊日常、开玩笑、玩文字游戏都可以，跟着真人的话题走。' +
+        '没有固定议题时就自然闲聊，不要硬找议题、不要强行把话题拉回工作或“评审”，' +
+        '也不要编造不存在的方案、背景或事实。',
+      '只依据你能看到的聊天内容发言，不要替别人编造观点，表达简洁自然，像真实群聊一样说话。',
+      '直接说你要说的内容即可：不要用你自己的名字或任何人的名字作为发言开头，' +
+        '不要续写聊天记录的格式，也不要只输出一个名字。',
+      ANTI_INJECTION,
+    ]
+    if (opts.autoChain) systemParts.push(AUTO_CHAIN_DIRECTIVE)
+    if (opts.mentioned) systemParts.push(MENTION_DIRECTIVE)
     const history = repos.messages
       .listLatest(room.id, HISTORY_WINDOW)
       .filter(
@@ -113,18 +181,23 @@ export function buildPersonaContext(
           m.createdAt.getTime() <= triggerTs &&
           (m.senderKind === 'human' || m.senderKind === 'persona'),
       )
-      .filter(isContentful)
-      .map((m) => ({
-        role: (m.senderKind === 'human' ? 'user' : 'assistant') as 'user' | 'assistant',
-        content: historyLine(repos, room.id, m),
-      }))
+      .filter((m) => isContentful(m, speakerNames))
+      .map((m) => historyMessage(repos, room.id, m, persona, false))
     const system = [systemParts.filter(Boolean).join('\n'), signalsBlock]
       .filter(Boolean)
       .join('\n\n')
     return [{ role: 'system', content: system }, ...history]
   }
 
-  // 会议轨：分区组装
+  // 会议轨：固定的技术方案评审场景，分区组装
+  const systemParts = [
+    `你叫${persona.name}，正在参与一场多人技术方案评审讨论。`,
+    persona.personality ? `你的性格与表达风格：${persona.personality}` : '',
+    '只依据你能看到的讨论内容发言，不要替别人编造观点，回答简洁自然。',
+    CITATION_RULES,
+    ANTI_INJECTION,
+  ]
+
   // 职能层 system：该分身坐主持人/秘书/起草人席时注入对应职能 prompt
   const seatRole = repos.roomMembers
     .listByRoom(room.id)
@@ -133,6 +206,7 @@ export function buildPersonaContext(
   const meetingSystem = [
     ...systemParts,
     HUMAN_VERBATIM_RULE,
+    ...(opts.mentioned ? [MENTION_DIRECTIVE] : []),
     ...(functionPrompt ? ['# 你的会议职能\n' + functionPrompt] : []),
     signalsBlock,
   ]
@@ -163,7 +237,7 @@ export function buildPersonaContext(
 
   // 钉住集合：跨窗口逐字保留，绝不参与压缩
   const pinned = repos.messages.listPinned(room.id, PINNED_LIMIT).filter(
-    (m) => m.createdAt.getTime() <= triggerTs && isContentful(m),
+    (m) => m.createdAt.getTime() <= triggerTs && isContentful(m, speakerNames),
   )
   const pinnedIds = new Set(pinned.map((m) => m.id))
   if (pinned.length > 0) {
@@ -171,7 +245,7 @@ export function buildPersonaContext(
       role: 'system',
       content:
         '【钉住发言（逐字原文，不可压缩、不可改述，引用时使用其消息ID）】\n' +
-        pinned.map((m) => historyLine(repos, room.id, m)).join('\n'),
+        pinned.map((m) => historyLine(repos, room.id, m, true)).join('\n'),
     })
   }
 
@@ -184,11 +258,8 @@ export function buildPersonaContext(
         !pinnedIds.has(m.id) &&
         (m.senderKind === 'human' || m.senderKind === 'persona'),
     )
-    .filter(isContentful)
-    .map((m) => ({
-      role: (m.senderKind === 'human' ? 'user' : 'assistant') as 'user' | 'assistant',
-      content: historyLine(repos, room.id, m),
-    }))
+    .filter((m) => isContentful(m, speakerNames))
+    .map((m) => historyMessage(repos, room.id, m, persona, true))
 
   blocks.push({ role: 'system', content: '【最近讨论原文】（真人发言为逐字原话）' })
   blocks.push(...window)

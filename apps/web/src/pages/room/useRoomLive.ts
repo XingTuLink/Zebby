@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import type {
   BoardItemDto,
@@ -32,6 +32,13 @@ export function useRoomLive(roomId: string | undefined) {
   const [presence, setPresence] = useState<PresenceMap>({})
   const [notices, setNotices] = useState<RoomNotice[]>([])
   const [queue, setQueue] = useState<{ speak: string[]; hands: string[] }>({ speak: [], hands: [] })
+  /** 串行接龙中"下一位正在输入"的分身 id；null/无链时为 null */
+  const [chainTypingPersonaId, setChainTypingPersonaIdState] = useState<string | null>(null)
+  const chainTypingPersonaIdRef = useRef<string | null>(null)
+  const setChainTypingPersonaId = useCallback((id: string | null) => {
+    chainTypingPersonaIdRef.current = id
+    setChainTypingPersonaIdState(id)
+  }, [])
   const [board, setBoard] = useState<BoardItemDto[]>([])
   const [threadCounts, setThreadCounts] = useState<Record<string, number>>({})
   /** 消息 → 花/茄计数（snapshot 基线 + reaction.updated 增量） */
@@ -49,8 +56,9 @@ export function useRoomLive(roomId: string | undefined) {
     setMessages((prev) => {
       const idx = prev.findIndex((m) => m.id === incoming.id)
       if (idx === -1) {
-        // 按创建序插入（snapshot 已正序，迟到的 created 追加）
-        return [...prev, incoming].sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1))
+        // 迟到的 created 直接追加：保持"谁先上墙谁在上"的现身顺序。
+        // 并行回答时同批次消息 createdAt 同毫秒，重排会退化成 UUID 随机序，把后出现的消息插到前面。
+        return [...prev, incoming]
       }
       const next = [...prev]
       next[idx] = incoming
@@ -67,9 +75,15 @@ export function useRoomLive(roomId: string | undefined) {
             void queryClient.invalidateQueries({ queryKey: ['rooms'] })
           }
           break
-        case 'message.created':
+        case 'message.created': {
           upsertMessage(event.payload.message)
+          // 该分身正文开始上墙：三点指示让位给真实气泡
+          if (event.payload.message.personaId === chainTypingPersonaIdRef.current) {
+            chainTypingPersonaIdRef.current = null
+            setChainTypingPersonaId(null)
+          }
           break
+        }
         case 'message.delta':
           setMessages((prev) =>
             prev.map((m) => {
@@ -138,6 +152,10 @@ export function useRoomLive(roomId: string | undefined) {
             prev.map((m) => (m.id === event.payload.messageId ? { ...m, status: 'failed' as const } : m)),
           )
           break
+        case 'message.removed':
+          // 接龙静默：分身占位消息从未真正上墙过，直接从本地时间线移除
+          setMessages((prev) => prev.filter((m) => m.id !== event.payload.messageId))
+          break
         case 'message.pinned':
           setMessages((prev) =>
             prev.map((m) =>
@@ -163,6 +181,9 @@ export function useRoomLive(roomId: string | undefined) {
         }
         case 'queue':
           setQueue({ speak: event.payload.speak, hands: event.payload.hands })
+          break
+        case 'chain.typing':
+          setChainTypingPersonaId(event.payload.personaId)
           break
         case 'board.updated':
           setBoard(event.payload.items)
@@ -212,7 +233,7 @@ export function useRoomLive(roomId: string | undefined) {
           break
       }
     },
-    [queryClient, roomId, upsertMessage],
+    [queryClient, roomId, upsertMessage, setChainTypingPersonaId],
   )
 
   const { connected, send } = useRoomChannel(roomId, {
@@ -227,13 +248,13 @@ export function useRoomLive(roomId: string | undefined) {
       setMessages((prev) => {
         const byId = new Map(prev.map((m) => [m.id, m]))
         for (const m of payload.messages) byId.set(m.id, m)
-        return [...byId.values()].sort(
-          (a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1),
-        )
+        return [...byId.values()].sort((a, b) => a.createdAt - b.createdAt)
       })
       const next: PresenceMap = {}
       for (const m of payload.members) next[m.id] = m.online ? 'online' : 'offline'
       setPresence(next)
+      // 快照基线不携带瞬态接龙指示；若链仍在跑，后续事件会立即重新驱动
+      setChainTypingPersonaId(null)
     },
     onBroadcast,
   })
@@ -248,6 +269,7 @@ export function useRoomLive(roomId: string | undefined) {
     presence,
     notices,
     queue,
+    chainTypingPersonaId,
     board,
     threadCounts,
     reactions,

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { and, asc, eq, inArray, sql, type SQL } from 'drizzle-orm'
+import { and, asc, eq, inArray, ne, sql, type SQL } from 'drizzle-orm'
 import type { Db } from '../client.js'
 import { messages, messageRefs } from '../schema/index.js'
 import type { MessagePatch, MessageRow, NewMessage } from './types.js'
@@ -74,7 +74,8 @@ export class MessageRepository {
     return this.db
       .select()
       .from(messages)
-      .where(eq(messages.roomId, roomId))
+      // type='status' 是接龙静默等场景的纯记账行，不进任何时间线读取面
+      .where(and(eq(messages.roomId, roomId), ne(messages.type, 'status')))
       .orderBy(sql`rowid DESC`)
       .limit(limit)
       .all()
@@ -92,7 +93,13 @@ export class MessageRepository {
     return this.db
       .select()
       .from(messages)
-      .where(and(eq(messages.roomId, roomId), sql`rowid < ${cursor.rowid}`))
+      .where(
+        and(
+          eq(messages.roomId, roomId),
+          ne(messages.type, 'status'),
+          sql`rowid < ${cursor.rowid}`,
+        ),
+      )
       .orderBy(sql`rowid DESC`)
       .limit(limit)
       .all()
@@ -121,7 +128,13 @@ export class MessageRepository {
     return this.db
       .select()
       .from(messages)
-      .where(and(eq(messages.roomId, roomId), eq(messages.threadRootId, threadRootId)))
+      .where(
+        and(
+          eq(messages.roomId, roomId),
+          eq(messages.threadRootId, threadRootId),
+          ne(messages.type, 'status'),
+        ),
+      )
       .orderBy(sql`rowid ASC`)
       .limit(limit)
       .all()

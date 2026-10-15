@@ -36,8 +36,12 @@ export interface RoomHeaderProps {
   budget?: BudgetView | null
   /** 访客身份：不可点名、不可导出、不可关房、不可管理邀请 */
   isGuest: boolean
-  /** 房主身份：可关房与管理邀请链接 */
+  /** 房主身份：可关房 */
   isHost: boolean
+  /** 房主或持 room.invite 权限点的账号可管理邀请链接 */
+  canInvite: boolean
+  /** 房主或持 room.export 权限点的账号可导出纪要（访客恒为 false） */
+  canExport: boolean
   onManageInvite: () => void
   onInvokePersona: (personaId: string) => void
   onAbort: () => void
@@ -57,6 +61,8 @@ export function RoomHeader({
   budget,
   isGuest,
   isHost,
+  canInvite,
+  canExport,
   onManageInvite,
   onInvokePersona,
   onAbort,
@@ -139,8 +145,8 @@ export function RoomHeader({
             <BudgetBar used={budget.usedTokens} limit={budget.limitTokens} hit={budget.hit} reason={budget.reason} />
           ) : null}
         </div>
-        {isGuest ? null : <MinutesExportLinks roomId={roomId} compact />}
-        {isHost ? (
+        {canExport ? <MinutesExportLinks roomId={roomId} compact /> : null}
+        {canInvite ? (
           <Button variant="ghost" onClick={onManageInvite}>
             <UserPlus size={15} strokeWidth={1.5} />
             {t('invite.title')}
@@ -187,6 +193,28 @@ function BudgetBar({
       <span className={cn('shrink-0 tabular-nums', hit ? 'text-danger' : 'text-tertiary')}>
         {hit ? t('rooms.budgetHit', { reason: reason ? t(`rooms.budgetReason_${reason}`) : '' }) : t('rooms.budgetUsed', { used, limit })}
       </span>
+    </div>
+  )
+}
+
+/**
+ * 串行接龙的"下一位正在输入"行：只代表当前这一位分身，
+ * 正文气泡上墙后由时间线替换，链结束时服务端发 personaId=null 撤掉。
+ */
+export function ChainTypingRow({ name, avatarRef }: { name: string; avatarRef: string | null }) {
+  const { t } = useTranslation()
+  return (
+    <div className="flex items-center gap-2" aria-label={t('rooms.chainTyping', { name })}>
+      <Avatar avatarRef={avatarRef} size={28} className="shrink-0 rounded-full" />
+      <div className="flex items-center gap-1 rounded-card bg-bubble px-3 py-2.5">
+        {[0, 150, 300].map((delay) => (
+          <span
+            key={delay}
+            className="h-1.5 w-1.5 animate-bounce rounded-full bg-tertiary"
+            style={{ animationDelay: `${delay}ms` }}
+          />
+        ))}
+      </div>
     </div>
   )
 }

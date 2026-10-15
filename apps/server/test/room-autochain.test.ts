@@ -1,0 +1,851 @@
+import { describe, expect, test, afterEach } from 'bun:test'
+import { rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { createCipher, type FetchLike } from '@zebby/model-gateway'
+import { CHAIN_SILENCE_MARKER } from '@zebby/prompts'
+import {
+  createRepositories,
+  openDatabase,
+  type OpenedDatabase,
+  type Repositories,
+} from '@zebby/db'
+import { createApp } from '../src/app.js'
+import { ensureDefaults } from '../src/domain.js'
+import { RoomHub } from '../src/ws/room-channel.js'
+import {
+  InvokeService,
+  hasSpokenSubstance,
+  isChainSilence,
+  sanitizePersonaOutput,
+} from '../src/speech/invoke.js'
+import { asAuthedApp, seedAccountSession, sessionCookieHeader } from './helpers/auth.js'
+
+/* ------------------------------- 模型端 mock ------------------------------ */
+
+interface MockOptions {
+  /** 按 modelName 返回正文；缺省「默认回复」；'slow' 挂起直到 abort */
+  replies?: Record<string, string>
+  /** 按 modelName 分帧推送正文（每数组元素一个 SSE chunk），优先于 replies */
+  chunked?: Record<string, string[]>
+  capturedBodies?: Array<{ model: string; raw: string }>
+}
+
+function mockFetch(opts: MockOptions = {}): FetchLike {
+  return (_input, init) => {
+    const body = JSON.parse(String(init?.body ?? '{}'))
+    const model: string = body.model
+    opts.capturedBodies?.push({ model, raw: String(init?.body ?? '') })
+    const encoder = new TextEncoder()
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const send = (frame: unknown) =>
+          controller.enqueue(
+            encoder.encode(`data: ${typeof frame === 'string' ? frame : JSON.stringify(frame)}\n\n`),
+          )
+        if (model === 'slow') return // 挂起直到 abort
+        const frames = opts.chunked?.[model]
+        if (frames) {
+          for (const piece of frames) send({ choices: [{ delta: { content: piece } }] })
+        } else {
+          send({ choices: [{ delta: { content: opts.replies?.[model] ?? '默认回复' } }] })
+        }
+        send({ usage: { prompt_tokens: 10, completion_tokens: 4 } })
+        send('[DONE]')
+        controller.close()
+      },
+    })
+    return Promise.resolve(
+      new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+    )
+  }
+}
+
+/* -------------------------------- 夹具 -------------------------------- */
+
+interface Harness {
+  app: ReturnType<typeof createApp>
+  hub: RoomHub
+  repos: Repositories
+  port: number
+  captured: Array<{ model: string; raw: string }>
+}
+
+let opened: OpenedDatabase | null = null
+let dbPath = ''
+let live: { stop: (c?: boolean) => void } | null = null
+let wsToken = ''
+
+async function setup(
+  replies?: Record<string, string>,
+  chunked?: Record<string, string[]>,
+): Promise<Harness> {
+  dbPath = join(tmpdir(), `zebby-autochain-${randomUUID()}.db`)
+  const opened = openDatabase({ path: dbPath })
+  const repos = createRepositories(opened.db)
+  const cipher = createCipher(Buffer.from('k'.repeat(32)))
+  const hub = new RoomHub(repos)
+  const captured: Array<{ model: string; raw: string }> = []
+  const invoker = new InvokeService(
+    repos,
+    cipher,
+    hub,
+    mockFetch({ replies, chunked, capturedBodies: captured }),
+  )
+  const app = createApp({ repos, cipher, avatarsDir: tmpdir(), manager: hub.manager, invoker })
+  ensureDefaults(repos)
+  wsToken = seedAccountSession(repos)
+
+  const server = Bun.serve({
+    port: 0,
+    fetch(req, srv) {
+      const url = new URL(req.url)
+      if (url.pathname.startsWith('/ws/room/')) {
+        const id = decodeURIComponent(url.pathname.slice('/ws/room/'.length).split('/')[0] ?? '')
+        const up = hub.handleUpgrade(req, srv, id)
+        return up === undefined ? undefined : up
+      }
+      return app.fetch(req)
+    },
+    websocket: hub.handler,
+  })
+  live = server
+  return { app: asAuthedApp(app, wsToken), hub, repos, port: server.port!, captured }
+}
+
+async function makePersona(
+  app: ReturnType<typeof createApp>,
+  modelName: string,
+  personaNameOverride?: string,
+): Promise<{ personaId: string; personaName: string }> {
+  const personaName = personaNameOverride ?? `分身-${randomUUID().slice(0, 6)}`
+  const cfgRes = await app.request('/api/model-configs', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      name: `cfg-${modelName}-${randomUUID().slice(0, 6)}`,
+      protocol: 'openai_compatible',
+      baseUrl: 'http://mock.local/v1',
+      modelName,
+    }),
+  })
+  const cfg = (await cfgRes.json()) as any
+  const pRes = await app.request('/api/personas', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ modelConfigId: cfg.id, name: personaName }),
+  })
+  const persona = (await pRes.json()) as any
+  return { personaId: persona.id as string, personaName }
+}
+
+async function openRoom(
+  app: ReturnType<typeof createApp>,
+  personaIds: string[],
+  extra: Record<string, unknown> = {},
+): Promise<string> {
+  const res = await app.request('/api/rooms', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ title: '接龙房', personaIds, ...extra }),
+  })
+  return ((await res.json()) as any).room.id
+}
+
+async function postHuman(
+  app: ReturnType<typeof createApp>,
+  roomId: string,
+  text: string,
+  mentionPersonaIds?: string[],
+): Promise<Response> {
+  const res = await app.request(`/api/rooms/${roomId}/messages`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ text, ...(mentionPersonaIds ? { mentionPersonaIds } : {}) }),
+  })
+  expect(res.status).toBe(201)
+  return res
+}
+
+interface TimelineMessage {
+  id: string
+  senderKind: string
+  personaId: string | null
+  status: string
+}
+
+async function listMessages(
+  app: ReturnType<typeof createApp>,
+  roomId: string,
+): Promise<TimelineMessage[]> {
+  const res = await app.request(`/api/rooms/${roomId}/messages?limit=100`)
+  return ((await res.json()) as any).messages
+}
+
+async function waitFor<T>(fn: () => T | Promise<T>, timeoutMs = 3000): Promise<T> {
+  const start = Date.now()
+  for (;;) {
+    const v = await fn()
+    if (v) return v
+    if (Date.now() - start > timeoutMs) throw new Error('waitFor timeout')
+    await new Promise((r) => setTimeout(r, 25))
+  }
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+function modelCallCount(captured: Array<{ model: string }>, model: string): number {
+  return captured.filter((b) => b.model === model).length
+}
+
+function watchEvents(roomId: string, port: number) {
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/room/${roomId}`, {
+    headers: { cookie: sessionCookieHeader(wsToken) },
+  })
+  const events: any[] = []
+  ws.addEventListener('message', (e) => events.push(JSON.parse(e.data as string)))
+  return {
+    ws,
+    events,
+    async hello() {
+      if (ws.readyState !== WebSocket.OPEN) {
+        await new Promise<void>((r) => ws.addEventListener('open', () => r(), { once: true }))
+      }
+      ws.send(JSON.stringify({ op: 'hello', clientTs: Date.now() }))
+    },
+  }
+}
+
+afterEach(() => {
+  live?.stop(true)
+  live = null
+  if (dbPath) {
+    try {
+      rmSync(dbPath, { force: true })
+    } catch {
+      // Windows 文件偶发占用：临时文件可留
+    }
+  }
+  opened = null
+})
+
+/* -------------------------------- 用例 -------------------------------- */
+
+describe('isChainSilence 标记解析', () => {
+  test('仅整段输出为标记（容忍空白、大小写、代码围栏、中文变体），正文出现不算', () => {
+    expect(isChainSilence(CHAIN_SILENCE_MARKER)).toBe(true)
+    expect(isChainSilence('  [SILENCE] ')).toBe(true)
+    expect(isChainSilence('```\n[silence]\n```')).toBe(true)
+    expect(isChainSilence('[静默]')).toBe(true)
+    expect(isChainSilence(' 【静默】 ')).toBe(true)
+    expect(isChainSilence('（沉默）')).toBe(true)
+    expect(isChainSilence('我觉得不该说 [silence]')).toBe(false)
+    expect(isChainSilence('[silence] 好的')).toBe(false)
+    expect(isChainSilence('')).toBe(false)
+  })
+})
+
+describe('sanitizePersonaOutput 发言清洗', () => {
+  const opts = { personaName: '点点', speakerNames: ['admin', '沉思者', '默默'] }
+
+  test('正常发言原样保留且不标记 tainted', () => {
+    const r = sanitizePersonaOutput('哈哈这个我同意，不过有个细节…', opts)
+    expect(r).toEqual({ text: '哈哈这个我同意，不过有个细节…', tainted: false })
+  })
+
+  test('剥除自己与任意房间成员的复读前缀（含 [id]），可连续剥多层', () => {
+    const r1 = sanitizePersonaOutput('点点：我来说一句', opts)
+    expect(r1.text).toBe('我来说一句')
+    expect(r1.tainted).toBe(true)
+    const r2 = sanitizePersonaOutput('admin：你们好', opts)
+    expect(r2.text).toBe('你们好')
+    expect(r2.tainted).toBe(true)
+    const r3 = sanitizePersonaOutput('[abc-123] 沉思者：[def-456] 默默：行了吧', opts)
+    expect(r3.text).toBe('行了吧')
+    expect(r3.tainted).toBe(true)
+  })
+
+  test('内部通道记号 <| 之后全部截断', () => {
+    const r = sanitizePersonaOutput(
+      '正方请下一位。<|start|>assistant<|channel|>analysis 内部思考',
+      opts,
+    )
+    expect(r.text).toBe('正方请下一位。')
+    expect(r.tainted).toBe(true)
+  })
+
+  test('正文中间的静默标记截断其后全部内容', () => {
+    const r = sanitizePersonaOutput('你们好[silence] 沉思者：[静默]', opts)
+    expect(r.text).toBe('你们好')
+    expect(r.tainted).toBe(true)
+  })
+
+  test('正文中偶然出现类似名字的词不误伤', () => {
+    const r = sanitizePersonaOutput('管理员后台我看过了，没什么问题', opts)
+    expect(r.text).toBe('管理员后台我看过了，没什么问题')
+    expect(r.tainted).toBe(false)
+  })
+
+  test('prompt 模板回显从标志串处截断并标记 tainted', () => {
+    const r1 = sanitizePersonaOutput('We have conversation: user: 你好', opts)
+    expect(r1.text).toBe('')
+    expect(r1.tainted).toBe(true)
+    const r2 = sanitizePersonaOutput(
+      '我先说结论。The instruction: respond as 点点. assistant:',
+      opts,
+    )
+    expect(r2.text).toBe('我先说结论。')
+    expect(r2.tainted).toBe(true)
+  })
+
+  test('句中出现的其他成员说话标签视为脚本续写，从该处截断', () => {
+    const r = sanitizePersonaOutput('先来！ 默默：我觉得不行，正方辩手：附议', opts)
+    expect(r.text).toBe('先来！')
+    expect(r.tainted).toBe(true)
+  })
+
+  test('hasSpokenSubstance：纯标点无实质内容，emoji 算有效内容', () => {
+    expect(hasSpokenSubstance('[')).toBe(false)
+    expect(hasSpokenSubstance('…。！')).toBe(false)
+    expect(hasSpokenSubstance('🙌🏼')).toBe(true)
+    expect(hasSpokenSubstance('好')).toBe(true)
+  })
+
+  test('纯 emoji 发言完整保留不被误清洗', () => {
+    const r = sanitizePersonaOutput('🙌🏼', opts)
+    expect(r.text).toBe('🙌🏼')
+  })
+
+  test('整段只剩一个在席成员的名字：不算发言，清空并标记 tainted', () => {
+    expect(sanitizePersonaOutput('默默', opts)).toEqual({ text: '', tainted: true })
+    expect(sanitizePersonaOutput('点点：点点', opts)).toEqual({ text: '', tainted: true })
+    expect(sanitizePersonaOutput('  沉思者  ', opts)).toEqual({ text: '', tainted: true })
+  })
+
+  test('整段只剩成员名的前几个字（写标签写到一半停笔）：同样不算发言', () => {
+    expect(sanitizePersonaOutput('点', opts)).toEqual({ text: '', tainted: true })
+    expect(sanitizePersonaOutput('反方辩', { personaName: '反方辩手', speakerNames: [] })).toEqual({
+      text: '',
+      tainted: true,
+    })
+    // 与任何成员名都不构成前缀的单字回复仍是正常发言
+    expect(sanitizePersonaOutput('好', opts)).toEqual({ text: '好', tainted: false })
+  })
+
+  test('只是句子中出现成员名（非整段）不误伤', () => {
+    expect(sanitizePersonaOutput('默默这个主意不错', opts)).toEqual({
+      text: '默默这个主意不错',
+      tainted: false,
+    })
+  })
+})
+
+describe('自由模式自动接龙', () => {
+  test('真人发言后在席分身按座次串行各接一次，后位能看到前位发言', async () => {
+    const h = await setup({ m1: '甲接龙内容XYZ', m2: '乙接龙内容ABC' })
+    const p1 = await makePersona(h.app, 'm1')
+    const p2 = await makePersona(h.app, 'm2')
+    const roomId = await openRoom(h.app, [p1.personaId, p2.personaId])
+
+    await postHuman(h.app, roomId, '大家好，开个话题')
+
+    await waitFor(async () => {
+      const ms = await listMessages(h.app, roomId)
+      return ms.filter((m) => m.senderKind === 'persona' && m.status === 'done').length === 2
+    })
+    // 多等一拍确认不会触发第二轮（AI 消息不续聊）
+    await sleep(400)
+
+    const ms = await listMessages(h.app, roomId)
+    const personas = ms.filter((m) => m.senderKind === 'persona')
+    expect(personas.map((m) => m.personaId)).toEqual([p1.personaId, p2.personaId])
+    expect(modelCallCount(h.captured, 'm1')).toBe(1)
+    expect(modelCallCount(h.captured, 'm2')).toBe(1)
+
+    const m2Body = h.captured.find((b) => b.model === 'm2')!.raw
+    // 串行证据：m2 的上下文里带 m1 的接龙正文；两人的请求都注入了接龙规则
+    expect(m2Body).toContain('甲接龙内容XYZ')
+    for (const body of h.captured) expect(body.raw).toContain(CHAIN_SILENCE_MARKER)
+  })
+
+  test('分身静默时不上墙、不阻断后续、用量照记账，并广播 message.removed', async () => {
+    const h = await setup({ quiet: '  [SILENCE]  ', normal: '我来补一句' })
+    const quiet = await makePersona(h.app, 'quiet')
+    const normal = await makePersona(h.app, 'normal')
+    const roomId = await openRoom(h.app, [quiet.personaId, normal.personaId])
+    const watcher = watchEvents(roomId, h.port)
+    await watcher.hello()
+    // 必须等服务端完成 hello 订阅再触发，否则瞬时生成的事件不会推给本连接
+    await waitFor(() => watcher.events.some((e) => e.event === 'snapshot'))
+
+    await postHuman(h.app, roomId, '这件事只跟乙有关')
+
+    // normal 完成接龙
+    await waitFor(async () => {
+      const ms = await listMessages(h.app, roomId)
+      return ms.some((m) => m.personaId === normal.personaId && m.status === 'done')
+    })
+    await sleep(200)
+
+    // 时间线上只有真人 + normal；静默分身没有消息
+    const ms = await listMessages(h.app, roomId)
+    expect(ms.filter((m) => m.personaId === quiet.personaId)).toHaveLength(0)
+    expect(modelCallCount(h.captured, 'quiet')).toBe(1)
+    expect(modelCallCount(h.captured, 'normal')).toBe(1)
+    // 静默行不进下一位上下文：请求体中 [silence] 只可能来自接龙规则本身
+    // （输出纪律里共出现两次），历史区里不应该再出现静默分身的输出行
+    const normalBody = h.captured.find((b) => b.model === 'normal')!.raw
+    expect(normalBody.split('[silence]').length - 1).toBe(2)
+
+    // 占位行转 status 记账行：done + 用量落账，但读取面查不到
+    const removed = watcher.events.find((e) => e.event === 'message.removed')
+    expect(removed).toBeTruthy()
+    const ledger = h.repos.messages.get(removed.payload.messageId)
+    expect(ledger?.type).toBe('status')
+    expect(ledger?.status).toBe('done')
+    expect(ledger?.personaId).toBe(quiet.personaId)
+    expect(Number(ledger?.tokensIn ?? 0)).toBeGreaterThan(0)
+  })
+
+  test('房间设置关闭接龙后，真人发言不再触发分身', async () => {
+    const h = await setup()
+    const p1 = await makePersona(h.app, 'm1')
+    const roomId = await openRoom(h.app, [p1.personaId], { settings: { autoReply: 'off' } })
+
+    await postHuman(h.app, roomId, '你好')
+    await sleep(400)
+
+    const ms = await listMessages(h.app, roomId)
+    expect(ms.filter((m) => m.senderKind === 'persona')).toHaveLength(0)
+    expect(h.captured).toHaveLength(0)
+  })
+
+  test('会议模式不自动接龙', async () => {
+    const h = await setup()
+    const p1 = await makePersona(h.app, 'm1')
+    const roomId = await openRoom(h.app, [p1.personaId], { mode: 'meeting' })
+
+    await postHuman(h.app, roomId, '主持人开场')
+    await sleep(400)
+
+    const ms = await listMessages(h.app, roomId)
+    expect(ms.filter((m) => m.senderKind === 'persona')).toHaveLength(0)
+    expect(h.captured).toHaveLength(0)
+  })
+
+  test('链中预算触顶后不再启动后续分身', async () => {
+    const h = await setup({ m1: '甲说了一大段', m2: '乙不该有机会说' })
+    const p1 = await makePersona(h.app, 'm1')
+    const p2 = await makePersona(h.app, 'm2')
+    // 1 token 硬顶：首条回复落账（10+4）即冲顶
+    const roomId = await openRoom(h.app, [p1.personaId, p2.personaId], { budgetTokens: 1 })
+
+    await postHuman(h.app, roomId, '开始')
+    await waitFor(() => modelCallCount(h.captured, 'm1') === 1)
+    await sleep(400)
+
+    expect(modelCallCount(h.captured, 'm2')).toBe(0)
+    const ms = await listMessages(h.app, roomId)
+    expect(ms.filter((m) => m.personaId === p2.personaId)).toHaveLength(0)
+  })
+
+  test('脏输出收口：复读脚本残料与空回复按静默，内部通道记号截断后上墙', async () => {
+    const h = await setup({
+      dirty: '你们好[silence] 沉思者：[静默] 用户代言人：台词',
+      blank: '',
+      leak: '哈哈好玩<|start|>assistant<|channel|>analysis We have a meeting',
+    })
+    const dirty = await makePersona(h.app, 'dirty')
+    const blank = await makePersona(h.app, 'blank')
+    const leak = await makePersona(h.app, 'leak')
+    const roomId = await openRoom(h.app, [dirty.personaId, blank.personaId, leak.personaId])
+    const watcher = watchEvents(roomId, h.port)
+    await watcher.hello()
+    await waitFor(() => watcher.events.some((e) => e.event === 'snapshot'))
+
+    await postHuman(h.app, roomId, '你们好')
+
+    // leak 的干净正文上墙即代表整条链跑完
+    await waitFor(async () => {
+      const ms = await listMessages(h.app, roomId)
+      return ms.some((m) => m.personaId === leak.personaId && m.status === 'done')
+    })
+    await sleep(200)
+
+    // 三个模型都实际调用过（链未被脏输出中断）
+    expect(modelCallCount(h.captured, 'dirty')).toBe(1)
+    expect(modelCallCount(h.captured, 'blank')).toBe(1)
+    expect(modelCallCount(h.captured, 'leak')).toBe(1)
+
+    // 脏脚本与空回复：占位行转 status 记账（读取面 listLatest 排除 status，
+    // 经 removed 事件拿到占位行 id 后直接查仓储验证）
+    const removedIds = watcher.events
+      .filter((e) => e.event === 'message.removed')
+      .map((e) => e.payload.messageId as string)
+    expect(removedIds).toHaveLength(2)
+    const silencedPersonaIds = removedIds.map((id) => h.repos.messages.get(id)).map((m) => {
+      expect(m?.type).toBe('status')
+      expect(m?.status).toBe('done')
+      return m?.personaId
+    })
+    expect(silencedPersonaIds.sort()).toEqual([blank.personaId, dirty.personaId].sort())
+
+    // channel 泄漏：时间线只保留记号之前的正文
+    const visible = await listMessages(h.app, roomId)
+    const leakMsg = visible.filter((m) => m.personaId === leak.personaId)
+    expect(leakMsg).toHaveLength(1)
+    const leakRow = h.repos.messages.get(leakMsg[0]!.id)!
+    expect(leakRow.type).toBe('text')
+    expect(JSON.parse(leakRow.payloadJson).text).toBe('哈哈好玩')
+  })
+
+  test('接龙链广播 chain.typing：按座次逐位指示，正文上墙不影响，链尾收 null', async () => {
+    const h = await setup({ m1: '第一位说点啥', m2: '第二位跟上' })
+    const p1 = await makePersona(h.app, 'm1')
+    const p2 = await makePersona(h.app, 'm2')
+    const roomId = await openRoom(h.app, [p1.personaId, p2.personaId])
+    const watcher = watchEvents(roomId, h.port)
+    await watcher.hello()
+    await waitFor(() => watcher.events.some((e) => e.event === 'snapshot'))
+
+    await postHuman(h.app, roomId, '开始接龙')
+
+    await waitFor(async () => {
+      const ms = await listMessages(h.app, roomId)
+      return ms.filter((m) => m.senderKind === 'persona' && m.status === 'done').length === 2
+    })
+    await waitFor(() =>
+      watcher.events.some((e) => e.event === 'chain.typing' && e.payload.personaId === null),
+    )
+
+    const typingHits = watcher.events
+      .filter((e) => e.event === 'chain.typing')
+      .map((e) => e.payload.personaId)
+    // 同一时刻只有一位被指示；顺序与座次一致，结尾 null 收口
+    expect(typingHits).toEqual([p1.personaId, p2.personaId, null])
+  })
+
+  test('静默分身也先显示其正在输入，静默后指示切到下一位', async () => {
+    const h = await setup({ quiet: '  [SILENCE]  ', normal: '轮到我了' })
+    const quiet = await makePersona(h.app, 'quiet')
+    const normal = await makePersona(h.app, 'normal')
+    const roomId = await openRoom(h.app, [quiet.personaId, normal.personaId])
+    const watcher = watchEvents(roomId, h.port)
+    await watcher.hello()
+    await waitFor(() => watcher.events.some((e) => e.event === 'snapshot'))
+
+    await postHuman(h.app, roomId, '第一位会静默')
+
+    await waitFor(async () => {
+      const ms = await listMessages(h.app, roomId)
+      return ms.some((m) => m.personaId === normal.personaId && m.status === 'done')
+    })
+    await waitFor(() =>
+      watcher.events.some((e) => e.event === 'chain.typing' && e.payload.personaId === null),
+    )
+
+    const typingHits = watcher.events
+      .filter((e) => e.event === 'chain.typing')
+      .map((e) => e.payload.personaId)
+    expect(typingHits).toEqual([quiet.personaId, normal.personaId, null])
+  })
+
+  test('parallel 模式：真人发言后在席分身并行齐答，互看不到对方正文', async () => {
+    const h = await setup({ m1: '甲并行内容XYZ', m2: '乙并行内容ABC' })
+    const p1 = await makePersona(h.app, 'm1')
+    const p2 = await makePersona(h.app, 'm2')
+    const roomId = await openRoom(h.app, [p1.personaId, p2.personaId], {
+      settings: { autoReply: 'parallel' },
+    })
+
+    await postHuman(h.app, roomId, '一起聊聊这个话题')
+
+    await waitFor(async () => {
+      const ms = await listMessages(h.app, roomId)
+      return ms.filter((m) => m.senderKind === 'persona' && m.status === 'done').length === 2
+    })
+
+    expect(modelCallCount(h.captured, 'm1')).toBe(1)
+    expect(modelCallCount(h.captured, 'm2')).toBe(1)
+    // 并行：同一 triggerTs 开跑，m2 的上下文里没有 m1 刚生成的正文
+    const m2Body = h.captured.find((b) => b.model === 'm2')!.raw
+    expect(m2Body).not.toContain('甲并行内容XYZ')
+    // 并行批次不注入接龙规则
+    expect(m2Body).not.toContain(CHAIN_SILENCE_MARKER)
+  })
+
+  test('@ 点名：off 模式下仅被 @ 的分身立即回应，且注入点名规则', async () => {
+    const h = await setup({ m1: '被点到了我来说', m2: '没人点我' })
+    const p1 = await makePersona(h.app, 'm1')
+    const p2 = await makePersona(h.app, 'm2')
+    const roomId = await openRoom(h.app, [p1.personaId, p2.personaId], {
+      settings: { autoReply: 'off' },
+    })
+
+    await postHuman(h.app, roomId, `@${'分身'} 你怎么看？`, [p1.personaId])
+
+    await waitFor(async () => {
+      const ms = await listMessages(h.app, roomId)
+      return ms.some((m) => m.personaId === p1.personaId && m.status === 'done')
+    })
+    await sleep(300)
+
+    expect(modelCallCount(h.captured, 'm1')).toBe(1)
+    expect(modelCallCount(h.captured, 'm2')).toBe(0)
+    const m1Body = h.captured.find((b) => b.model === 'm1')!.raw
+    expect(m1Body).toContain('点名规则')
+  })
+
+  test('@ 点名在会议模式同样生效（无 @ 时会议模式不自动应答）', async () => {
+    const h = await setup({ m1: '会议里被点到' })
+    const p1 = await makePersona(h.app, 'm1')
+    const roomId = await openRoom(h.app, [p1.personaId], { mode: 'meeting' })
+
+    await postHuman(h.app, roomId, '@点名 请回答', [p1.personaId])
+
+    await waitFor(async () => {
+      const ms = await listMessages(h.app, roomId)
+      return ms.some((m) => m.personaId === p1.personaId && m.status === 'done')
+    })
+    expect(modelCallCount(h.captured, 'm1')).toBe(1)
+    expect(h.captured[0]!.raw).toContain('点名规则')
+  })
+
+  test('@ 不在席/不存在的分身返回 400', async () => {
+    const h = await setup()
+    const p1 = await makePersona(h.app, 'm1')
+    const p2 = await makePersona(h.app, 'm2')
+    const roomId = await openRoom(h.app, [p1.personaId])
+
+    const res = await h.app.request(`/api/rooms/${roomId}/messages`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text: '喊个外人', mentionPersonaIds: [p2.personaId, 'nonexistent-id'] }),
+    })
+    expect(res.status).toBe(400)
+    await sleep(300)
+    expect(h.captured).toHaveLength(0)
+  })
+
+  test('静默分身不广播 message.created，时间线无闪烁占位', async () => {
+    const h = await setup({ quiet: '  [SILENCE]  ', normal: '正常接一句' })
+    const quiet = await makePersona(h.app, 'quiet')
+    const normal = await makePersona(h.app, 'normal')
+    const roomId = await openRoom(h.app, [quiet.personaId, normal.personaId])
+    const watcher = watchEvents(roomId, h.port)
+    await watcher.hello()
+    await waitFor(() => watcher.events.some((e) => e.event === 'snapshot'))
+
+    await postHuman(h.app, roomId, '这条 quiet 会静默')
+
+    await waitFor(async () => {
+      const ms = await listMessages(h.app, roomId)
+      return ms.some((m) => m.personaId === normal.personaId && m.status === 'done')
+    })
+    await sleep(200)
+
+    const createdIds = watcher.events
+      .filter((e) => e.event === 'message.created')
+      .map((e) => e.payload.message.id as string)
+    const createdPersonaIds = createdIds
+      .map((id) => h.repos.messages.get(id)?.personaId)
+      .filter(Boolean)
+    expect(createdPersonaIds).not.toContain(quiet.personaId)
+    expect(createdPersonaIds).toContain(normal.personaId)
+  })
+
+  test('流式防闪：脚本残料中途也绝不推给前端，气泡不会先长后缩', async () => {
+    const h = await setup(undefined, {
+      m1: ['规则定了玩起来才更顺畅。 沉', '思者：后面全是脚本台词'],
+    })
+    const p1 = await makePersona(h.app, 'm1', '沉思者')
+    const roomId = await openRoom(h.app, [p1.personaId])
+    const watcher = watchEvents(roomId, h.port)
+    await watcher.hello()
+    await waitFor(() => watcher.events.some((e) => e.event === 'snapshot'))
+
+    await postHuman(h.app, roomId, '先定个规则')
+
+    await waitFor(async () => {
+      const ms = await listMessages(h.app, roomId)
+      return ms.some((m) => m.personaId === p1.personaId && m.status === 'done')
+    })
+    await sleep(100)
+
+    const created = watcher.events.filter(
+      (e) => e.event === 'message.created' && e.payload.message.senderKind === 'persona',
+    )
+    expect(created).toHaveLength(1)
+    const messageId = created[0]!.payload.message.id
+    // 自由轨首次放行即把已清洗正文写进 created 载荷，之后才有增量的 delta；
+    // 前端可见文本 = created 载荷 + 后续 delta。created 载荷必须是干净正文，
+    // 不能是 persistPartial 存下的未清洗原稿（否则前端先显示脏稿再被覆盖）。
+    const createdText = created[0]!.payload.message.payload.text as string
+    expect(createdText).toBe('规则定了玩起来才更顺畅。')
+    const streamed = watcher.events
+      .filter((e) => e.event === 'message.delta' && e.payload.messageId === messageId)
+      .map((e) => e.payload.textDelta as string)
+      .join('')
+    expect(createdText + streamed).toBe('规则定了玩起来才更顺畅。')
+    expect(
+      watcher.events.some(
+        (e) => e.event === 'message.removed' && e.payload.messageId === messageId,
+      ),
+    ).toBe(false)
+    const done = watcher.events.find(
+      (e) => e.event === 'message.done' && e.payload.messageId === messageId,
+    )
+    expect(done!.payload.text).toBe('规则定了玩起来才更顺畅。')
+  })
+
+  test('流式防闪：模型逐字写自己的名字标签时，名字残片不上墙', async () => {
+    const h = await setup(undefined, { m1: ['点', '点：我支持这个想法。'] })
+    const p1 = await makePersona(h.app, 'm1', '点点')
+    const roomId = await openRoom(h.app, [p1.personaId])
+    const watcher = watchEvents(roomId, h.port)
+    await watcher.hello()
+    await waitFor(() => watcher.events.some((e) => e.event === 'snapshot'))
+
+    await postHuman(h.app, roomId, '大家说说看')
+
+    await waitFor(async () => {
+      const ms = await listMessages(h.app, roomId)
+      return ms.some((m) => m.personaId === p1.personaId && m.status === 'done')
+    })
+    await sleep(100)
+
+    const created = watcher.events.filter(
+      (e) => e.event === 'message.created' && e.payload.message.senderKind === 'persona',
+    )
+    expect(created).toHaveLength(1)
+    const createdText = created[0]!.payload.message.payload.text as string
+    // 首帧"点"是分身"点点"的名字前缀：必须挂起，放行的应是剥掉名字标签后的完整正文
+    expect(createdText).toBe('我支持这个想法。')
+    const messageId = created[0]!.payload.message.id
+    const streamed = watcher.events
+      .filter((e) => e.event === 'message.delta' && e.payload.messageId === messageId)
+      .map((e) => e.payload.textDelta as string)
+      .join('')
+    expect(createdText + streamed).toBe('我支持这个想法。')
+  })
+
+  test('流式防闪：模型只写出自己名字的前几个字就停笔，气泡根本不出现', async () => {
+    const h = await setup({ m1: '点' })
+    const p1 = await makePersona(h.app, 'm1', '点点')
+    const roomId = await openRoom(h.app, [p1.personaId])
+    const watcher = watchEvents(roomId, h.port)
+    await watcher.hello()
+    await waitFor(() => watcher.events.some((e) => e.event === 'snapshot'))
+
+    await postHuman(h.app, roomId, '大家说说看')
+
+    // 整段只有名字残片：按静默收口——既不能把残片当发言上墙，也不能先上墙再撤回
+    await waitFor(() => watcher.events.some((e) => e.event === 'message.removed'))
+    await sleep(100)
+
+    const created = watcher.events.filter(
+      (e) => e.event === 'message.created' && e.payload.message.senderKind === 'persona',
+    )
+    expect(created).toHaveLength(0)
+    const msgs = await listMessages(h.app, roomId)
+    expect(msgs.filter((m) => m.senderKind === 'persona')).toHaveLength(0)
+  })
+
+  test('流式防闪：多帧增长时 created 载正文、增量走 delta，气泡只增不减', async () => {
+    const h = await setup(undefined, {
+      m1: ['第一句说完了。', '第二句接着说。'],
+    })
+    const p1 = await makePersona(h.app, 'm1', '叙述者')
+    const roomId = await openRoom(h.app, [p1.personaId])
+    const watcher = watchEvents(roomId, h.port)
+    await watcher.hello()
+    await waitFor(() => watcher.events.some((e) => e.event === 'snapshot'))
+
+    await postHuman(h.app, roomId, '请连续说两句')
+
+    await waitFor(async () => {
+      const ms = await listMessages(h.app, roomId)
+      return ms.some((m) => m.personaId === p1.personaId && m.status === 'done')
+    })
+    await sleep(100)
+
+    const created = watcher.events.filter(
+      (e) => e.event === 'message.created' && e.payload.message.senderKind === 'persona',
+    )
+    expect(created).toHaveLength(1)
+    const messageId = created[0]!.payload.message.id
+    // 首帧放行只写 created 载荷，第二帧的增长才作为 delta 下发；
+    // 前端可见文本 = created 载荷 + delta 拼接，等于落库终稿。
+    expect(created[0]!.payload.message.payload.text).toBe('第一句说完了。')
+    const streamed = watcher.events
+      .filter((e) => e.event === 'message.delta' && e.payload.messageId === messageId)
+      .map((e) => e.payload.textDelta as string)
+      .join('')
+    expect(streamed).toBe('第二句接着说。')
+    expect(
+      watcher.events.some(
+        (e) => e.event === 'message.removed' && e.payload.messageId === messageId,
+      ),
+    ).toBe(false)
+    const done = watcher.events.find(
+      (e) => e.event === 'message.done' && e.payload.messageId === messageId,
+    )
+    expect(done!.payload.text).toBe('第一句说完了。第二句接着说。')
+  })
+
+  test('流式防闪：实质内容全在将被截断的脚本标签里时，全程不创建气泡', async () => {
+    const h = await setup(undefined, {
+      m1: ['…… 正', '方辩手：观点如下，脚本台词一堆'],
+    })
+    const p1 = await makePersona(h.app, 'm1', '正方辩手')
+    const roomId = await openRoom(h.app, [p1.personaId])
+    const watcher = watchEvents(roomId, h.port)
+    await watcher.hello()
+    await waitFor(() => watcher.events.some((e) => e.event === 'snapshot'))
+
+    await postHuman(h.app, roomId, '这条会变静默')
+
+    await waitFor(() =>
+      watcher.events.some((e) => e.event === 'chain.typing' && e.payload.personaId === null),
+    )
+    await sleep(100)
+
+    expect(
+      watcher.events.some(
+        (e) => e.event === 'message.created' && e.payload.message.senderKind === 'persona',
+      ),
+    ).toBe(false)
+    expect(watcher.events.some((e) => e.event === 'message.delta')).toBe(false)
+    const rows = h.repos.messages
+      .listLatest(roomId, 20)
+      .filter((m) => m.personaId === p1.personaId && m.type === 'text')
+    expect(rows).toHaveLength(0)
+  })
+
+  test('全部中止会终止接龙链，后续分身不再启动', async () => {
+    const h = await setup()
+    const slow = await makePersona(h.app, 'slow')
+    const p2 = await makePersona(h.app, 'm2')
+    const roomId = await openRoom(h.app, [slow.personaId, p2.personaId])
+
+    await postHuman(h.app, roomId, '开始')
+    // 等 slow 占位消息上墙（流挂起）
+    await waitFor(async () => {
+      const ms = await listMessages(h.app, roomId)
+      return ms.some((m) => m.personaId === slow.personaId && m.status === 'streaming')
+    })
+
+    const abortRes = await h.app.request(`/api/rooms/${roomId}/abort`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+    })
+    expect(abortRes.status).toBe(200)
+    await sleep(400)
+
+    expect(modelCallCount(h.captured, 'm2')).toBe(0)
+    const ms = await listMessages(h.app, roomId)
+    expect(ms.filter((m) => m.personaId === p2.personaId)).toHaveLength(0)
+  })
+})

@@ -35,6 +35,13 @@ export const roomSettingsSchema = z
     idleCloseMinutes: z.number().int().min(1).max(100_000).nullable().optional(),
     /** 会议总时长上限（分钟）；到达即满足客观收尾条件之一 */
     maxDurationMinutes: z.number().int().min(1).max(100_000).nullable().optional(),
+    /**
+     * 真人发言后的自动应答方式（自由模式；会议模式仅 @ 点名生效）：
+     * round=在席分身按座次串行各接一次（默认）；
+     * parallel=在席分身同时并行回答；
+     * off=不自动应答，只在被 @ 点到时发言。
+     */
+    autoReply: z.enum(['round', 'parallel', 'off']).optional(),
   })
   .strict()
 export type RoomSettings = z.infer<typeof roomSettingsSchema>

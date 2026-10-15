@@ -13,15 +13,15 @@ import type {
   SummaryVersionDto,
 } from '@zebby/shared'
 import { api, ApiError } from '../lib/api.js'
-import { useAuthStatus } from '../lib/auth.js'
+import { hasPermission, useAuthStatus } from '../lib/auth.js'
 import type { HumanRefMeta } from '../components/QuoteCard.js'
 import { InviteLinksDialog } from '../components/InviteLinksDialog.js'
 import { Button, EmptyState } from '../components/ui.js'
 import { BoardPanel } from './room/BoardPanel.js'
-import { Composer, type ComposerChip } from './room/Composer.js'
+import { Composer, type ComposerChip, type Mentionable, type ReplyMode } from './room/Composer.js'
 import { DecisionsPanel } from './room/DecisionsPanel.js'
 import { MessageBubble } from './room/MessageBubble.js'
-import { QueueBar, RoomHeader } from './room/RoomHeader.js'
+import { ChainTypingRow, QueueBar, RoomHeader } from './room/RoomHeader.js'
 import { RightRail } from './room/RightRail.js'
 import { SeatsPanel } from './room/SeatsPanel.js'
 import { SummaryPanel, type SummaryDraft } from './room/SummaryPanel.js'
@@ -50,6 +50,7 @@ export function RoomPage() {
     presence,
     notices,
     queue,
+    chainTypingPersonaId,
     board,
     threadCounts,
     reactions,
@@ -121,8 +122,10 @@ export function RoomPage() {
         : t('rooms.departmentAll')
       : null
 
-  /** 房主可见邀请链接管理；其余身份（含访客）不可见 */
+  /** 房主对自己房间的邀请/导出天然可用；非房主账号需持对应权限点；访客两者皆无 */
   const isHost = Boolean(auth?.user && room?.createdBy === auth.user.id)
+  const canInvite = isHost || hasPermission(auth, 'room.invite')
+  const canExport = isHost || hasPermission(auth, 'room.export')
 
   const isMeetingRoom = room?.mode === 'meeting'
   const summaryQuery = useQuery({
@@ -248,6 +251,7 @@ export function RoomPage() {
     (lastTimeline as { payload?: { text?: string } } | undefined)?.payload?.text,
     (lastTimeline as { payload?: { reasoning?: string } } | undefined)?.payload?.reasoning,
     notices.length,
+    chainTypingPersonaId,
   ])
 
   const flashError = useCallback((key: string) => setError(t(key)), [t])
@@ -323,7 +327,7 @@ export function RoomPage() {
 
   async function submitMessage(
     text: string,
-    opts: { refs?: string[]; replyToId?: string | null } = {},
+    opts: { refs?: string[]; replyToId?: string | null; mentionPersonaIds?: string[] } = {},
   ): Promise<boolean> {
     if (!roomId || isClosed) return false
     try {
@@ -331,6 +335,9 @@ export function RoomPage() {
         text,
         ...(opts.refs?.length ? { refs: opts.refs } : {}),
         ...(opts.replyToId ? { replyToId: opts.replyToId } : {}),
+        ...(opts.mentionPersonaIds?.length
+          ? { mentionPersonaIds: opts.mentionPersonaIds }
+          : {}),
       })
       upsertMessage(saved)
       return true
@@ -340,13 +347,14 @@ export function RoomPage() {
     }
   }
 
-  async function handleSend() {
+  async function handleSend(mentionIds: string[] = []) {
     const text = draft.trim()
     if (!text || !roomId || isClosed) return
     setDraft('')
     const ok = await submitMessage(text, {
       refs: quoteTargetId ? [quoteTargetId] : undefined,
       replyToId: replyTargetId,
+      mentionPersonaIds: mentionIds,
     })
     if (ok) {
       setQuoteTargetId(null)
@@ -387,6 +395,17 @@ export function RoomPage() {
       const detail = await api.closeRoom(roomId)
       setRoom(detail.room)
       void queryClient.invalidateQueries({ queryKey: ['rooms'] })
+    } catch (err) {
+      flashError(err instanceof ApiError ? err.messageKey : 'error.generic')
+    }
+  }
+
+  // 自由模式应答方式：串行接龙(round) / 并行齐答(parallel) / 不自动(off)
+  async function handleReplyModeChange(mode: 'round' | 'parallel' | 'off') {
+    if (!roomId || !room) return
+    try {
+      const detail = await api.patchRoom(roomId, { settings: { autoReply: mode } })
+      setRoom(detail.room)
     } catch (err) {
       flashError(err instanceof ApiError ? err.messageKey : 'error.generic')
     }
@@ -662,12 +681,41 @@ export function RoomPage() {
     )
   }
 
+  /** 分身消息标签：坐职能席显示其身份（主持人/秘书/起草人），否则为通用「分身」 */
+  const personaSeatLabel = (personaId: string | null): string => {
+    const role = personaId
+      ? members.find((mm) => mm.personaId === personaId)?.seatRole
+      : null
+    if (role === 'facilitator') return t('rooms.seatFacilitator')
+    if (role === 'clerk') return t('rooms.seatClerk')
+    if (role === 'draftsperson') return t('rooms.seatDraftsperson')
+    return t('rooms.personaLabel')
+  }
+
   const bubbleCommon = {
     members,
     personaById,
     humanAvatar: profileQuery.data?.avatarRef ?? null,
-    personaLabel: t('rooms.personaLabel'),
+    resolvePersonaLabel: personaSeatLabel,
   }
+
+  const mentionables: Mentionable[] = personaMembers
+    .filter((m) => m.personaId !== null)
+    .map((m) => ({
+      id: m.personaId as string,
+      name: m.displayName,
+      avatarRef: m.personaId ? personaById.get(m.personaId)?.avatarRef ?? null : null,
+    }))
+  const replyMode: ReplyMode = room.settings.autoReply ?? 'round'
+  const chainTypingMember = chainTypingPersonaId
+    ? personaMembers.find((m) => m.personaId === chainTypingPersonaId)
+    : undefined
+  const chainTyping = chainTypingMember
+    ? {
+        name: chainTypingMember.displayName,
+        avatarRef: personaById.get(chainTypingPersonaId!)?.avatarRef ?? null,
+      }
+    : null
 
   return (
     <div className="flex h-screen min-w-0 bg-page">
@@ -686,6 +734,8 @@ export function RoomPage() {
           budget={budgetView}
           isGuest={isVisitor}
           isHost={isHost}
+          canInvite={canInvite}
+          canExport={canExport}
           onManageInvite={() => setInviteOpen(true)}
           onInvokePersona={(id) => void handleInvoke(id)}
           onAbort={() => void handleAbort()}
@@ -727,7 +777,7 @@ export function RoomPage() {
                     message={m}
                     displayName={resolveName(m, members, personaById)}
                     avatarRef={resolveAvatar(m, personaById, profileQuery.data?.avatarRef ?? null)}
-                    personaLabel={bubbleCommon.personaLabel}
+                    personaLabel={personaSeatLabel(m.personaId)}
                     persona={m.personaId ? personaById.get(m.personaId) : undefined}
                     highlighted={highlightId === m.id}
                     cardHighlightId={highlightId}
@@ -755,6 +805,11 @@ export function RoomPage() {
               })}
             </div>
           )}
+          {chainTyping ? (
+            <div className="mx-auto mt-4 max-w-3xl">
+              <ChainTypingRow name={chainTyping.name} avatarRef={chainTyping.avatarRef} />
+            </div>
+          ) : null}
         </div>
 
         {/* 错误提示 */}
@@ -769,11 +824,13 @@ export function RoomPage() {
           draft={draft}
           onDraftChange={setDraft}
           myHandRaised={myHandRaised}
-          onSend={() => void handleSend()}
+          onSend={(mentionIds) => void handleSend(mentionIds)}
           onTyping={(typing) => send({ op: 'typing', state: typing })}
           onToggleHand={() => send({ op: myHandRaised ? 'lower_hand' : 'raise_hand' })}
-          showInvokeAll={personaMembers.length > 0 && !isClosed && !isVisitor}
-          onInvokeAll={() => void handleInvoke('all')}
+          showModeSwitch={!isMeetingRoom && isHost && !isClosed && personaMembers.length > 0}
+          replyMode={replyMode}
+          onReplyModeChange={(mode) => void handleReplyModeChange(mode)}
+          mentionables={mentionables}
           chip={composerChip}
           onCancelChip={() => {
             setQuoteTargetId(null)
@@ -841,6 +898,7 @@ export function RoomPage() {
                 roomId={roomId}
                 decisions={decisions}
                 isClosed={isClosed}
+                canExport={canExport}
                 busy={decisionsBusy}
                 drafts={objectionDrafts}
                 onDraftChange={(decisionId, value) =>
@@ -886,7 +944,7 @@ export function RoomPage() {
           members={bubbleCommon.members}
           personaById={bubbleCommon.personaById}
           humanAvatar={bubbleCommon.humanAvatar}
-          personaLabel={bubbleCommon.personaLabel}
+          resolvePersonaLabel={bubbleCommon.resolvePersonaLabel}
           highlightId={highlightId}
           resolveRefMeta={resolveMeta}
           onJumpRef={jumpToMessage}
@@ -904,8 +962,8 @@ export function RoomPage() {
         />
       ) : null}
 
-      {/* 房主专属：邀请链接管理 */}
-      {isHost && roomId ? (
+      {/* 邀请链接管理：房主或持 room.invite 权限点的账号 */}
+      {canInvite && roomId ? (
         <InviteLinksDialog
           roomId={roomId}
           open={inviteOpen}

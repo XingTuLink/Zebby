@@ -163,14 +163,26 @@ async function makePersona(
   return { personaId: persona.id as string, personaName }
 }
 
-async function openRoom(app: ReturnType<typeof createApp>, personaIds: string[], title = '评审室'): Promise<string> {
+async function openRoom(
+  app: ReturnType<typeof createApp>,
+  personaIds: string[],
+  opts: { title?: string; settings?: Record<string, unknown> } | string = {},
+): Promise<string> {
+  const o = typeof opts === 'string' ? { title: opts } : opts
   const res = await app.request('/api/rooms', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ title, personaIds }),
+    body: JSON.stringify({
+      title: o.title ?? '评审室',
+      personaIds,
+      ...(o.settings ? { settings: o.settings } : {}),
+    }),
   })
   return ((await res.json()) as any).room.id
 }
+
+/** 这些用例只把真人发言当历史种子，不希望触发自由模式自动接龙 */
+const AUTO_CHAIN_OFF = { settings: { autoReply: 'off' as const } }
 
 async function postHuman(app: ReturnType<typeof createApp>, roomId: string, text: string): Promise<void> {
   await app.request(`/api/rooms/${roomId}/messages`, {
@@ -208,6 +220,15 @@ async function waitEvent(events: any[], pred: (e: any) => boolean, timeoutMs = 3
   }
 }
 
+async function waitFor(pred: () => boolean, timeoutMs = 3000): Promise<void> {
+  const start = Date.now()
+  for (;;) {
+    if (pred()) return
+    if (Date.now() - start > timeoutMs) throw new Error('等待条件超时')
+    await new Promise((r) => setTimeout(r, 10))
+  }
+}
+
 async function invoke(app: ReturnType<typeof createApp>, roomId: string, body: unknown): Promise<Response> {
   return app.request(`/api/rooms/${roomId}/invoke`, {
     method: 'POST',
@@ -234,7 +255,7 @@ afterEach(async () => {
 /* --------------------------------- 用例 --------------------------------- */
 
 describe('发言主链路', () => {
-  test('@分身：created→delta→done，正文落库且按配置价格记账', async () => {
+  test('@分身：created 承载正文→done，正文落库且按配置价格记账', async () => {
     const h = await setup(mockFetch({ replies: { echo: '我觉得可行' } }))
     const { personaId } = await makePersona(h.app, 'echo', '回声', { in: 1, out: 2 })
     const roomId = await openRoom(h.app, [personaId])
@@ -248,8 +269,13 @@ describe('发言主链路', () => {
     expect(res.status).toBe(202)
     expect(((await res.json()) as any).invokeIds).toHaveLength(1)
 
-    await waitEvent(client.events, (e) => e.event === 'message.created')
-    await waitEvent(client.events, (e) => e.event === 'message.delta')
+    // 自由轨首次放行就把已清洗正文写进 created 载荷（不再把同一段当 delta 重发），
+    // 单帧回复下前端可见正文直接来自 created，避免"脏原稿→干净短句"的闪烁。
+    const created = await waitEvent(
+      client.events,
+      (e) => e.event === 'message.created' && e.payload.message.senderKind === 'persona',
+    )
+    expect(created.payload.message.payload.text).toBe('我觉得可行')
     const done = await waitEvent(client.events, (e) => e.event === 'message.done')
     expect(done.payload).toMatchObject({ tokensIn: 10, tokensOut: 4, costEstimated: false })
     // 10/1e6*1 + 4/1e6*2 = 18e-6
@@ -273,7 +299,7 @@ describe('发言主链路', () => {
     )
     const a = await makePersona(h.app, 'pa', '甲')
     const b = await makePersona(h.app, 'pb', '乙')
-    const roomId = await openRoom(h.app, [a.personaId, b.personaId])
+    const roomId = await openRoom(h.app, [a.personaId, b.personaId], AUTO_CHAIN_OFF)
     await postHuman(h.app, roomId, '共同的议题')
 
     // 先订阅再触发，避免极快的 mock 流在握手前结束导致漏事件
@@ -328,11 +354,11 @@ describe('发言主链路', () => {
     await invoke(h.app, roomId, { target: 'personas', personaIds: [thinker.personaId] })
     await waitEvent(client.events, (e) => e.event === 'message.done')
 
-    // 思考增量实时广播，顺序在正文/完成之前
+    // 思考增量实时广播，顺序在正文上墙（created）之前
     const thoughtEvents = client.events.filter((e) => e.event === 'message.reasoning')
     expect(thoughtEvents.map((e) => e.payload.textDelta).join('')).toBe('内心盘算一下下')
     expect(client.events.indexOf(thoughtEvents[0])).toBeLessThan(
-      client.events.findIndex((e) => e.event === 'message.delta'),
+      client.events.findIndex((e) => e.event === 'message.created'),
     )
 
     // 落库：payload.reasoning 与 text 分流；REST DTO 同样带出 reasoning
@@ -359,7 +385,7 @@ describe('发言主链路', () => {
     const replyOverrides = new Map<string, string>()
     const h = await setup(mockFetch({ replyOverrides }))
     const { personaId } = await makePersona(h.app, 'citer', '引经据典')
-    const roomId = await openRoom(h.app, [personaId])
+    const roomId = await openRoom(h.app, [personaId], AUTO_CHAIN_OFF)
     // 他室消息：即使 ID 被模型吐出也必须拒绝
     const otherRoom = await openRoom(h.app, [], '别室')
     await postHuman(h.app, otherRoom, '他室的机密原文')
@@ -426,7 +452,7 @@ describe('发言主链路', () => {
     const replyOverrides = new Map<string, string>()
     const h = await setup(mockFetch({ replyOverrides }))
     const { personaId } = await makePersona(h.app, 'dasher', '破折号君')
-    const roomId = await openRoom(h.app, [personaId])
+    const roomId = await openRoom(h.app, [personaId], AUTO_CHAIN_OFF)
 
     const client = watch(roomId, h.port)
     await client.hello()
@@ -476,7 +502,13 @@ describe('发言主链路', () => {
     const res = await invoke(h.app, roomId, { target: 'all' })
     const accepted = (await res.json()) as any
     const invokeId = accepted.invokeIds[0].invokeId
-    await waitEvent(client.events, (e) => e.event === 'message.created')
+    // slow 模型不吐任何 chunk：占位行落库但按延迟 created 设计不上墙，
+    // 这里直接等仓储里出现 streaming 行确认调用已启动
+    await waitFor(() =>
+      h.repos.messages
+        .listLatest(roomId, 10)
+        .some((m) => m.senderKind === 'persona' && m.status === 'streaming'),
+    )
     // 等底层 fetch 挂起
     await new Promise((r) => setTimeout(r, 100))
 
@@ -504,7 +536,11 @@ describe('发言主链路', () => {
 
     const res = await invoke(h.app, roomId, { target: 'all' })
     const invokeId = ((await res.json()) as any).invokeIds[0].invokeId
-    await waitEvent(client.events, (e) => e.event === 'message.created')
+    await waitFor(() =>
+      h.repos.messages
+        .listLatest(roomId, 10)
+        .some((m) => m.senderKind === 'persona' && m.status === 'streaming'),
+    )
     await new Promise((r) => setTimeout(r, 100))
 
     const abortRes = await h.app.request(`/api/rooms/${roomId}/abort`, {

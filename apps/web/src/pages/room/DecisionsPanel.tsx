@@ -8,6 +8,8 @@ export interface DecisionsPanelProps {
   roomId: string
   decisions: DecisionDto[]
   isClosed: boolean
+  /** 房主或持 room.export 权限点的账号才显示导出入口 */
+  canExport: boolean
   busy: boolean
   drafts: Record<string, string>
   onDraftChange: (decisionId: string, value: string) => void
@@ -20,6 +22,7 @@ export function DecisionsPanel({
   roomId,
   decisions,
   isClosed,
+  canExport,
   busy,
   drafts,
   onDraftChange,
@@ -128,9 +131,11 @@ export function DecisionsPanel({
           )
         })
       )}
-      <div className="mt-1 flex flex-col items-start gap-1 border-t border-line pt-2.5">
-        <MinutesExportLinks roomId={roomId} compact />
-      </div>
+      {canExport ? (
+        <div className="mt-1 flex flex-col items-start gap-1 border-t border-line pt-2.5">
+          <MinutesExportLinks roomId={roomId} compact />
+        </div>
+      ) : null}
     </div>
   )
 }

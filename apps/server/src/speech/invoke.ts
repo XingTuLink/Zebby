@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { CHAIN_SILENCE_VARIANTS } from '@zebby/prompts'
 import type {
   Repositories,
   MessagePatch,
@@ -49,6 +50,138 @@ export interface InvokeTarget {
 /** 触发来源：人工批次计轮；主持人点名产生的批次不计轮 */
 export type InvokeSource = 'human' | 'facilitator_call_on'
 
+/** 单人生成收口结果（接龙链据此决定是否继续） */
+type RunOutcome = 'spoken' | 'silenced' | 'aborted' | 'failed'
+
+/** 去掉模型常裹的代码围栏与首尾空白，得到待判定的裸输出 */
+function unwrapFence(text: string): string {
+  return text
+    .trim()
+    .replace(/^```[a-zA-Z]*\s*/, '')
+    .replace(/\s*```$/, '')
+    .trim()
+}
+
+/**
+ * 判断模型输出是否为本轮静默标记。仅接受整段输出（去首尾空白与 ``` 包裹）
+ * 与标记严格相等（大小写不敏感，兼容中文括号/中文词变体），正文中偶然出现不算。
+ */
+export function isChainSilence(text: string): boolean {
+  const stripped = unwrapFence(text).toLowerCase()
+  return CHAIN_SILENCE_VARIANTS.some((v) => v.toLowerCase() === stripped)
+}
+
+/** 上游内部通道记号（如 analysis 频道分隔符）：正文不可能合法包含，出现即截断 */
+const INTERNAL_CHANNEL_RE = /<\|/
+
+/** 弱模型把整段 prompt/对话模板回显时的标志性英文串，出现即截断其后内容 */
+const PROMPT_ECHO_RE =
+  /we have conversation|chatgpt\s*\(|\bthe instruction\s*:|\buser\s*:|\bassistant\s*:/i
+
+/** 是否含任何有意义的字符（文字/数字/emoji）；纯标点、括号、空白不算发言 */
+const SUBSTANCE_RE = /[\p{L}\p{N}\p{Extended_Pictographic}]/u
+
+function escapeRegExp(input: string): string {
+  return input.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+export interface SanitizePersonaOptions {
+  /** 当前分身自己的名字（历史复读前缀一定包含它） */
+  personaName: string
+  /** 房间内全部可能出现在历史行里的说话人名字（真人席位 + 在席分身） */
+  speakerNames: readonly string[]
+}
+
+export interface SanitizePersonaResult {
+  text: string
+  /** 出现过内部记号或剥掉过说话人前缀：疑似模型在抄写/续写聊天记录 */
+  tainted: boolean
+}
+
+/**
+ * 自由模式发言终态清洗。弱模型会把喂入的「名字：正文」历史当脚本续写，
+ * 输出真人原话、给其他分身安排台词、夹带 [silence] 等内部记号，甚至泄漏
+ * 厂商的 <|channel|> 分隔符或整段 prompt 模板。统一兜底：
+ * 1. 内部通道记号 <| 出现即截断；
+ * 2. prompt 回显标志串（We have conversation / user: / assistant: 等）出现即截断；
+ * 3. 静默标记（任意变体）出现在正文中即截断（标记只能整段单独输出）；
+ * 4. 循环剥离开头的 [id] 与任意房间成员「名字：」前缀；
+ * 5. 正文中间再次出现「其他成员名字：」视为脚本续写，截断其后内容。
+ * 命中上述情形置 tainted。
+ */
+export function sanitizePersonaOutput(
+  raw: string,
+  options: SanitizePersonaOptions,
+): SanitizePersonaResult {
+  let out = raw
+  let tainted = false
+
+  const cutAt = (re: RegExp): void => {
+    const idx = out.search(re)
+    if (idx >= 0) {
+      out = out.slice(0, idx)
+      tainted = true
+    }
+  }
+  cutAt(INTERNAL_CHANNEL_RE)
+  cutAt(PROMPT_ECHO_RE)
+
+  const variants = CHAIN_SILENCE_VARIANTS.map(escapeRegExp)
+  const markerRe = new RegExp(variants.join('|'))
+  const markerHit = markerRe.exec(out)
+  if (markerHit && markerHit.index > 0) {
+    out = out.slice(0, markerHit.index)
+    tainted = true
+  }
+
+  const names = [options.personaName, ...options.speakerNames]
+    .map((n) => n.trim())
+    .filter((n) => n.length > 0)
+    .filter((n, i, arr) => arr.indexOf(n) === i)
+  const nameUnion = names.length > 0 ? names.map(escapeRegExp).join('|') : null
+  // 句中说话人标签：前导空白 + 成员名 + 中英冒号（如「先别。 默默：好」）
+  const inlineSpeakerRe = nameUnion
+    ? new RegExp(`\\s+(?:${nameUnion})\\s*[：:]`, 'u')
+    : null
+
+  // 先剥尽开头的 [id] 与「名字：」前缀（可能多层），再判定句中是否还续着脚本
+  for (let i = 0; i < 6; i++) {
+    const before = out
+    out = out.replace(/^\s*\[[\w-]{1,64}\]\s*/u, () => {
+      tainted = true
+      return ''
+    })
+    if (nameUnion) {
+      out = out.replace(new RegExp(`^\\s*(?:${nameUnion})\\s*[：:]\\s*`, 'u'), () => {
+        tainted = true
+        return ''
+      })
+    }
+    if (out === before) break
+  }
+  // 剥完后整段只剩某个在席成员名（含只写了它的前几个字就停笔）：模型在抄
+  // 说话人标签、没有台词，不算发言
+  const bare = out.trim()
+  if (bare.length > 0 && names.some((n) => n.startsWith(bare))) {
+    out = ''
+    tainted = true
+  }
+  if (inlineSpeakerRe) {
+    const hit = inlineSpeakerRe.exec(out)
+    if (hit && hit.index > 0) {
+      out = out.slice(0, hit.index)
+      tainted = true
+    }
+  }
+
+  return { text: out.trim(), tainted }
+}
+
+/** 清洗后的文本是否具备上墙的实质内容（至少一个文字/数字/emoji，纯标点不算） */
+export function hasSpokenSubstance(text: string): boolean {
+  return SUBSTANCE_RE.test(text)
+}
+
 interface RunningUsage {
   tokensIn: number
   tokensOut: number
@@ -93,6 +226,9 @@ export class InvokeService {
 
   private readonly meetingActions: MeetingActionService
 
+  /** 进行中的自动接龙房间（每房至多一条链，AI 消息不再触发链，天然一轮即停） */
+  private readonly activeChainRooms = new Set<string>()
+
   /**
    * 受理前预算预检（第一道闸）。返回触顶维度；触顶时广播 budget 事件并落审计，
    * REST 路由据此回 409，内部点名链路据此空跑。
@@ -112,6 +248,7 @@ export class InvokeService {
     room: RoomRow,
     targets: InvokeTarget[],
     source: InvokeSource = 'human',
+    options: { mentioned?: boolean } = {},
   ): Array<{ personaId: string; invokeId: string }> {
     const session = this.hub.manager.getOrCreate(room.id)
     if (!session || !session.isOpen()) return []
@@ -155,7 +292,9 @@ export class InvokeService {
       }
       accepted.push({ personaId: target.persona.id, invokeId })
       batchMessageIds.push(message.id)
-      const settled = this.runOne(room, target, message.id, controller, triggerTs)
+      const settled = this.runOne(room, target, message.id, controller, triggerTs, false, {
+        mentioned: options.mentioned,
+      })
         .finally(() => session.unregisterInvoke(invokeId))
         // 发言收口后按 token 阈值尝试自动压缩（内部判定模式/阈值/在途锁）
         .then(() => this.summarizer?.maybeAutoCompress(room))
@@ -169,6 +308,99 @@ export class InvokeService {
         .catch((err) => console.error('[zebby-server] round tagging hook failed:', err))
     }
     return accepted
+  }
+
+  /**
+   * 收集房间内可被自动接龙点名的目标：在席、未归档分身，绑定配置存在且启用。
+   * 顺序取 roomMembers 座次（createdAt）；不可用席位静默跳过，不报错。
+   */
+  eligibleTargets(room: RoomRow): InvokeTarget[] {
+    const targets: InvokeTarget[] = []
+    for (const member of this.repos.roomMembers.listByRoom(room.id)) {
+      if (member.memberKind !== 'persona' || !member.personaId) continue
+      const persona = this.repos.personas.get(member.personaId)
+      if (!persona || persona.archivedAt) continue
+      const config = persona.modelConfigId
+        ? this.repos.modelConfigs.get(persona.modelConfigId)
+        : null
+      if (!config || !config.enabled) continue
+      targets.push({ persona, config })
+    }
+    return targets
+  }
+
+  /**
+   * 自由模式自动接龙：真人发言后在席分身按座次串行各接一次。
+   * 每位分身在上一位消息 done 落库后才启动并重新取 triggerTs，保证能看到前话；
+   * 分身判定静默时不发消息；预算触顶或房间中止则终止后续。
+   * 返回入链人数；房间关闭/已有链在跑/预算触顶/无在席分身时返回 0。
+   */
+  startChain(room: RoomRow, targets: InvokeTarget[]): number {
+    if (room.mode !== 'free') return 0
+    const session = this.hub.manager.getOrCreate(room.id)
+    if (!session || !session.isOpen()) return 0
+    if (this.activeChainRooms.has(room.id)) return 0
+    if (this.precheck(room) !== null) return 0
+    if (targets.length === 0) return 0
+
+    this.activeChainRooms.add(room.id)
+    let stopped = false
+    const unregisterChainAbort = session.registerChainAbort(() => {
+      stopped = true
+    })
+    void this.runChain(room, targets, () => stopped)
+      .finally(() => {
+        unregisterChainAbort()
+        this.activeChainRooms.delete(room.id)
+        // 链收尾（含正常跑完/中止/预算截断）：撤掉"下一位正在输入"指示
+        this.hub.sinkFor(room.id).emit('chain.typing', { personaId: null })
+      })
+    return targets.length
+  }
+
+  private async runChain(
+    room: RoomRow,
+    targets: InvokeTarget[],
+    isStopped: () => boolean,
+  ): Promise<void> {
+    for (const target of targets) {
+      if (isStopped()) return
+      const session = this.hub.manager.get(room.id)
+      if (!session || !session.isOpen()) return
+      // 每人开跑前再查硬顶：上一位落账后可能已冲顶，后续不再启动
+      if (this.precheck(room) !== null) return
+
+      const invokeId = randomUUID()
+      const controller = new AbortController()
+      const message = this.repos.messages.create({
+        roomId: room.id,
+        senderKind: 'persona',
+        senderId: target.persona.id,
+        personaId: target.persona.id,
+        modelConfigId: target.config.id,
+        type: 'text',
+        status: 'streaming',
+        payloadJson: JSON.stringify({ type: 'text', text: '' }),
+      })
+      const ok = session.registerInvoke({
+        invokeId,
+        personaId: target.persona.id,
+        controller,
+        messageIds: [message.id],
+      })
+      if (!ok) return
+
+      // 占位行先不上墙（静默分身不闪一下），但要让时间线显示"这位正在输入"
+      this.hub.sinkFor(room.id).emit('chain.typing', { personaId: target.persona.id })
+
+      // 必须在上一位落库之后取触发时间，后发言者的上下文窗口才能看到前面的接龙
+      const triggerTs = Date.now()
+      const outcome = await this.runOne(room, target, message.id, controller, triggerTs, true, {})
+        .finally(() => session.unregisterInvoke(invokeId))
+
+      if (outcome === 'aborted' || isStopped()) return
+      // 'failed' 不阻断后续分身；预算触顶由下一轮循环开头的 precheck 拦下
+    }
   }
 
   /** 人工批次开启新一轮，落 round_started 审计事件 */
@@ -189,10 +421,98 @@ export class InvokeService {
     messageId: string,
     controller: AbortController,
     triggerTs: number,
-  ): Promise<void> {
+    /** 自动接龙链内为 true：仅决定是否注入轮流发言规则；收口策略按房间模式走 */
+    autoChain = false,
+    invokeOptions: { mentioned?: boolean } = {},
+  ): Promise<RunOutcome> {
     const sink = this.hub.sinkFor(room.id)
-    const created = this.repos.messages.get(messageId)
-    if (created) sink.emit('message.created', { message: toMessageDto(created) })
+    const freeMode = room.mode === 'free'
+    // 占位消息落库但不立即上墙：只有"能活过终审清洗"的正文到达才广播 created，
+    // 避免两种闪烁：①整段静默/脏输出上墙后又被 removed；②流了一大段脚本
+    // 残料，终审截断成半句导致气泡突然缩水。自由轨因此采用"边流边清洗、
+    // 只推送清洗后的稳定前缀"；会议轨仍按原始流推送。
+    let createdEmitted = false
+    let displayedText = ''
+    const ensureCreated = (): void => {
+      if (createdEmitted) return
+      const row = this.repos.messages.get(messageId)
+      if (row) sink.emit('message.created', { message: toMessageDto(row) })
+      createdEmitted = true
+    }
+
+    const speakerNameList = freeMode
+      ? [
+          target.persona.name,
+          ...this.collectSpeakerNames(room.id).filter((n) => n !== target.persona.name),
+        ]
+      : []
+    const sanitizeStream = freeMode
+      ? (raw: string) =>
+          sanitizePersonaOutput(raw, {
+            personaName: target.persona.name,
+            speakerNames: speakerNameList,
+          })
+      : null
+    const latestHumanAtTrigger = freeMode
+      ? this.latestDoneHumanText(room.id, triggerTs)
+      : null
+    const silencePrefixes = CHAIN_SILENCE_VARIANTS.map((v) => v.toLowerCase())
+
+    /**
+     * 自由轨流式闸门：把当前累积原文按终审同一套规则清洗，返回"此时上墙
+     * 最终也不会被撤回/截断"的稳定文本；不稳妥返回 null（继续等后续 chunk）。
+     * 额外防一手：末尾若正在逐字拼某个在席成员名字（如"…… 正方"），先摘掉
+     * 末词再判实质内容，否则下一个 chunk 补成"辩手：…"会被脚本标签截断。
+     */
+    const freeRobustText = (raw: string): string | null => {
+      const s = sanitizeStream!(raw)
+      let candidate = s.text
+      const tailMatch = /\s+(\S*)$/u.exec(candidate)
+      const tail = tailMatch?.[1] ?? ''
+      if (tail.length > 0 && speakerNameList.some((n) => n.startsWith(tail))) {
+        candidate = candidate.slice(0, tailMatch!.index)
+      }
+      // 整段候选还只是一个在席成员名的前缀（"点"之于"点点"、"反方辩"之于"反方辩手"）：
+      // 模型正在逐字写自己的名字标签，等下一帧定夺，先挂起不上墙。
+      const whole = candidate.trim()
+      if (whole.length > 0 && speakerNameList.some((n) => n.startsWith(whole))) return null
+      if (!hasSpokenSubstance(candidate)) return null
+      if (isChainSilence(candidate)) return null
+      const head = candidate.trim().toLowerCase()
+      if (head.length > 0 && silencePrefixes.some((v) => v.startsWith(head))) return null
+      if (s.tainted && latestHumanAtTrigger !== null && s.text === latestHumanAtTrigger) {
+        return null
+      }
+      // 推送摘掉悬停末词后的候选：末词下帧要么长成脚本标签被截（文本不变），
+      // 要么变成正常词句（再随增长补上），保证已推送前缀只增不减
+      return candidate
+    }
+
+    /**
+     * 自由轨：首次放行前先把"已放行的正文"写进载荷，让 created 广播出去的
+     * 就是这段干净文本；created 之后只推送新增后缀（前缀单调）。
+     * 若照搬库里的行，载荷会带出 persistPartial 存下的未清洗原稿，前端先显示
+     * 脏原稿、终审再用干净短句覆盖，表现为"输出一堆后闪一下缩水"。
+     */
+    const pushFreeDelta = (robust: string, reasoningSoFar: string): void => {
+      if (!createdEmitted) {
+        this.repos.messages.persistContent(
+          messageId,
+          buildPayloadJson(robust, reasoningSoFar),
+          robust,
+        )
+        ensureCreated()
+        displayedText = robust
+        return
+      }
+      if (robust.length > displayedText.length && robust.startsWith(displayedText)) {
+        sink.emit('message.delta', {
+          messageId,
+          textDelta: robust.slice(displayedText.length),
+        })
+        displayedText = robust
+      }
+    }
 
     // 连接信息：密钥在受理后才解密，只存在于本次调用栈
     let apiKey: string | null = null
@@ -201,7 +521,7 @@ export class InvokeService {
         apiKey = this.cipher.decrypt(target.config.apiKeyEncrypted)
       } catch {
         this.markFailed(room.id, messageId, 'model.config_invalid')
-        return
+        return 'failed'
       }
     }
     const provider = createProvider(
@@ -219,6 +539,8 @@ export class InvokeService {
     const currentSpeakOrder = this.hub.manager.get(room.id)?.currentSpeakOrder() ?? []
     const chatMessages = buildPersonaContext(this.repos, room, target.persona, triggerTs, {
       currentSpeakOrder,
+      autoChain,
+      mentioned: invokeOptions.mentioned,
     })
 
     // 第二道闸：以受理时的已落账用量为基线，流式粗估投影
@@ -266,7 +588,13 @@ export class InvokeService {
       )) {
         if (ev.type === 'chunk') {
           text += ev.text
-          sink.emit('message.delta', { messageId, textDelta: ev.text })
+          if (freeMode) {
+            const robust = freeRobustText(text)
+            if (robust !== null) pushFreeDelta(robust, reasoning)
+          } else {
+            if (ev.text.trim().length > 0) ensureCreated()
+            if (createdEmitted) sink.emit('message.delta', { messageId, textDelta: ev.text })
+          }
           const now = Date.now()
           if (now - lastPersist >= PERSIST_INTERVAL_MS) {
             this.persistPartial(messageId, text, reasoning)
@@ -289,11 +617,12 @@ export class InvokeService {
       }
     } catch (err) {
       if (controller.signal.aborted) {
+        if (text.trim().length > 0 || reasoning.trim().length > 0) ensureCreated()
         this.markAborted(room.id, messageId, text, reasoning, budgetAbortBilling())
         if (budgetHitReason) {
           this.reportBudgetHit(room.id, readBudget(this.repos, room), budgetHitReason, 'stream')
         }
-        return
+        return 'aborted'
       }
       const key =
         err instanceof StreamFrameError
@@ -301,17 +630,19 @@ export class InvokeService {
           : err instanceof GatewayError
             ? err.errorKey
             : 'model.upstream_error'
+      if (text.trim().length > 0 || reasoning.trim().length > 0) ensureCreated()
       this.markFailed(room.id, messageId, key, text, reasoning)
-      return
+      return 'failed'
     }
 
     // 部分适配器在中止时静默结束生成器，这里统一按中止收口
     if (controller.signal.aborted) {
+      if (text.trim().length > 0 || reasoning.trim().length > 0) ensureCreated()
       this.markAborted(room.id, messageId, text, reasoning, budgetAbortBilling())
       if (budgetHitReason) {
         this.reportBudgetHit(room.id, readBudget(this.repos, room), budgetHitReason, 'stream')
       }
-      return
+      return 'aborted'
     }
 
     // 终态：会议模式先剥离/执行职能动作块（T-04 白名单），再解析引用块，顺序互不影响
@@ -327,7 +658,61 @@ export class InvokeService {
         finalizedText,
       )
     }
+    // 厂商内部通道记号（<|start|>assistant<|channel|>analysis 等）两轨都兜底截断，
+    // 防止思考频道原文被当正文整条上墙
+    if (finalizedText.includes('<|')) {
+      finalizedText = finalizedText.slice(0, finalizedText.indexOf('<|'))
+    }
+
+    if (room.mode === 'free') {
+      // 静默判定必须在任何前缀剥离之前：标记本身就是方括号形态。
+      // 自由模式下手动点名与自动接龙一视同仁：整段静默、清洗后无有效内容、
+      // 或只剩从"对话脚本"残料里剥出的真人原话，都按静默收口不上墙。
+      // 但已上墙的气泡不撤回：既然前端已经渲染过，就保留已展示的正文，
+      // 否则会在 created 之后再收到 removed，表现为"闪一下没了"。
+      const keepDisplayed = (): string | null =>
+        createdEmitted && displayedText.length > 0 ? displayedText : null
+      if (isChainSilence(finalizedText)) {
+        const keep = keepDisplayed()
+        if (keep === null) return this.settleSilence(room, messageId, target, usage)
+        finalizedText = keep
+      } else {
+        const sanitized = sanitizePersonaOutput(finalizedText, {
+          personaName: target.persona.name,
+          speakerNames: speakerNameList,
+        })
+        const latestHuman = this.latestDoneHumanText(room.id, triggerTs)
+        const onlyEchoedHuman =
+          sanitized.tainted &&
+          sanitized.text.length > 0 &&
+          latestHuman !== null &&
+          sanitized.text === latestHuman
+        if (!hasSpokenSubstance(sanitized.text) || onlyEchoedHuman) {
+          const keep = keepDisplayed()
+          if (keep === null) return this.settleSilence(room, messageId, target, usage)
+          finalizedText = keep
+        } else {
+          finalizedText = sanitized.text
+        }
+      }
+    } else {
+      // 会议轨历史以「[id] 名字：正文」书写，弱模型可能把自己的前缀抄进输出，落库前剥除
+      finalizedText = stripRepeatedSpeakerPrefix(finalizedText, target.persona.name)
+    }
+    // 已上墙的正文只增不减：终审若把截断点回退到已展示内容之前，以前端已显示的
+    // 文本为准，否则 message.done 会用更短的正文覆盖气泡，表现为"闪一下缩水"
+    if (
+      freeMode &&
+      createdEmitted &&
+      displayedText.length > 0 &&
+      !finalizedText.startsWith(displayedText)
+    ) {
+      finalizedText = displayedText
+    }
     const { text: canonicalText, refs } = this.resolveRefs(room.id, finalizedText)
+    // 会议轨走到这里通常流式期已 created；自由轨若 created 过则无需补，
+    // 未 created 的"迟到正文"在落库后再广播，保证 created 载荷就是最终文本
+    if (!freeMode) ensureCreated()
 
     const tokensIn = usage?.tokensIn ?? 0
     const tokensOut = usage?.tokensOut ?? 0
@@ -356,6 +741,9 @@ export class InvokeService {
     } else {
       this.repos.messages.persistContent(messageId, finalPayloadJson, canonicalText)
     }
+    // 自由轨"迟到正文"：流式期闸门一直没放行（如末词悬在名字形态），
+    // 终审确定要上墙，落库后再广播 created，载荷已是最终文本，无空泡闪烁
+    if (!createdEmitted) ensureCreated()
     this.repos.messages.finish(messageId, {
       status: 'done',
       tokensIn,
@@ -377,6 +765,66 @@ export class InvokeService {
     const settled = readBudget(this.repos, room)
     const settledHit = budgetAlreadyExceeded(settled)
     if (settledHit) this.reportBudgetHit(room.id, settled, settledHit, 'final_settle')
+    return 'spoken'
+  }
+
+  /**
+   * 自由模式静默收口：消息转 status 记账行（token 照常计费，但不进时间线与
+   * 后续上下文），并广播 removed 让前端摘掉气泡。
+   */
+  private settleSilence(
+    room: RoomRow,
+    messageId: string,
+    target: InvokeTarget,
+    usage: RunningUsage | null,
+  ): RunOutcome {
+    const tokensIn = usage?.tokensIn ?? 0
+    const tokensOut = usage?.tokensOut ?? 0
+    const costEstimated = usage?.estimated ?? true
+    const cost =
+      (tokensIn / 1_000_000) * target.config.priceInputPerMtok +
+      (tokensOut / 1_000_000) * target.config.priceOutputPerMtok
+    this.repos.messages.finish(messageId, {
+      type: 'status',
+      status: 'done',
+      tokensIn,
+      tokensOut,
+      cost,
+      costEstimated,
+    })
+    this.hub.sinkFor(room.id).emit('message.removed', { messageId })
+    const settled = readBudget(this.repos, room)
+    const settledHit = budgetAlreadyExceeded(settled)
+    if (settledHit) this.reportBudgetHit(room.id, settled, settledHit, 'final_settle')
+    return 'silenced'
+  }
+
+  /** 房间内全部可能出现在历史行里的说话人名字：真人席位展示名 + 在席分身名 */
+  private collectSpeakerNames(roomId: string): string[] {
+    const names: string[] = []
+    for (const member of this.repos.roomMembers.listByRoom(roomId)) {
+      names.push(member.displayName)
+      if (member.personaId) {
+        const persona = this.repos.personas.get(member.personaId)
+        if (persona) names.push(persona.name)
+      }
+    }
+    return names
+  }
+
+  /** triggerTs 之前最近一条真人已完成发言的正文（用于复读残料判定）；无则 null */
+  private latestDoneHumanText(roomId: string, triggerTs: number): string | null {
+    const found = this.repos.messages
+      .listLatest(roomId, 20)
+      .find(
+        (m) =>
+          m.status === 'done' &&
+          m.senderKind === 'human' &&
+          m.createdAt.getTime() <= triggerTs,
+      )
+    if (!found) return null
+    const text = payloadPlainText(found.payloadJson).trim()
+    return text.length > 0 ? text : null
   }
 
   /** 预算触顶统一出口：WS 广播 budget 事件 + budget_hit 审计落账 */
@@ -475,6 +923,37 @@ export class InvokeService {
     this.repos.messages.finish(messageId, { status: 'failed' })
     this.hub.sinkFor(roomId).emit('message.failed', { messageId, errorKey })
   }
+}
+
+/**
+ * 剥除模型复读的发言前缀：历史行形如「[消息ID] 名字：正文」（会议轨）或
+ * 「名字：正文」（自由轨），弱模型常把同一前缀抄进自己的输出。
+ * - 方括号内限字母/数字/下划线/短横的短 token，避免误删「[需求】…」这类正文；
+ * - 名字前缀只匹配该分身自己的名字（正则转义），不替别人的引文动刀；
+ * - 两类前缀各只剥离开头一处。
+ */
+export function stripRepeatedSpeakerPrefix(raw: string, personaName: string): string {
+  let out = raw.replace(/^\s*\[[\w-]{1,64}\]\s*/u, '')
+  const trimmedName = personaName.trim()
+  if (trimmedName) {
+    const escaped = trimmedName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    out = out.replace(new RegExp(`^\\s*${escaped}\\s*[：:]\\s*`, 'u'), '')
+  }
+  return out
+}
+
+/** 从消息载荷取纯正文（text/quote），坏载荷返回空串 */
+function payloadPlainText(payloadJson: string): string {
+  try {
+    const payload: unknown = JSON.parse(payloadJson)
+    if (payload && typeof payload === 'object' && 'text' in payload) {
+      const value = (payload as { text: unknown }).text
+      return typeof value === 'string' ? value : ''
+    }
+  } catch {
+    // 落库载荷始终合法，坏数据按空串
+  }
+  return ''
 }
 
 /** 思考过程为空时不写 reasoning 字段，保持载荷简洁 */

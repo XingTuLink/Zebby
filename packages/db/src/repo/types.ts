@@ -59,7 +59,7 @@ export type NewMessage = typeof messages.$inferInsert
 export type MessagePatch = Partial<
   Pick<
     MessageRow,
-    'payloadJson' | 'status' | 'tokensIn' | 'tokensOut' | 'cost' | 'costEstimated'
+    'type' | 'payloadJson' | 'status' | 'tokensIn' | 'tokensOut' | 'cost' | 'costEstimated'
   >
 >
 

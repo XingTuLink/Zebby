@@ -98,7 +98,9 @@ describe('ContextBuilder 双轨', () => {
     const msgs = buildPersonaContext(repos, room, persona, Date.now())
     const joined = msgs.map((m) => m.content).join('\n')
     expect(joined).toContain('先说一句')
-    expect(joined).toContain(pinned.id)
+    // 钉住消息在自由轨仍作为普通窗口原文在场，但历史行不带消息 ID（防模型复读前缀）
+    expect(joined).toContain('被钉的关键结论')
+    expect(joined).not.toContain(`[${pinned.id}]`)
     expect(joined).not.toContain('【钉住发言')
     expect(joined).not.toContain('【待决看板】')
     // 自由模式不注入真人逐字保护（压缩规则仅会议轨需要）
@@ -157,6 +159,26 @@ describe('ContextBuilder 双轨', () => {
     expect(joined).toContain('触发前的发言')
     expect(joined).not.toContain('触发后的同批分身发言')
     expect(joined).not.toContain('流式真人话')
+  })
+
+  test('历史行前缀：自由轨不带消息 ID，会议轨带 ID 供引用', () => {
+    {
+      const { repos, room, persona, say } = setup('free')
+      say('human', '我们来玩接龙，我说 1')
+      const msgs = buildPersonaContext(repos, room, persona, Date.now())
+      const historyLines = msgs.filter((m) => m.role !== 'system').map((m) => m.content)
+      expect(historyLines.length).toBeGreaterThan(0)
+      for (const line of historyLines) {
+        expect(line).not.toMatch(/^\[[\w-]+\]/)
+      }
+      expect(historyLines.some((line) => line.includes('栈上月明：'))).toBe(true)
+    }
+    {
+      const { repos, room, persona, say } = setup('meeting')
+      const row = say('human', '会议里的一句')
+      const msgs = buildPersonaContext(repos, room, persona, Date.now())
+      expect(msgs.some((m) => m.content.includes(`[${row.id}] 栈上月明：会议里的一句`))).toBe(true)
+    }
   })
 
   test('摘要版本经指针注入，并声明原文优先', () => {

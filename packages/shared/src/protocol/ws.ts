@@ -111,6 +111,8 @@ const broadcastEventSchema = z.discriminatedUnion('event', [
     z.object({ messageId: z.string(), partialKept: z.boolean() }).strict(),
   ),
   envelope('message.failed', z.object({ messageId: z.string(), errorKey: z.string() }).strict()),
+  // 自动接龙中分身判定本轮静默：流式占位消息撤回（用量仍计费，消息不进时间线）
+  envelope('message.removed', z.object({ messageId: z.string() }).strict()),
   envelope('message.pinned', z.object({ messageId: z.string(), pinned: z.boolean() }).strict()),
   envelope(
     'presence',
@@ -127,6 +129,9 @@ const broadcastEventSchema = z.discriminatedUnion('event', [
     'queue',
     z.object({ speak: z.array(z.string()), hands: z.array(z.string()) }).strict(),
   ),
+  // 自由模式串行接龙：下一位分身已起跑但正文尚未上墙时的"正在输入"指示；
+  // personaId 为 null 表示接龙链结束（含中止/预算截断）
+  envelope('chain.typing', z.object({ personaId: z.string().nullable() }).strict()),
   // 发言边界合并后的席位进出贴条（同批抖动的 join/leave 已抵消）；两数组至少一个非空
   envelope(
     'room.event.batch',

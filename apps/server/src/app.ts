@@ -21,6 +21,7 @@ import {
   modelConfigPatchSchema,
   modelProbeResultSchema,
   personaCreateSchema,
+  personaRefineSchema,
   personaPatchSchema,
   personaSignalsResponseSchema,
   profileUpdateSchema,
@@ -61,7 +62,9 @@ import {
   accountOnly,
   filterVisibleRooms,
   requireAccountUser,
+  requirePermission,
   requireRoomHost,
+  requireRoomPermission,
   requireRoomVisible,
   requireRoomWriter,
   resolveRoomActor,
@@ -81,9 +84,11 @@ import {
   toRoomMemberDto,
   toRoomSummaryDto,
   toSummaryVersionDto,
+  parseRoomSettingsJson,
 } from './serializers.js'
 import type { RoomSessionManager } from './session/room-session.js'
 import type { InvokeService, InvokeTarget } from './speech/invoke.js'
+import { PersonalityRefiner, RefinerError } from './speech/refine-personality.js'
 import type { SummaryService } from './speech/summarize.js'
 import type { DraftService } from './speech/decision.js'
 import { evaluateCloseCriteria } from './speech/close-criteria.js'
@@ -100,6 +105,8 @@ export interface AppDeps {
   summarizer?: SummaryService
   /** 决议起草服务；缺失时起草路由返回 503 */
   drafter?: DraftService
+  /** 性格优化表达服务；缺省时内部用默认 fetch 构造 */
+  refiner?: PersonalityRefiner
 }
 
 export type AppType = Hono<{ Variables: AuthVariables }>
@@ -111,8 +118,33 @@ function isPublicApiPath(path: string): boolean {
   )
 }
 
-export function createApp({ repos, cipher, avatarsDir, manager, invoker, summarizer, drafter }: AppDeps): AppType {
+export function createApp({ repos, cipher, avatarsDir, manager, invoker, summarizer, drafter, refiner }: AppDeps): AppType {
+  const personalityRefiner = refiner ?? new PersonalityRefiner(repos, cipher)
   const app = new Hono<{ Variables: AuthVariables }>()
+
+  /**
+   * 把分身 id 列表解析为可发言目标：必须在席、分身存在未归档、绑定配置启用。
+   * 任一 id 不满足即 400（@ 点名与手动 invoke 共用同一套校验）。
+   */
+  const resolveInvokeTargets = (room: RoomRow, personaIds: string[]): InvokeTarget[] => {
+    const seats = repos.roomMembers
+      .listByRoom(room.id)
+      .filter((m) => m.memberKind === 'persona' && m.personaId !== null)
+    const targets: InvokeTarget[] = []
+    for (const personaId of dedupe(personaIds)) {
+      const persona = repos.personas.get(personaId)
+      const seat = seats.find((m) => m.personaId === personaId)
+      if (!persona || !seat || persona.archivedAt) {
+        throw new ResponseError(400, 'persona_unavailable', 'room.personaUnavailable')
+      }
+      const config = persona.modelConfigId ? repos.modelConfigs.get(persona.modelConfigId) : null
+      if (!config || !config.enabled) {
+        throw new ResponseError(400, 'persona_unavailable', 'room.personaUnavailable')
+      }
+      targets.push({ persona, config })
+    }
+    return targets
+  }
 
   app.onError((err, c) => {
     if (err instanceof ResponseError) {
@@ -194,6 +226,8 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
     }
     const d = parsed.data
     try {
+      // 工作区首个模型配置自动成为默认；显式指定时以指定值为准
+      const makeDefault = d.isDefault ?? !repos.modelConfigs.existsInWorkspace(DEFAULT_WORKSPACE_ID)
       const { apiKeyEncrypted: _omit, ...safe } = repos.modelConfigs.create({
         workspaceId: DEFAULT_WORKSPACE_ID,
         name: d.name,
@@ -206,7 +240,12 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
         priceOutputPerMtok: d.priceOutputPerMtok,
         numCtx: d.numCtx ?? null,
         enabled: d.enabled,
+        isDefault: makeDefault,
       })
+      if (makeDefault) {
+        const row = repos.modelConfigs.setDefault(DEFAULT_WORKSPACE_ID, safe.id)
+        if (row) return c.json(toModelConfigDto(row), 201)
+      }
       return c.json(toModelConfigDto(safe), 201)
     } catch (err) {
       throw mapConstraint(err)
@@ -231,6 +270,8 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
       ...(d.priceOutputPerMtok !== undefined ? { priceOutputPerMtok: d.priceOutputPerMtok } : {}),
       ...(d.numCtx !== undefined ? { numCtx: d.numCtx } : {}),
       ...(d.enabled !== undefined ? { enabled: d.enabled } : {}),
+      // false 只清本行；true 在事务段统一处理（需连带清除其余配置）
+      ...(d.isDefault === false ? { isDefault: false } : {}),
     }
     // apiKey：缺省=保持；null/空串=清除；非空=更换并重新加密
     if (d.apiKey !== undefined) {
@@ -243,7 +284,20 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
       }
     }
     try {
-      return c.json(toModelConfigDto(repos.modelConfigs.update(c.req.param('id'), patch)!))
+      const id = c.req.param('id')
+      // 设为默认：同事务清除同工作区其余标记，保证唯一
+      if (d.isDefault === true) {
+        const row = repos.modelConfigs.setDefault(DEFAULT_WORKSPACE_ID, id)
+        if (!row) throw new ResponseError(404, 'not_found', 'error.notFound')
+        // setDefault 只翻转默认位；其余字段存在时才再发一次 update
+        if (Object.keys(patch).length === 0) return c.json(toModelConfigDto(row))
+        return c.json(toModelConfigDto(repos.modelConfigs.update(id, patch)!))
+      }
+      // 无任何实际字段（如空对象）：不发 update，原样回当前行
+      if (Object.keys(patch).length === 0) {
+        return c.json(toModelConfigDto(repos.modelConfigs.getSafe(id)!))
+      }
+      return c.json(toModelConfigDto(repos.modelConfigs.update(id, patch)!))
     } catch (err) {
       throw mapConstraint(err)
     }
@@ -298,6 +352,33 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
       return c.json(toPersonaDto(row), 201)
     } catch (err) {
       throw mapConstraint(err)
+    }
+  })
+
+  // 性格优化表达：用所选模型把草稿/名字扩写为完整性格档，不落库、不计房间账
+  app.post('/api/personas/refine-personality', async (c) => {
+    const parsed = personaRefineSchema.safeParse(await readJson(c))
+    if (!parsed.success) {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
+    }
+    try {
+      const personality = await personalityRefiner.refine(
+        parsed.data.modelConfigId,
+        parsed.data.name,
+        parsed.data.personality,
+      )
+      return c.json({ personality })
+    } catch (err) {
+      if (err instanceof RefinerError) {
+        if (err.errorKey === 'model.not_found') {
+          throw new ResponseError(404, 'not_found', 'error.notFound')
+        }
+        if (err.errorKey === 'model.config_disabled') {
+          throw new ResponseError(409, 'config_disabled', 'model.configDisabled')
+        }
+        throw new ResponseError(502, err.errorKey, err.errorKey)
+      }
+      throw err
     }
   })
 
@@ -419,8 +500,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
     })
   })
 
-  app.post('/api/rooms', async (c) => {
-    requireAccountUser(c)
+  app.post('/api/rooms', requirePermission(repos, 'room.create'), async (c) => {
     const parsed = roomCreateSchema.safeParse(await readJson(c))
     if (!parsed.success) {
       return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
@@ -928,6 +1008,24 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
           session.clearHand(actor.seat.id)
         }
       }
+      // 真人发言后的分身应答：
+      // - @ 点名优先级最高：任何模式下被点到的分身都并行立即回应；
+      // - 无 @ 时自由模式按房间设置走串行接龙(round)/并行齐答(parallel)/不应答(off)；
+      // - 会议模式无 @ 不自动应答（由主持人/一起回答等手动入口触发）。
+      if (invoker) {
+        const mentionIds = dedupe(d.mentionPersonaIds ?? [])
+        if (mentionIds.length > 0) {
+          const targets = resolveInvokeTargets(room, mentionIds)
+          invoker.start(room, targets, 'human', { mentioned: true })
+        } else if (room.mode === 'free') {
+          const mode = parseRoomSettingsJson(room.settingsJson).autoReply ?? 'round'
+          const targets = invoker.eligibleTargets(room)
+          if (targets.length > 0) {
+            if (mode === 'parallel') invoker.start(room, targets)
+            else if (mode === 'round') invoker.startChain(room, targets)
+          }
+        }
+      }
       return c.json(toMessageDto(row), 201)
     } catch (err) {
       throw mapConstraint(err)
@@ -1034,7 +1132,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
 
   app.get('/api/rooms/:id/export', (c) => {
     const room = requireRoom(c.req.param('id'))
-    requireAccountUser(c)
+    requireRoomPermission(repos, room, c, 'room.export')
     const format = c.req.query('format') ?? 'md'
     if (format !== 'md') {
       throw new ResponseError(400, 'unsupported_format', 'error.badRequest')
@@ -1100,19 +1198,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
         .filter((id) => repos.personas.get(id)?.nameKey === key)
     }
 
-    const targets: InvokeTarget[] = []
-    for (const personaId of dedupe(wantedIds)) {
-      const persona = repos.personas.get(personaId)
-      const seat = personaSeats.find((m) => m.personaId === personaId)
-      if (!persona || !seat || persona.archivedAt) {
-        throw new ResponseError(400, 'persona_unavailable', 'room.personaUnavailable')
-      }
-      const config = repos.modelConfigs.get(persona.modelConfigId)
-      if (!config || !config.enabled) {
-        throw new ResponseError(400, 'persona_unavailable', 'room.personaUnavailable')
-      }
-      targets.push({ persona, config })
-    }
+    const targets = resolveInvokeTargets(room, wantedIds)
     if (targets.length === 0) {
       throw new ResponseError(400, 'invoke_no_target', 'room.invokeNoTarget')
     }
