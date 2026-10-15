@@ -162,6 +162,24 @@ export function hasPermission(repos: Repositories, user: UserRow, key: Permissio
   return repos.roles.permissionsOfUser(user.id).includes(key)
 }
 
+/**
+ * 房间级权限点闸：房主对自己房间豁免，其余账号需持有指定权限点；
+ * 访客与无账号会话一律拒绝。用于邀请管理、纪要导出等房主天然可做、
+ * 同时允许组织授权角色代行的动作。
+ */
+export function requireRoomPermission(
+  repos: Repositories,
+  room: RoomRow,
+  c: AuthContext,
+  key: PermissionKey,
+): UserRow {
+  const user = requireAccountUser(c)
+  if (room.createdBy !== user.id && !hasPermission(repos, user, key)) {
+    throw new ResponseError(403, 'forbidden', 'auth.forbidden')
+  }
+  return user
+}
+
 /** 权限点闸：访客 403、无账号 401、权限不足 403 */
 export function requirePermission(
   repos: Repositories,

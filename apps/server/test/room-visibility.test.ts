@@ -12,7 +12,7 @@ import {
 } from '@zebby/db'
 import { createCipher } from '@zebby/model-gateway'
 import { createApp, type AppType } from '../src/app.js'
-import { DEFAULT_WORKSPACE_ID, ensureDefaults } from '../src/domain.js'
+import { DEFAULT_WORKSPACE_ID, ensureDefaults, ensureOrgBootstrap } from '../src/domain.js'
 import { RoomHub, type WSData } from '../src/ws/room-channel.js'
 import {
   SESSION_TTL_MS,
@@ -32,6 +32,7 @@ function setup(): { app: AppType; repos: Repositories; hub: RoomHub } {
   const hub = new RoomHub(repos)
   const app = createApp({ repos, cipher, avatarsDir: join(tmpdir(), `av-${randomUUID()}`) })
   ensureDefaults(repos)
+  ensureOrgBootstrap(repos)
   return { app, repos, hub }
 }
 
@@ -64,6 +65,9 @@ function seedMember(repos: Repositories, id: string, departmentId: string | null
     departmentId,
     createdAt: new Date(),
   })
+  // 普通成员默认挂内置 member 角色（与真实注册/建号路径一致），持有 room.create 等三枚权限点
+  const memberRole = repos.roles.findByName('member')
+  if (memberRole) repos.roles.assign(id, memberRole.id)
 }
 
 /** 直落一条会话并返回 cookie 头值 */

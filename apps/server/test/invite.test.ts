@@ -125,9 +125,19 @@ describe('邀请链接与访客准入', () => {
     expect(((await del.json()) as any).status).toBe('revoked')
   })
 
-  test('非房主创建邀请链接 → 403', async () => {
+  test('非房主且无 room.invite 权限 → 403', async () => {
     const { app, repos } = setup()
     const host = sessionCookieHeader(seedAccountSession(repos, 'local'))
+    // 普通成员、不挂任何角色：非房主且无 room.invite 权限点
+    repos.userProfiles.upsert('alice', { displayName: 'alice' })
+    repos.users.create({
+      id: 'alice',
+      username: 'alice',
+      passwordHash: null,
+      orgRole: 'member',
+      status: 'active',
+      createdAt: new Date(),
+    })
     const other = sessionCookieHeader(seedAccountSession(repos, 'alice'))
     const roomId = await createRoom(app, host)
     const res = await app.request(`/api/rooms/${roomId}/invite-links`, {

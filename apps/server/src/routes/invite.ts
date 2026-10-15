@@ -18,7 +18,7 @@ import {
   newSessionToken,
   sessionCookie,
 } from '../auth/session.js'
-import { inviteRejectReason, requireRoomHost } from '../domain/access.js'
+import { inviteRejectReason, requireRoomPermission } from '../domain/access.js'
 import { toInviteLinkDto, toRoomDto, toRoomMemberDto } from '../serializers.js'
 
 const clamp = (n: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, n))
@@ -36,7 +36,7 @@ export function registerInviteRoutes(
 ): void {
   app.post('/api/rooms/:id/invite-links', async (c) => {
     const room = requireRoom(c.req.param('id'))
-    requireRoomHost(repos, room, c)
+    requireRoomPermission(repos, room, c, 'room.invite')
     if (room.status !== 'open') throw new ResponseError(409, 'room_not_open', 'room.notOpen')
     const parsed = inviteLinkCreateSchema.safeParse(await readJson(c))
     if (!parsed.success) {
@@ -66,7 +66,7 @@ export function registerInviteRoutes(
 
   app.get('/api/rooms/:id/invite-links', (c) => {
     const room = requireRoom(c.req.param('id'))
-    requireRoomHost(repos, room, c)
+    requireRoomPermission(repos, room, c, 'room.invite')
     const now = new Date()
     return c.json(
       inviteLinkListSchema.parse({
@@ -77,7 +77,7 @@ export function registerInviteRoutes(
 
   app.delete('/api/rooms/:id/invite-links/:linkId', (c) => {
     const room = requireRoom(c.req.param('id'))
-    requireRoomHost(repos, room, c)
+    requireRoomPermission(repos, room, c, 'room.invite')
     const link = repos.inviteLinks.get(c.req.param('linkId'))
     if (!link || link.roomId !== room.id) {
       return errorEnvelope(c, 404, 'not_found', 'error.notFound')

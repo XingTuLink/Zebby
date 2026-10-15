@@ -7,6 +7,8 @@ import { DISCUSSION_TEMPLATES, DISCUSSION_TEMPLATE_IDS } from '@zebby/prompts'
 import type { TemplateRoleSpec } from '@zebby/prompts'
 import type { Department, ModelConfig, Persona, RoomTemplate, SeatRole } from '@zebby/shared'
 import { api, ApiError } from '../lib/api.js'
+import { hasPermission, useAuthStatus } from '../lib/auth.js'
+import { pickDefaultModel } from '../lib/model-default.js'
 import { PageHeader } from '../App.js'
 import { Badge, Button, EmptyState, Field, Input, Modal } from '../components/ui.js'
 import { cn } from '../components/ui.js'
@@ -45,6 +47,8 @@ export function RoomsPage() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const [creating, setCreating] = useState(false)
+  const authQuery = useAuthStatus()
+  const canCreateRoom = hasPermission(authQuery.data, 'room.create')
 
   const roomsQuery = useQuery({ queryKey: ['rooms'], queryFn: api.listRooms })
   const personasQuery = useQuery({ queryKey: ['personas'], queryFn: api.listPersonas })
@@ -83,10 +87,12 @@ export function RoomsPage() {
         title={t('rooms.title')}
         subtitle={t('rooms.subtitle')}
         action={
-          <Button onClick={() => setCreating(true)}>
-            <Plus size={16} strokeWidth={1.5} />
-            {t('rooms.new')}
-          </Button>
+          canCreateRoom ? (
+            <Button onClick={() => setCreating(true)}>
+              <Plus size={16} strokeWidth={1.5} />
+              {t('rooms.new')}
+            </Button>
+          ) : undefined
         }
       />
 
@@ -286,7 +292,7 @@ function NewRoomModal({
       personaName: role.personaName,
       personality: role.card,
       reusePersonaId: findByName(role.personaName),
-      modelConfigId: models[0]?.id ?? '',
+      modelConfigId: pickDefaultModel(models)?.id ?? '',
     }))
   }
 
