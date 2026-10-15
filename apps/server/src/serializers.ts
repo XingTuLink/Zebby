@@ -50,13 +50,15 @@ export function toProfileDto(row: UserProfileRow): Profile {
   }
 }
 
-/** 账号投影：展示名取自资料行（缺失则回落到用户名） */
+/** 账号投影：展示名与头像取自资料行（缺失则回落到用户名/空头像） */
 export function toAuthUserDto(repos: Repositories, row: UserRow): AuthUser {
+  const profile = repos.userProfiles.upsert(row.id)
   return {
     id: row.id,
     username: row.username,
     orgRole: row.orgRole,
-    displayName: repos.userProfiles.upsert(row.id).displayName,
+    displayName: profile.displayName,
+    avatarRef: profile.avatarRef,
   }
 }
 
@@ -72,6 +74,7 @@ export function toModelConfigDto(row: Omit<ModelConfigRow, 'apiKeyEncrypted'>): 
     priceOutputPerMtok: row.priceOutputPerMtok,
     numCtx: row.numCtx,
     enabled: row.enabled,
+    isDefault: row.isDefault,
     createdAt: row.createdAt.getTime(),
   }
 }
@@ -93,7 +96,7 @@ export function toPersonaDto(row: PersonaRow): Persona {
 /* --------------------------------- 房间 --------------------------------- */
 
 /** settings 口袋容忍未来版本写入的未知键：解析失败降级为空设置 */
-function parseRoomSettings(json: string): RoomDto['settings'] {
+export function parseRoomSettingsJson(json: string): RoomDto['settings'] {
   try {
     return roomSettingsSchema.parse(JSON.parse(json))
   } catch {
@@ -117,7 +120,7 @@ export function toRoomDto(row: RoomRow): RoomDto {
     budgetTokens: row.budgetTokens,
     budgetCost: row.budgetCost,
     maxRounds: row.maxRounds,
-    settings: parseRoomSettings(row.settingsJson),
+    settings: parseRoomSettingsJson(row.settingsJson),
     departmentId: row.departmentId,
     createdBy: row.createdBy,
     createdAt: row.createdAt.getTime(),

@@ -5,12 +5,30 @@ import { cropAvatar } from '../lib/image.js'
 import { useTranslation } from 'react-i18next'
 import { cn } from './ui.js'
 import zebra1 from '../assets/avatars/zebra-1.png'
+import zebra2 from '../assets/avatars/zebra-2.png'
+import zebra3 from '../assets/avatars/zebra-3.png'
+import zebra4 from '../assets/avatars/zebra-4.png'
+import zebra5 from '../assets/avatars/zebra-5.png'
+import zebra6 from '../assets/avatars/zebra-6.png'
+import zebra7 from '../assets/avatars/zebra-7.png'
+import zebra8 from '../assets/avatars/zebra-8.png'
+import zebra9 from '../assets/avatars/zebra-9.png'
+import zebra10 from '../assets/avatars/zebra-10.png'
 
 /* ----------------------- 默认头像集（后续直接扩 map） ----------------------- */
 
 /** key → 资源地址；avatarRef 约定 default:<key> */
 const DEFAULT_AVATARS: Record<string, string> = {
   'zebra-1': zebra1,
+  'zebra-2': zebra2,
+  'zebra-3': zebra3,
+  'zebra-4': zebra4,
+  'zebra-5': zebra5,
+  'zebra-6': zebra6,
+  'zebra-7': zebra7,
+  'zebra-8': zebra8,
+  'zebra-9': zebra9,
+  'zebra-10': zebra10,
 }
 
 export const DEFAULT_AVATAR_KEYS = Object.keys(DEFAULT_AVATARS)
