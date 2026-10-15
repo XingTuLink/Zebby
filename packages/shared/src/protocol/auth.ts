@@ -9,6 +9,8 @@ export const authUserSchema = z.object({
   username: z.string(),
   orgRole: orgRoleSchema,
   displayName: z.string(),
+  /** 当前头像引用（default:<key> / asset:<id> / null）；null 端侧回落默认头像 */
+  avatarRef: z.string().nullable(),
 })
 export type AuthUser = z.infer<typeof authUserSchema>
 
@@ -29,6 +31,19 @@ export const setupRequestSchema = z
   })
   .strict()
 export type SetupRequest = z.infer<typeof setupRequestSchema>
+
+/** 修改自己的密码：须校验当前口令，新口令沿用注册强度（至少 8 位） */
+export const changePasswordSchema = z
+  .object({
+    currentPassword: z.string().min(1).max(200),
+    newPassword: z.string().min(8).max(200),
+  })
+  .strict()
+  .refine((d) => d.newPassword !== d.currentPassword, {
+    message: 'new password must differ from current',
+    path: ['newPassword'],
+  })
+export type ChangePasswordRequest = z.infer<typeof changePasswordSchema>
 
 /** 自助注册：仅在系统配置开启注册时放行；账号以 member 角色落地 */
 export const registerRequestSchema = z

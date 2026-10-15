@@ -4,6 +4,7 @@ import { CheckCircle2, ShieldCheck } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { Profile } from '@zebby/shared'
 import { api, ApiError } from '../lib/api.js'
+import { AUTH_QUERY_KEY } from '../lib/auth.js'
 import { Avatar, AvatarPicker } from '../components/Avatar.js'
 import {
   Button,
@@ -56,6 +57,8 @@ export function ProfilePage() {
       }),
     onSuccess: (profile) => {
       queryClient.setQueryData(['profile'], profile)
+      // 头像/展示名同步到侧边栏的会话投影
+      void queryClient.invalidateQueries({ queryKey: AUTH_QUERY_KEY })
       setSaved(true)
       setErrorKey(null)
       window.setTimeout(() => setSaved(false), 2000)

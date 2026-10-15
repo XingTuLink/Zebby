@@ -3,6 +3,7 @@ import type { Hono } from 'hono'
 import {
   ALL_PERMISSION_KEYS,
   authStatusResponseSchema,
+  changePasswordSchema,
   loginRequestSchema,
   registerRequestSchema,
   setupRequestSchema,
@@ -150,6 +151,26 @@ export function registerAuthRoutes(
     const session = c.get('session')
     if (session) repos.sessions.revoke(session.id)
     c.header('set-cookie', clearedSessionCookie())
+    return c.body(null, 204)
+  })
+
+  // 修改自己的密码：须提供当前口令，新口令经强度校验后替换
+  app.post('/api/auth/change-password', async (c) => {
+    const user = requireUser(c)
+    const parsed = changePasswordSchema.safeParse(await readJson(c))
+    if (!parsed.success) {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
+    }
+    const matched =
+      user.passwordHash !== null && user.passwordHash !== undefined
+        ? await verifyPassword(parsed.data.currentPassword, user.passwordHash)
+        : false
+    if (!matched) {
+      throw new ResponseError(400, 'bad_current_password', 'auth.badCurrentPassword')
+    }
+    const passwordHash = await hashPassword(parsed.data.newPassword)
+    const updated = repos.users.patch(user.id, { passwordHash })
+    if (!updated) throw new ResponseError(404, 'not_found', 'error.notFound')
     return c.body(null, 204)
   })
 
