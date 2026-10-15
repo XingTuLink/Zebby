@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next'
 import {
   ChevronDown,
   Cpu,
+  KeyRound,
   LogOut,
   MessagesSquare,
   Monitor,
@@ -21,6 +22,9 @@ import { LANGS, LANG_LABELS } from './i18n/index.js'
 import { api } from './lib/api.js'
 import { AUTH_QUERY_KEY, hasPermission, useAuthStatus } from './lib/auth.js'
 import { useThemeMode, type ThemeMode } from './lib/theme.js'
+import { Avatar } from './components/Avatar.js'
+import { ChangePasswordModal } from './components/ChangePasswordModal.js'
+import { CompanyMark } from './components/CompanyMark.js'
 import { cn, Select } from './components/ui.js'
 
 interface NavItem {
@@ -69,8 +73,8 @@ export function App() {
   // 访客只有受邀房间的访问权，隐藏账号级导航
   const isVisitor = auth?.sessionKind === 'visitor'
   const accountName = auth?.user ? auth.user.displayName || auth.user.username : null
-  const accountInitial = (accountName ?? t('auth.visitor')).slice(0, 1).toUpperCase()
   const [accountMenuOpen, setAccountMenuOpen] = useState(false)
+  const [passwordOpen, setPasswordOpen] = useState(false)
   const accountMenuRef = useRef<HTMLDivElement>(null)
 
   // 账号菜单：点击外部或 Esc 关闭，切换路由亦关闭
@@ -171,9 +175,11 @@ export function App() {
               'max-md:justify-center max-md:p-1',
             )}
           >
-            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-accent-soft text-[12px] font-medium text-accent">
-              {accountInitial}
-            </span>
+            <Avatar
+              avatarRef={auth?.user?.avatarRef ?? null}
+              size={28}
+              className="shrink-0 rounded-full"
+            />
             {collapsed ? null : (
               <span className="min-w-0 flex-1 text-left max-md:hidden">
                 <span className="block truncate text-[13px] font-medium">
@@ -211,6 +217,20 @@ export function App() {
                 </div>
               </div>
               <div className="my-1 border-t border-line" />
+              {auth?.user ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setAccountMenuOpen(false)
+                    setPasswordOpen(true)
+                  }}
+                  className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[13px] text-secondary transition-colors hover:bg-muted hover:text-content"
+                >
+                  <KeyRound size={15} strokeWidth={1.5} />
+                  {t('auth.changePassword')}
+                </button>
+              ) : null}
               <button
                 type="button"
                 role="menuitem"
@@ -223,6 +243,7 @@ export function App() {
             </div>
           ) : null}
         </div>
+        <ChangePasswordModal open={passwordOpen} onClose={() => setPasswordOpen(false)} />
 
         {isVisitor ? null : (
           <nav className="flex flex-col gap-0.5">
@@ -298,11 +319,11 @@ export function App() {
           </div>
         )}
 
-        {/* 窄屏（含手动收起态）：底部只留语言与主题的紧凑控件 */}
+        {/* 窄屏（侧栏退化为图标轨）：底部只留语言与主题的紧凑控件；手动收起即整块隐藏 */}
         <div
           className={cn(
-            'mt-auto flex-col gap-2 px-0.5 pt-3',
-            collapsed ? 'flex' : 'hidden max-md:flex',
+            'mt-auto hidden flex-col gap-2 px-0.5 pt-3',
+            collapsed ? null : 'max-md:flex',
           )}
         >
           <Select
@@ -341,6 +362,13 @@ export function App() {
             })}
           </div>
         </div>
+
+        {/* 开发方署名：随侧栏展开常驻底部，窄屏与收起态隐藏以免挤压图标轨 */}
+        {collapsed ? null : (
+          <div className="px-1 pt-3 max-md:hidden">
+            <CompanyMark />
+          </div>
+        )}
       </aside>
 
       <main className="h-screen min-w-0 flex-1 overflow-hidden">

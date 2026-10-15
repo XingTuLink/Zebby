@@ -1,13 +1,16 @@
 import type {
   ButtonHTMLAttributes,
+  ChangeEvent,
   InputHTMLAttributes,
+  KeyboardEvent as ReactKeyboardEvent,
   ReactNode,
   SelectHTMLAttributes,
   TextareaHTMLAttributes,
 } from 'react'
-import { useEffect } from 'react'
+import { Children, forwardRef, isValidElement, useEffect, useId, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
-import { X } from 'lucide-react'
+import { Check, ChevronDown, X } from 'lucide-react'
 
 export function cn(...parts: Array<string | false | null | undefined>): string {
   return parts.filter(Boolean).join(' ')
@@ -61,7 +64,7 @@ export function Field({
   children,
   htmlFor,
 }: {
-  label: string
+  label: ReactNode
   hint?: string
   error?: string | null
   required?: boolean
@@ -91,17 +94,242 @@ export function Input(props: InputHTMLAttributes<HTMLInputElement>) {
   return <input {...props} className={cn('zb-input', props.className)} />
 }
 
-export function TextArea(props: TextareaHTMLAttributes<HTMLTextAreaElement>) {
-  return (
-    <textarea
-      {...props}
-      className={cn('zb-input resize-none', props.className)}
-    />
-  )
+export const TextArea = forwardRef<HTMLTextAreaElement, TextareaHTMLAttributes<HTMLTextAreaElement>>(
+  function TextArea(props, ref) {
+    return <textarea {...props} ref={ref} className={cn('zb-input resize-none', props.className)} />
+  },
+)
+
+/** 从 <option> 子节点提取的选项 */
+interface SelectItem {
+  value: string
+  label: ReactNode
+  disabled: boolean
 }
 
-export function Select(props: SelectHTMLAttributes<HTMLSelectElement>) {
-  return <select {...props} className={cn('zb-input', props.className)} />
+/** 浮层定位基准：触发框的视口坐标与弹出方向 */
+interface SelectAnchor {
+  left: number
+  width: number
+  top: number
+  bottom: number
+  up: boolean
+}
+
+/** 估算单行选项高度，仅用于判断下方是否放得下 */
+const SELECT_ITEM_HEIGHT = 30
+
+function readSelectItems(children: ReactNode): SelectItem[] {
+  const items: SelectItem[] = []
+  Children.forEach(children, (child) => {
+    if (!isValidElement(child) || child.type !== 'option') return
+    const props = child.props as { value?: unknown; disabled?: boolean; children?: ReactNode }
+    items.push({
+      value: String(props.value ?? ''),
+      label: props.children ?? '',
+      disabled: props.disabled === true,
+    })
+  })
+  return items
+}
+
+/** 原生 select 的回调载荷：调用方沿用 e.target.value 的读法 */
+function selectChangeEvent(value: string): ChangeEvent<HTMLSelectElement> {
+  return { target: { value } } as unknown as ChangeEvent<HTMLSelectElement>
+}
+
+/**
+ * 下拉框：原生 <option> 展开后的列表由浏览器绘制、样式表无法触及，
+ * 这里改为自绘触发框与浮层列表；对外保留原生 select 的用法
+ * （children 仍是 <option>，onChange 仍取 e.target.value），调用方无需改写。
+ * 浮层经 portal 固定定位：空间不足时向上弹，避免被视口或容器裁掉。
+ */
+export function Select({
+  value,
+  onChange,
+  children,
+  className,
+  id,
+  disabled,
+  ...rest
+}: SelectHTMLAttributes<HTMLSelectElement>) {
+  const baseId = useId()
+  const items = readSelectItems(children)
+  const selected = String(value ?? '')
+  const current = items.find((it) => it.value === selected)
+  const [open, setOpen] = useState(false)
+  const [active, setActive] = useState(0)
+  const [anchor, setAnchor] = useState<SelectAnchor | null>(null)
+  const triggerRef = useRef<HTMLButtonElement | null>(null)
+  const listRef = useRef<HTMLDivElement | null>(null)
+
+  const openMenu = () => {
+    const rect = triggerRef.current?.getBoundingClientRect()
+    if (!rect || items.length === 0) return
+    const below = window.innerHeight - rect.bottom
+    // 估算列表高度，下方放不下且上方更宽敞时向上弹
+    const needed = items.length * SELECT_ITEM_HEIGHT + 12
+    const up = below < needed && rect.top > below
+    setAnchor({
+      left: rect.left,
+      width: rect.width,
+      top: rect.bottom,
+      bottom: window.innerHeight - rect.top,
+      up,
+    })
+    setActive(Math.max(0, items.findIndex((it) => it.value === selected)))
+    setOpen(true)
+  }
+
+  const commit = (item: SelectItem) => {
+    if (item.disabled) return
+    setOpen(false)
+    onChange?.(selectChangeEvent(item.value))
+  }
+
+  /** 方向键落点：跳过禁用项，全禁用时原地不动 */
+  const step = (from: number, dir: 1 | -1): number => {
+    for (let n = 1; n <= items.length; n++) {
+      const i = (from + dir * n + items.length * n) % items.length
+      if (!items[i]?.disabled) return i
+    }
+    return from
+  }
+
+  const onKeyDown = (e: ReactKeyboardEvent<HTMLButtonElement>) => {
+    if (disabled) return
+    if (!open) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault()
+        openMenu()
+      }
+      return
+    }
+    if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      setActive((i) => step(i, 1))
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      setActive((i) => step(i, -1))
+    } else if (e.key === 'Home') {
+      e.preventDefault()
+      setActive(0)
+    } else if (e.key === 'End') {
+      e.preventDefault()
+      setActive(items.length - 1)
+    } else if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault()
+      const item = items[active]
+      if (item) commit(item)
+    } else if (e.key === 'Escape' || e.key === 'Tab') {
+      setOpen(false)
+    }
+  }
+
+  // 键盘移动高亮项时，把它带进可视区
+  useEffect(() => {
+    if (!open) return
+    ;(listRef.current?.children[active] as HTMLElement | undefined)?.scrollIntoView({
+      block: 'nearest',
+    })
+  }, [open, active])
+
+  // 锚点随页面滚动会与浮层错位：滚动（列表自身滚动除外）或窗口尺寸变化时收口
+  useEffect(() => {
+    if (!open) return
+    const onMove = (e: Event) => {
+      const target = e.target
+      if (target instanceof Node && listRef.current?.contains(target)) return
+      setOpen(false)
+    }
+    window.addEventListener('scroll', onMove, true)
+    window.addEventListener('resize', onMove)
+    return () => {
+      window.removeEventListener('scroll', onMove, true)
+      window.removeEventListener('resize', onMove)
+    }
+  }, [open])
+
+  return (
+    <>
+      <button
+        {...(rest as ButtonHTMLAttributes<HTMLButtonElement>)}
+        ref={triggerRef}
+        type="button"
+        id={id}
+        disabled={disabled}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        {...(open ? { 'aria-activedescendant': `${baseId}-${active}` } : {})}
+        onClick={() => (open ? setOpen(false) : openMenu())}
+        onKeyDown={onKeyDown}
+        className={cn('zb-input flex items-center justify-between gap-2 text-left', className)}
+      >
+        <span className="min-w-0 flex-1 truncate">{current?.label ?? ''}</span>
+        <ChevronDown
+          size={14}
+          strokeWidth={1.6}
+          aria-hidden="true"
+          className={cn('shrink-0 text-tertiary transition-transform', open && 'rotate-180')}
+        />
+      </button>
+
+      {open && anchor
+        ? createPortal(
+            <>
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-hidden="true"
+                onClick={() => setOpen(false)}
+                className="fixed inset-0 z-40 cursor-default bg-transparent"
+              />
+              <div
+                ref={listRef}
+                role="listbox"
+                aria-label={rest['aria-label']}
+                style={{
+                  left: anchor.left,
+                  width: anchor.width,
+                  ...(anchor.up ? { bottom: anchor.bottom + 4 } : { top: anchor.top + 4 }),
+                }}
+                className="fixed z-50 max-h-60 overflow-y-auto rounded-card border border-line bg-surface p-1 shadow-card"
+              >
+                {items.map((it, i) => {
+                  const isSelected = it.value === selected
+                  return (
+                    <div
+                      key={`${it.value}-${i}`}
+                      id={`${baseId}-${i}`}
+                      role="option"
+                      aria-selected={isSelected}
+                      aria-disabled={it.disabled || undefined}
+                      onMouseEnter={() => {
+                        if (!it.disabled) setActive(i)
+                      }}
+                      onClick={() => commit(it)}
+                      className={cn(
+                        'flex items-center justify-between gap-2 rounded-button px-2.5 py-1.5 text-[13px] transition-colors',
+                        isSelected ? 'bg-accent-soft text-accent' : 'text-content',
+                        it.disabled ? 'text-tertiary' : 'hover:bg-muted',
+                      )}
+                    >
+                      <span className="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-pre">
+                        {it.label}
+                      </span>
+                      {isSelected ? (
+                        <Check size={13} strokeWidth={2} aria-hidden="true" className="shrink-0" />
+                      ) : null}
+                    </div>
+                  )
+                })}
+              </div>
+            </>,
+            document.body,
+          )
+        : null}
+    </>
+  )
 }
 
 /** iOS 风格开关 */
