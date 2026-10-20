@@ -125,6 +125,7 @@ export function toRoomDto(row: RoomRow): RoomDto {
     maxRounds: row.maxRounds,
     settings: parseRoomSettingsJson(row.settingsJson),
     departmentId: row.departmentId,
+    passwordSet: row.passwordHash !== null,
     createdBy: row.createdBy,
     createdAt: row.createdAt.getTime(),
     closedAt: row.closedAt ? row.closedAt.getTime() : null,
@@ -140,6 +141,7 @@ export function toRoomSummaryDto(row: RoomRow): RoomSummaryDto {
     template: (row.template as RoomSummaryDto['template']) ?? null,
     status: row.status,
     departmentId: row.departmentId,
+    passwordSet: row.passwordHash !== null,
     createdAt: row.createdAt.getTime(),
     closedAt: row.closedAt ? row.closedAt.getTime() : null,
   }

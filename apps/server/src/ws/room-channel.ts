@@ -10,7 +10,7 @@ import {
 } from '@zebby/shared'
 import { RoomSessionManager, type RoomEventSink } from '../session/room-session.js'
 import { SESSION_COOKIE, parseCookie, resolveSession } from '../auth/session.js'
-import { canSeeRoom } from '../domain/access.js'
+import { canSeeRoom, roomUnlocked } from '../domain/access.js'
 import { toBoardItemDto, toMessageDto, toRoomDto, toRoomMemberDto } from '../serializers.js'
 
 /** 连接归属的会话身份：账号会话按 user 认席位，访客会话按席位直认 */
@@ -76,6 +76,13 @@ export class RoomHub {
     const room = this.repos.rooms.get(roomId)
     if (!room || !canSeeRoom(this.repos, room, session, user)) {
       return new Response('not_found', { status: 404 })
+    }
+    // 房间已设入口口令且账号会话未解锁时拒绝建连；房主与访客会话豁免
+    if (session.kind === 'account' && room.passwordHash) {
+      const isHost = session.userId !== null && room.createdBy === session.userId
+      if (!isHost && !roomUnlocked(session, room.id)) {
+        return new Response('password_required', { status: 403 })
+      }
     }
     const identity: WsIdentity = {
       kind: session.kind,

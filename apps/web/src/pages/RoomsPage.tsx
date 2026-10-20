@@ -2,9 +2,10 @@ import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { Building2, MessagesSquare, Plus } from 'lucide-react'
+import { Building2, Lock, MessagesSquare, Plus } from 'lucide-react'
 import { DISCUSSION_TEMPLATES, DISCUSSION_TEMPLATE_IDS } from '@zebby/prompts'
 import type { TemplateRoleSpec } from '@zebby/prompts'
+import { ROOM_PASSWORD_MIN } from '@zebby/shared'
 import type { Department, ModelConfig, Persona, RoomTemplate, SeatRole } from '@zebby/shared'
 import { api, ApiError } from '../lib/api.js'
 import { hasPermission, useAuthStatus } from '../lib/auth.js'
@@ -71,6 +72,7 @@ export function RoomsPage() {
       template: RoomTemplate | null
       roster: RosterEntry[]
       departmentId: string | null
+      password: string | null
     }) =>
       createRoomWithRoster(input),
     onSuccess: (detail) => {
@@ -122,6 +124,14 @@ export function RoomsPage() {
                   ) : (
                     <Badge>{t('rooms.statusClosed')}</Badge>
                   )}
+                  {room.passwordSet ? (
+                    <Badge>
+                      <span className="flex items-center gap-1">
+                        <Lock size={11} strokeWidth={1.5} />
+                        {t('rooms.passwordLabel')}
+                      </span>
+                    </Badge>
+                  ) : null}
                 </span>
               </div>
               <div className="flex items-center gap-3 text-xs text-tertiary">
@@ -154,7 +164,7 @@ export function RoomsPage() {
         models={(modelsQuery.data ?? []).filter((m) => m.enabled !== false)}
         departments={departments}
         onClose={() => setCreating(false)}
-        onSubmit={(title, mode, personaIds, seatRoles, limits, template, roster, departmentId) =>
+        onSubmit={(title, mode, personaIds, seatRoles, limits, template, roster, departmentId, password) =>
           createMutation.mutate({
             title,
             mode,
@@ -164,6 +174,7 @@ export function RoomsPage() {
             template,
             roster,
             departmentId,
+            password,
           })
         }
         errorKey={
@@ -184,6 +195,7 @@ async function createRoomWithRoster(input: {
   template: RoomTemplate | null
   roster: RosterEntry[]
   departmentId: string | null
+  password: string | null
 }) {
   const personaIds = [...input.personaIds]
   for (const entry of input.roster) {
@@ -206,6 +218,7 @@ async function createRoomWithRoster(input: {
     personaIds,
     template: input.template,
     departmentId: input.departmentId,
+    password: input.password,
     ...(input.mode === 'meeting' ? { seatRoles: input.seatRoles } : {}),
     ...(input.mode === 'meeting' && input.limits?.maxRounds
       ? { maxRounds: input.limits.maxRounds }
@@ -244,6 +257,7 @@ function NewRoomModal({
     template: RoomTemplate | null,
     roster: RosterEntry[],
     departmentId: string | null,
+    password: string | null,
   ) => void
   errorKey: string | null
 }) {
@@ -259,6 +273,8 @@ function NewRoomModal({
   const [benben, setBenben] = useState(false)
   const [roster, setRoster] = useState<RosterRow[]>([])
   const [departmentId, setDepartmentId] = useState<DepartmentSelection>('')
+  /** 房间入口口令；空串=不设密码 */
+  const [password, setPassword] = useState('')
   /** 当前由模板自动选中的复用分身 id，切模板时据此回收选中态 */
   const managedIdsRef = useRef<Set<string>>(new Set())
 
@@ -274,6 +290,7 @@ function NewRoomModal({
     setBenben(false)
     setRoster([])
     setDepartmentId('')
+    setPassword('')
     managedIdsRef.current = new Set()
   }
   useEffect(() => {
@@ -370,7 +387,8 @@ function NewRoomModal({
   const limitsValid = Object.values(limitsValues).every((v) => v !== null)
   const rosterValid = roster.every((r) => r.reusePersonaId || r.modelConfigId)
 
-  const valid = title.trim().length > 0 && limitsValid && rosterValid
+  const passwordValid = password.length === 0 || password.length >= ROOM_PASSWORD_MIN
+  const valid = title.trim().length > 0 && limitsValid && rosterValid && passwordValid
   const submit = () => {
     if (!valid || busy) return
     // 仅提交已选分身且仍在选中列表里的席位
@@ -399,6 +417,7 @@ function NewRoomModal({
         modelConfigId: r.modelConfigId,
       })),
       departmentId || null,
+      password.length > 0 ? password : null,
     )
   }
 
@@ -503,6 +522,16 @@ function NewRoomModal({
               </option>
             ))}
           </select>
+        </Field>
+        <Field label={t('rooms.passwordLabel')} hint={t('rooms.passwordCreateHint')} htmlFor="room-password-create">
+          <Input
+            id="room-password-create"
+            type="password"
+            autoComplete="off"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            aria-invalid={password.length > 0 && password.length < ROOM_PASSWORD_MIN}
+          />
         </Field>
         {mode === 'meeting' ? (
           <Field label={t('rooms.templateLabel')}>

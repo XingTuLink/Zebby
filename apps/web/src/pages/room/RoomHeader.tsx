@@ -1,6 +1,6 @@
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { ArrowLeft, Building2, CircleStop, Hand, UserPlus, Users } from 'lucide-react'
+import { ArrowLeft, Building2, CircleStop, Hand, Lock, UserPlus, Users } from 'lucide-react'
 import type { Persona, RoomMemberDto } from '@zebby/shared'
 import { Avatar } from '../../components/Avatar.js'
 import { MinutesExportLinks } from '../../components/MinutesExport.js'
@@ -42,10 +42,13 @@ export interface RoomHeaderProps {
   canInvite: boolean
   /** 房主或持 room.export 权限点的账号可导出纪要（访客恒为 false） */
   canExport: boolean
+  /** 房间是否已设入口口令；房主据此显示「设置/更换」文案 */
+  passwordSet: boolean
   onManageInvite: () => void
   onInvokePersona: (personaId: string) => void
   onAbort: () => void
   onClose: () => void
+  onManagePassword: () => void
 }
 
 export function RoomHeader({
@@ -63,10 +66,12 @@ export function RoomHeader({
   isHost,
   canInvite,
   canExport,
+  passwordSet,
   onManageInvite,
   onInvokePersona,
   onAbort,
   onClose,
+  onManagePassword,
 }: RoomHeaderProps) {
   const { t } = useTranslation()
 
@@ -156,6 +161,12 @@ export function RoomHeader({
           <Button variant="danger" onClick={onAbort}>
             <CircleStop size={15} strokeWidth={1.5} />
             {t('rooms.abortAll')}
+          </Button>
+        ) : null}
+        {isHost ? (
+          <Button variant="ghost" onClick={onManagePassword}>
+            <Lock size={15} strokeWidth={1.5} />
+            {passwordSet ? t('rooms.passwordChange') : t('rooms.passwordSet')}
           </Button>
         ) : null}
         {!isClosed && isHost ? (

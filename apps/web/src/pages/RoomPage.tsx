@@ -24,6 +24,8 @@ import { DecisionsPanel } from './room/DecisionsPanel.js'
 import { MessageBubble } from './room/MessageBubble.js'
 import { ChainTypingRow, QueueBar, RoomHeader } from './room/RoomHeader.js'
 import { RightRail } from './room/RightRail.js'
+import { RoomPasswordModal } from './room/RoomPasswordModal.js'
+import { RoomPasswordGate } from './room/RoomPasswordGate.js'
 import { SeatsPanel } from './room/SeatsPanel.js'
 import { SummaryPanel, type SummaryDraft } from './room/SummaryPanel.js'
 import { ThreadPopover } from './room/ThreadPopover.js'
@@ -41,6 +43,16 @@ export function RoomPage() {
   const isVisitor = auth?.sessionKind === 'visitor'
   // 消息左右归属：账号比 user id，访客比席位 id
   const selfIdentity = { userId: auth?.user?.id ?? null, memberId: auth?.memberId ?? null }
+
+  // 房间详情：入口口令未通过时不建实时通道，避免对拦截态反复握手
+  const detailQuery = useQuery({
+    queryKey: ['room', roomId],
+    queryFn: () => api.getRoom(roomId!),
+    enabled: Boolean(roomId),
+  })
+  const passwordRequired =
+    detailQuery.error instanceof ApiError &&
+    detailQuery.error.messageKey === 'room.passwordRequired'
 
   const {
     room,
@@ -64,7 +76,7 @@ export function RoomPage() {
     upsertMessage,
     summaryError,
     clearSummaryError,
-  } = useRoomLive(roomId)
+  } = useRoomLive(passwordRequired ? undefined : roomId)
 
   // 仅属于页面交互的本地态
   const [boardDraft, setBoardDraft] = useState('')
@@ -82,6 +94,13 @@ export function RoomPage() {
   const [rightTab, setRightTab] = useState<RightTab | null>(null)
   const [objectionDrafts, setObjectionDrafts] = useState<Record<string, string>>({})
   const [error, setError] = useState<string | null>(null)
+  // 房间入口口令拦截态：提交中与上次失败的错误键
+  const [passwordBusy, setPasswordBusy] = useState(false)
+  const [passwordError, setPasswordError] = useState<string | null>(null)
+  // 房主设置口令弹窗
+  const [pwManageOpen, setPwManageOpen] = useState(false)
+  const [pwManageBusy, setPwManageBusy] = useState(false)
+  const [pwManageError, setPwManageError] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
   const [quoteTargetId, setQuoteTargetId] = useState<string | null>(null)
   const [replyTargetId, setReplyTargetId] = useState<string | null>(null)
@@ -94,11 +113,6 @@ export function RoomPage() {
    */
   const reactionChainRef = useRef(new Map<string, Promise<unknown>>())
 
-  const detailQuery = useQuery({
-    queryKey: ['room', roomId],
-    queryFn: () => api.getRoom(roomId!),
-    enabled: Boolean(roomId),
-  })
   // 分身库与资料属组织级资源，访客会话读取会 403，直接不发请求
   const personasQuery = useQuery({
     queryKey: ['personas'],
@@ -722,6 +736,47 @@ export function RoomPage() {
     [messages, threadRootOpen],
   )
 
+  /** 提交房间口令：通过后服务端在该会话记解锁，重取详情即可进入 */
+  const submitRoomPassword = async (password: string) => {
+    if (!roomId) return
+    setPasswordBusy(true)
+    setPasswordError(null)
+    try {
+      await api.verifyRoomPassword(roomId, password)
+      await detailQuery.refetch()
+    } catch (err) {
+      setPasswordError(err instanceof ApiError ? err.messageKey : 'error.generic')
+    } finally {
+      setPasswordBusy(false)
+    }
+  }
+
+  /** 房主设置/更换（非空）或清除（null）房间入口口令 */
+  const submitRoomPasswordChange = async (password: string | null) => {
+    if (!roomId) return
+    setPwManageBusy(true)
+    setPwManageError(null)
+    try {
+      const detail = await api.patchRoom(roomId, { password })
+      setRoom(detail.room)
+      setPwManageOpen(false)
+    } catch (err) {
+      setPwManageError(err instanceof ApiError ? err.messageKey : 'error.generic')
+    } finally {
+      setPwManageBusy(false)
+    }
+  }
+
+  if (passwordRequired) {
+    return (
+      <RoomPasswordGate
+        busy={passwordBusy}
+        errorKey={passwordError}
+        onSubmit={(password) => void submitRoomPassword(password)}
+      />
+    )
+  }
+
   if (detailQuery.isLoading && !room) {
     return <p className="text-sm text-secondary">{t('common.loading')}</p>
   }
@@ -794,7 +849,12 @@ export function RoomPage() {
           isHost={isHost}
           canInvite={canInvite}
           canExport={canExport}
+          passwordSet={room.passwordSet}
           onManageInvite={() => setInviteOpen(true)}
+          onManagePassword={() => {
+            setPwManageError(null)
+            setPwManageOpen(true)
+          }}
           onInvokePersona={(id) => void handleInvoke(id)}
           onAbort={() => void handleAbort()}
           onClose={() => void handleClose()}
@@ -1040,6 +1100,18 @@ export function RoomPage() {
           roomId={roomId}
           open={inviteOpen}
           onClose={() => setInviteOpen(false)}
+        />
+      ) : null}
+
+      {/* 房主设置/更换/清除房间入口口令 */}
+      {isHost ? (
+        <RoomPasswordModal
+          open={pwManageOpen}
+          passwordSet={room.passwordSet}
+          busy={pwManageBusy}
+          errorKey={pwManageError}
+          onClose={() => setPwManageOpen(false)}
+          onSubmit={(password) => void submitRoomPasswordChange(password)}
         />
       ) : null}
     </div>

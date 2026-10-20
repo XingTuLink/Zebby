@@ -110,7 +110,7 @@ describe('BoundaryAnnouncer 发言边界秘书', () => {
       ctx.repos,
       ctx.cipher,
       ctx.hub,
-      ndjsonFetch('栈上月明 加入了会议。其名下有进行中事项：压测报告待补。', captured),
+      ndjsonFetch('栈上月明 入席。其名下有进行中事项：压测报告待补。', captured),
     )
 
     await svc.announce(ctx.room.id, joinBatch(ctx.human.id, '栈上月明'))
@@ -124,7 +124,7 @@ describe('BoundaryAnnouncer 发言边界秘书', () => {
     expect(msgs).toHaveLength(1)
     expect(msgs[0]!.status).toBe('done')
     expect(msgs[0]!.personaId).toBe(ctx.clerkId)
-    expect(JSON.parse(msgs[0]!.payloadJson).text).toContain('加入了会议')
+    expect(JSON.parse(msgs[0]!.payloadJson).text).toContain('入席')
   })
 
   test('自由模式 / 无书记席：不调模型', async () => {
@@ -171,7 +171,7 @@ describe('BoundaryAnnouncer 发言边界秘书', () => {
       ctx.repos,
       ctx.cipher,
       ctx.hub,
-      ndjsonFetch('栈上月明 加入了会议。', captured),
+      ndjsonFetch('栈上月明 入席。', captured),
     )
     await svc.announce(ctx.room.id, joinBatch(ctx.human.id, '栈上月明'))
     expect(captured).toHaveLength(1)

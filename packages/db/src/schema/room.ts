@@ -30,6 +30,8 @@ export const rooms = sqliteTable('rooms', {
   idleClosePolicy: text('idle_close_policy'),
   /** 其余房间设置（番茄策略、超时参数等）的 JSON 口袋 */
   settingsJson: text('settings_json').notNull().default('{}'),
+  /** 房间入口口令的 argon2id 哈希；null=未设密码 */
+  passwordHash: text('password_hash'),
   /** 当前生效摘要版本指针，原子切换 */
   currentSummaryVersionId: text('current_summary_version_id'),
   /** 归属部门：为空即不限定，全组织账号均可见 */

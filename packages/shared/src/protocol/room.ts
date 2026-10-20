@@ -4,6 +4,9 @@ import { NAME_MAX } from './settings.js'
 
 /** 房间标题上限；其余设置走 settings 口袋 */
 export const ROOM_TITLE_MAX = 80
+/** 房间入口口令长度区间（与账号口令同口径） */
+export const ROOM_PASSWORD_MIN = 8
+export const ROOM_PASSWORD_MAX = 128
 
 /* --------------------------------- 席位 --------------------------------- */
 
@@ -64,6 +67,8 @@ export const roomDtoSchema = z.object({
   settings: roomSettingsSchema,
   /** 归属部门：null=不限定，全组织账号均可见 */
   departmentId: z.string().nullable(),
+  /** 是否已设入口口令；只暴露有无，绝不下发哈希本体 */
+  passwordSet: z.boolean(),
   createdBy: z.string(),
   createdAt: z.number().int(),
   closedAt: z.number().int().nullable(),
@@ -79,6 +84,7 @@ export const roomSummaryDtoSchema = roomDtoSchema.pick({
   template: true,
   status: true,
   departmentId: true,
+  passwordSet: true,
   createdAt: true,
   closedAt: true,
 })
@@ -118,6 +124,8 @@ export const roomCreateSchema = z
     settings: roomSettingsSchema.optional(),
     /** 归属部门：缺省/null=全组织可见；非空必须是已存在部门 id */
     departmentId: z.string().min(1).nullable().optional(),
+    /** 房间入口口令；缺省/null=不设密码 */
+    password: z.string().min(ROOM_PASSWORD_MIN).max(ROOM_PASSWORD_MAX).nullable().optional(),
   })
   .strict()
 export type RoomCreate = z.infer<typeof roomCreateSchema>
@@ -125,6 +133,7 @@ export type RoomCreate = z.infer<typeof roomCreateSchema>
 /**
  * PATCH：标题/预算/设置可随时改；
  * status 仅允许流转到 closed（open→closed 单向，archived 走后续流程）。
+ * password 采用三态语义：缺省保持、null 清除、非空更换。
  */
 export const roomPatchSchema = z
   .object({
@@ -134,6 +143,7 @@ export const roomPatchSchema = z
     budgetCost: z.number().positive().nullable().optional(),
     maxRounds: z.number().int().positive().nullable().optional(),
     settings: roomSettingsSchema.optional(),
+    password: z.string().min(ROOM_PASSWORD_MIN).max(ROOM_PASSWORD_MAX).nullable().optional(),
   })
   .strict()
 export type RoomPatch = z.infer<typeof roomPatchSchema>
@@ -150,6 +160,15 @@ export const roomDetailDtoSchema = z.object({
   members: z.array(roomMemberDtoSchema),
 })
 export type RoomDetailDto = z.infer<typeof roomDetailDtoSchema>
+
+/**
+ * POST /api/rooms/:id/password/verify：提交房间入口口令。
+ * 通过后在该账号会话上记解锁，后续请求放行；响应即房间详情。
+ */
+export const roomPasswordVerifySchema = z
+  .object({ password: z.string().min(1).max(ROOM_PASSWORD_MAX) })
+  .strict()
+export type RoomPasswordVerify = z.infer<typeof roomPasswordVerifySchema>
 
 /* --------------------------- 触发发言 / 中止 --------------------------- */
 

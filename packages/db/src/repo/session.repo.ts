@@ -1,8 +1,19 @@
-import { eq } from 'drizzle-orm'
+import { eq, like } from 'drizzle-orm'
 import type { Db } from '../client.js'
 import { sessions } from '../schema/index.js'
 import type { NewSession, SessionRow } from './types.js'
 import { rethrowConstraintError } from './errors.js'
+
+/** 解锁列表口袋：坏 JSON / 非数组一律回落空表 */
+function parseUnlockedRooms(json: string | null | undefined): string[] {
+  if (!json) return []
+  try {
+    const value: unknown = JSON.parse(json)
+    return Array.isArray(value) ? value.filter((x): x is string => typeof x === 'string') : []
+  } catch {
+    return []
+  }
+}
 
 export class SessionRepository {
   constructor(private readonly db: Db) {}
@@ -43,5 +54,48 @@ export class SessionRepository {
       .returning({ id: sessions.id })
       .all()
     return rows.length
+  }
+
+  /** 本会话是否已解锁该房间（坏数据视为未解锁） */
+  isRoomUnlocked(id: string, roomId: string): boolean {
+    const row = this.get(id)
+    return row ? parseUnlockedRooms(row.unlockedRoomsJson).includes(roomId) : false
+  }
+
+  /** 记一次房间解锁（幂等）；会话不存在返回 null */
+  unlockRoom(id: string, roomId: string): SessionRow | null {
+    const row = this.get(id)
+    if (!row) return null
+    const ids = parseUnlockedRooms(row.unlockedRoomsJson)
+    if (ids.includes(roomId)) return row
+    return (
+      this.db
+        .update(sessions)
+        .set({ unlockedRoomsJson: JSON.stringify([...ids, roomId]) })
+        .where(eq(sessions.id, id))
+        .returning()
+        .get() ?? null
+    )
+  }
+
+  /** 清空所有会话对该房间的解锁（房主改密/清密后调用），返回受影响会话数 */
+  clearRoomUnlocks(roomId: string): number {
+    const rows = this.db
+      .select()
+      .from(sessions)
+      .where(like(sessions.unlockedRoomsJson, `%${roomId}%`))
+      .all()
+    let cleared = 0
+    for (const row of rows) {
+      const ids = parseUnlockedRooms(row.unlockedRoomsJson)
+      if (!ids.includes(roomId)) continue
+      this.db
+        .update(sessions)
+        .set({ unlockedRoomsJson: JSON.stringify(ids.filter((x) => x !== roomId)) })
+        .where(eq(sessions.id, row.id))
+        .run()
+      cleared++
+    }
+    return cleared
   }
 }

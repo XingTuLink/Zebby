@@ -37,6 +37,8 @@ import {
   ROOM_DOC_TITLE_MAX,
   roomMemberSeatPatchSchema,
   roomPatchSchema,
+  roomPasswordVerifySchema,
+  roomDetailDtoSchema,
   summaryManualEditRequestSchema,
   tagCreateRequestSchema,
   type MessageRef,
@@ -65,6 +67,7 @@ import {
   requireUserId,
   type AuthVariables,
 } from './auth/middleware.js'
+import { hashPassword, verifyPassword } from './auth/session.js'
 import { registerAuthRoutes } from './routes/auth.js'
 import { registerInviteRoutes } from './routes/invite.js'
 import { registerAdminRoutes } from './routes/admin.js'
@@ -75,6 +78,7 @@ import {
   requirePermission,
   requireRoomHost,
   requireRoomPermission,
+  requireRoomUnlocked,
   requireRoomVisible,
   requireRoomWriter,
   resolveRoomActor,
@@ -189,6 +193,9 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
   // 房间存在性与部门可见范围统一闸：不可见一律 404
   app.use('/api/rooms/:id', requireRoomVisible(repos))
   app.use('/api/rooms/:id/*', requireRoomVisible(repos))
+  // 房间入口口令闸：账号会话未解锁时 403（验密端点与房主、访客自行豁免）
+  app.use('/api/rooms/:id', requireRoomUnlocked(repos))
+  app.use('/api/rooms/:id/*', requireRoomUnlocked(repos))
 
   const requireRoom = (id: string): RoomRow => {
     const room = repos.rooms.get(id)
@@ -579,6 +586,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
       maxRounds: d.maxRounds !== undefined ? d.maxRounds : roomDefaults.maxRounds,
       settingsJson: JSON.stringify(d.settings ?? {}),
       departmentId: d.departmentId ?? null,
+      passwordHash: d.password ? await hashPassword(d.password) : null,
       createdBy: requireUserId(c),
     })
 
@@ -628,6 +636,27 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
     return c.json({ room: toRoomDto(room), members: detailMembers(room.id) })
   })
 
+  // 房间入口口令校验：通过后在当前账号会话上记解锁；访客凭邀请链接进场不经此路
+  app.post('/api/rooms/:id/password/verify', async (c) => {
+    const session = c.get('session')
+    if (!session) throw new ResponseError(401, 'unauthorized', 'auth.unauthorized')
+    if (session.kind !== 'account') throw new ResponseError(403, 'forbidden', 'auth.forbidden')
+    const room = requireRoom(c.req.param('id'))
+    const parsed = roomPasswordVerifySchema.safeParse(await readJson(c))
+    if (!parsed.success) {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
+    }
+    if (room.passwordHash) {
+      if (!(await verifyPassword(parsed.data.password, room.passwordHash))) {
+        throw new ResponseError(403, 'password_invalid', 'room.passwordInvalid')
+      }
+      repos.sessions.unlockRoom(session.id, room.id)
+    }
+    return c.json(
+      roomDetailDtoSchema.parse({ room: toRoomDto(room), members: detailMembers(room.id) }),
+    )
+  })
+
   app.patch('/api/rooms/:id', async (c) => {
     const room = requireRoom(c.req.param('id'))
     requireRoomHost(repos, room, c)
@@ -655,12 +684,19 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
       d.settings !== undefined
         ? JSON.stringify({ ...safeSettingsJson(room.settingsJson), ...d.settings })
         : undefined
+    // 口令三态：缺省保持、null 清除、非空更换；改/清后既有解锁记录立即失效
+    if (d.password !== undefined) repos.sessions.clearRoomUnlocks(room.id)
+    const passwordPatch =
+      d.password === undefined
+        ? {}
+        : { passwordHash: d.password === null ? null : await hashPassword(d.password) }
     const updated = repos.rooms.patch(room.id, {
       ...(d.title !== undefined ? { title: d.title } : {}),
       ...(d.budgetTokens !== undefined ? { budgetTokens: d.budgetTokens } : {}),
       ...(d.budgetCost !== undefined ? { budgetCost: d.budgetCost } : {}),
       ...(d.maxRounds !== undefined ? { maxRounds: d.maxRounds } : {}),
       ...(settingsJson !== undefined ? { settingsJson } : {}),
+      ...passwordPatch,
     })!
     manager?.broadcastRoomUpdated(room.id)
     return c.json({ room: toRoomDto(updated), members: detailMembers(room.id) })
@@ -1283,7 +1319,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
       throw new ResponseError(500, 'export_secret_leak', 'error.internal')
     }
 
-    const filename = `${room.title}-会议纪要${includeSignals ? '-含趣味统计' : ''}.md`
+    const filename = `${room.title}-议事纪要${includeSignals ? '-含趣味统计' : ''}.md`
     return new Response(markdown, {
       status: 200,
       headers: {

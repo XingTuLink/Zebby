@@ -79,6 +79,42 @@ export function requireRoomVisible(
   }
 }
 
+/**
+ * 会话是否已解锁该房间：读会话上的解锁清单，坏数据视为未解锁。
+ * 供 HTTP 闸与 WS 握手共用同一判定。
+ */
+export function roomUnlocked(session: SessionRow, roomId: string): boolean {
+  try {
+    const value: unknown = JSON.parse(session.unlockedRoomsJson)
+    return Array.isArray(value) && value.includes(roomId)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 房间入口口令闸：账号会话在房间已设密码且未解锁时一律 403。
+ * 访客凭邀请链接进场不重复要求；房主对自己的房间豁免；
+ * 验密端点自身放行，否则前端无从提交口令。
+ */
+export function requireRoomUnlocked(
+  repos: Repositories,
+): MiddlewareHandler<{ Variables: AuthVariables }> {
+  return async (c, next) => {
+    const session = c.get('session')
+    const roomId = c.req.param('id')
+    const room = roomId ? repos.rooms.get(roomId) : null
+    if (session && room && session.kind === 'account' && room.passwordHash) {
+      const isHost = session.userId !== null && room.createdBy === session.userId
+      const bypass = isHost || roomUnlocked(session, room.id)
+      if (!bypass && c.req.path !== `/api/rooms/${room.id}/password/verify`) {
+        throw new ResponseError(403, 'password_required', 'room.passwordRequired')
+      }
+    }
+    await next()
+  }
+}
+
 /** 当前请求在本室的身份；无会话、非本室访客、无席位账号一律 none */
 export function roomRoleOf(repos: Repositories, room: RoomRow, c: AuthContext): RoomRole {
   const session = c.get('session')

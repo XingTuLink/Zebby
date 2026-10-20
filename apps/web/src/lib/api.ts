@@ -257,6 +257,12 @@ export const api = {
       body: JSON.stringify(input),
     }),
   getRoom: (id: string) => request<RoomDetailDto>(`/api/rooms/${id}`),
+  /** 提交房间入口口令；通过后在服务端会话上记解锁 */
+  verifyRoomPassword: (id: string, password: string) =>
+    request<RoomDetailDto>(`/api/rooms/${id}/password/verify`, {
+      method: 'POST',
+      body: JSON.stringify({ password }),
+    }),
 
   listRoomDocs: (roomId: string) => request<RoomDocListResponse>(`/api/rooms/${roomId}/docs`),
   uploadRoomDoc: (roomId: string, file: File) => {

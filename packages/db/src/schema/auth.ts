@@ -36,6 +36,8 @@ export const sessions = sqliteTable(
     roomId: text('room_id').references(() => rooms.id, { onDelete: 'cascade' }),
     /** 访客会话对应的房间成员席位 */
     memberId: text('member_id').references(() => roomMembers.id, { onDelete: 'cascade' }),
+    /** 本会话已解锁的房间 id 列表（JSON 数组）；只对账号会话有意义 */
+    unlockedRoomsJson: text('unlocked_rooms_json').notNull().default('[]'),
     createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
     lastSeenAt: integer('last_seen_at', { mode: 'timestamp_ms' }).notNull(),
     expiresAt: integer('expires_at', { mode: 'timestamp_ms' }).notNull(),
