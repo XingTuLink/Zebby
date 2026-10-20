@@ -17,6 +17,8 @@ import {
   type Role,
   type RoomDto,
   type RoomMemberDto,
+  type RoomDocDto,
+  type RoomDocMime,
   type RoomSummaryDto,
   type SummaryVersionDto,
 } from '@zebby/shared'
@@ -31,6 +33,7 @@ import type {
   PersonaRow,
   Repositories,
   RoleRow,
+  RoomDocRow,
   RoomMemberRow,
   RoomRow,
   SummaryVersionRow,
@@ -208,7 +211,26 @@ export function summaryBodyToText(dto: SummaryVersionDto): string {
   return lines.join('\n')
 }
 
-/* -------------------------------- 决议 --------------------------------- */
+/* ------------------------------ 房间工作区 ------------------------------ */
+
+/** 工作区文档投影：字节大小取自资产行，上传者展示名取自资料行 */
+export function toRoomDocDto(repos: Repositories, row: RoomDocRow): RoomDocDto {
+  const asset = row.assetId ? repos.fileAssets.get(row.assetId) : null
+  return {
+    id: row.id,
+    roomId: row.roomId,
+    title: row.title,
+    mime: row.mime as RoomDocMime,
+    size: asset?.size ?? 0,
+    pinned: row.pinned,
+    uploaderId: row.uploaderId,
+    uploaderName: repos.userProfiles.upsert(row.uploaderId).displayName,
+    status: row.status,
+    createdAt: row.createdAt.getTime(),
+  }
+}
+
+/* -------------------------------- 决议 -------------------------------- */
 
 /** 装载决议 DTO：异议原文逐条附后，异议人展示名解析到席位/分身 */
 export function loadDecisionDto(repos: Repositories, row: DecisionRow, roomId: string): DecisionDto {

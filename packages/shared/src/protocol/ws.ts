@@ -171,6 +171,8 @@ const broadcastEventSchema = z.discriminatedUnion('event', [
       .strict(),
   ),
   envelope('decision.updated', z.object({ decisionId: z.string(), status: z.string() }).strict()),
+  // 房间工作区文档增删改：客户端据此重取列表
+  envelope('workspace.updated', z.object({ roomId: z.string() }).strict()),
   envelope(
     'signal.updated',
     z

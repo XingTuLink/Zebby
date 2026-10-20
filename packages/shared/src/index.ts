@@ -9,6 +9,8 @@ export * from './protocol/message.js'
 export * from './protocol/room.js'
 export * from './protocol/board.js'
 export * from './protocol/summary.js'
+export * from './protocol/workspace.js'
+
 export * from './protocol/functions.js'
 export * from './protocol/decision.js'
 export * from './protocol/close-criteria.js'

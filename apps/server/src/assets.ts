@@ -51,3 +51,53 @@ export function saveAvatarFile(
   writeFileSync(path, bytes)
   return path
 }
+
+/* ---------------------------- 房间工作区纯文本 ---------------------------- */
+
+type TextDocKind = { ext: 'txt' | 'md'; mime: 'text/plain' | 'text/markdown' }
+
+export interface ParsedTextDoc extends TextDocKind {
+  /** 去掉 BOM 后的纯文本，直接作为注入分身上下文的内容 */
+  text: string
+}
+
+/**
+ * 按内容判定是否纯文本并抽取正文：出现 NUL 字节、非法 UTF-8 或多余控制字符即拒绝；
+ * 通过后按文件名后缀区分 Markdown 与普通文本。
+ */
+export function parseTextDoc(bytes: Uint8Array, filename: string | undefined): ParsedTextDoc | null {
+  if (bytes.length === 0) return null
+  for (const b of bytes) {
+    if (b === 0) return null
+  }
+  let text: string
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+  } catch {
+    return null
+  }
+  for (const ch of text) {
+    const code = ch.codePointAt(0) ?? 0
+    if (code < 0x20 && ch !== '\n' && ch !== '\r' && ch !== '\t') return null
+  }
+  if (text.charCodeAt(0) === 0xfeff) text = text.slice(1)
+  const isMarkdown = /\.(md|markdown)$/i.test(filename ?? '')
+  return isMarkdown
+    ? { ext: 'md', mime: 'text/markdown', text }
+    : { ext: 'txt', mime: 'text/plain', text }
+}
+
+/** 落盘工作区文档：按房间分目录，文件名由服务端按文档 id 生成，原文件名只进库 */
+export function saveRoomDocFile(
+  filesDir: string,
+  roomId: string,
+  docId: string,
+  bytes: Uint8Array,
+  ext: 'txt' | 'md',
+): string {
+  const roomDir = join(filesDir, roomId)
+  mkdirSync(roomDir, { recursive: true })
+  const path = join(roomDir, `${docId}.${ext}`)
+  writeFileSync(path, bytes)
+  return path
+}

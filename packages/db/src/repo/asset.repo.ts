@@ -54,4 +54,8 @@ export class FileAssetRepository {
       .returning()
       .get()
   }
+
+  delete(id: string): boolean {
+    return this.db.delete(fileAssets).where(eq(fileAssets.id, id)).returning().get() !== undefined
+  }
 }

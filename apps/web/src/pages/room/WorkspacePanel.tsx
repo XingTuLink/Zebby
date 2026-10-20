@@ -1,0 +1,130 @@
+import { useRef } from 'react'
+import { useTranslation } from 'react-i18next'
+import { FileText, Upload } from 'lucide-react'
+import type { RoomDocDto } from '@zebby/shared'
+import { Badge, Button, Modal } from '../../components/ui.js'
+
+/** 原文预览内容（由页面取回后传入） */
+export interface DocPreview {
+  title: string
+  text: string
+}
+
+export interface WorkspacePanelProps {
+  docs: RoomDocDto[]
+  /** 仅登录账号可上传 */
+  canUpload: boolean
+  /** 仅房主可置顶与删除 */
+  canManage: boolean
+  uploading: boolean
+  preview: DocPreview | null
+  onUpload: (file: File) => void
+  onTogglePin: (doc: RoomDocDto) => void
+  onDelete: (doc: RoomDocDto) => void
+  onView: (doc: RoomDocDto) => void
+  onClosePreview: () => void
+}
+
+/** 房间工作区面板：背景文件列表与上传/置顶/删除/看原文入口 */
+export function WorkspacePanel({
+  docs,
+  canUpload,
+  canManage,
+  uploading,
+  preview,
+  onUpload,
+  onTogglePin,
+  onDelete,
+  onView,
+  onClosePreview,
+}: WorkspacePanelProps) {
+  const { t } = useTranslation()
+  const fileRef = useRef<HTMLInputElement>(null)
+
+  return (
+    <div className="flex flex-col gap-2">
+      <p className="text-[11px] leading-4 text-tertiary">{t('rooms.workspaceHint')}</p>
+
+      {canUpload ? (
+        <>
+          <input
+            ref={fileRef}
+            type="file"
+            accept=".txt,.md,.markdown,text/plain,text/markdown"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0]
+              e.target.value = ''
+              if (file) onUpload(file)
+            }}
+          />
+          <Button
+            variant="secondary"
+            className="py-1.5 text-xs"
+            disabled={uploading}
+            onClick={() => fileRef.current?.click()}
+          >
+            <Upload size={14} strokeWidth={1.5} />
+            {uploading ? t('rooms.workspaceUploading') : t('rooms.workspaceUpload')}
+          </Button>
+        </>
+      ) : (
+        <p className="text-[11px] leading-4 text-tertiary">{t('rooms.workspaceReadOnly')}</p>
+      )}
+
+      {docs.length === 0 ? (
+        <p className="py-4 text-center text-xs text-tertiary">{t('rooms.workspaceEmpty')}</p>
+      ) : (
+        docs.map((doc) => (
+          <div
+            key={doc.id}
+            className="flex flex-col gap-1.5 rounded-card border border-line bg-surface px-3 py-2 text-sm"
+          >
+            <div className="flex items-start gap-2">
+              <FileText size={14} strokeWidth={1.5} className="mt-0.5 shrink-0 text-tertiary" />
+              <span className="min-w-0 flex-1 break-words">{doc.title}</span>
+              {doc.pinned ? <Badge tone="accent">{t('rooms.workspacePinned')}</Badge> : null}
+            </div>
+            <span className="text-[11px] text-tertiary">
+              {doc.uploaderName} · {formatSize(doc.size)}
+            </span>
+            <span className="flex flex-wrap items-center gap-1">
+              <Button variant="ghost" className="!px-2 py-1 text-xs" onClick={() => onView(doc)}>
+                {t('rooms.workspaceView')}
+              </Button>
+              {canManage ? (
+                <>
+                  <Button
+                    variant="ghost"
+                    className="!px-2 py-1 text-xs"
+                    onClick={() => onTogglePin(doc)}
+                  >
+                    {doc.pinned ? t('rooms.workspaceUnpin') : t('rooms.workspacePin')}
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    className="!px-2 py-1 text-xs"
+                    onClick={() => onDelete(doc)}
+                  >
+                    {t('rooms.workspaceDelete')}
+                  </Button>
+                </>
+              ) : null}
+            </span>
+          </div>
+        ))
+      )}
+
+      <Modal open={preview !== null} title={preview?.title ?? ''} onClose={onClosePreview} wide>
+        <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-5 text-content">
+          {preview?.text}
+        </pre>
+      </Modal>
+    </div>
+  )
+}
+
+/** 字节数展示：不足 1KB 显示原值 */
+function formatSize(bytes: number): string {
+  return bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KB`
+}

@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs'
+import { readFileSync, unlinkSync } from 'node:fs'
+import { dirname } from 'node:path'
 import { Hono } from 'hono'
 import type { ContentfulStatusCode } from 'hono/utils/http-status'
 import {
@@ -28,6 +29,12 @@ import {
   reactionCreateRequestSchema,
   reactionKindQuerySchema,
   roomCreateSchema,
+  roomDocListResponseSchema,
+  roomDocPatchRequestSchema,
+  roomDocUploadResponseSchema,
+  ROOM_DOC_MAX_BYTES,
+  ROOM_DOC_MAX_COUNT,
+  ROOM_DOC_TITLE_MAX,
   roomMemberSeatPatchSchema,
   roomPatchSchema,
   summaryManualEditRequestSchema,
@@ -38,12 +45,15 @@ import {
   ForeignKeyViolationError,
   type ModelConfigPatch,
   type Repositories,
+  type RoomDocRow,
   type RoomRow,
 } from '@zebby/db'
 import { probeConnection, type SecretCipher } from '@zebby/model-gateway'
 import {
   AVATAR_MAX_BYTES,
+  parseTextDoc,
   saveAvatarFile,
+  saveRoomDocFile,
   sha256Hex,
   sniffImage,
 } from './assets.js'
@@ -82,6 +92,7 @@ import {
   toProfileDto,
   toRoomDto,
   toRoomMemberDto,
+  toRoomDocDto,
   toRoomSummaryDto,
   toSummaryVersionDto,
   parseRoomSettingsJson,
@@ -97,6 +108,8 @@ export interface AppDeps {
   repos: Repositories
   cipher: SecretCipher
   avatarsDir: string
+  /** 房间工作区文档的字节落盘根目录（data/files），服务端按房间分子目录；缺省取头像目录的父级 */
+  roomFilesDir?: string
   /** WS 枢纽提供时，房间关闭/变更走会话管理器以联动实时层 */
   manager?: RoomSessionManager
   /** 发言主链路服务；缺失时 invoke 路由返回 503 */
@@ -118,8 +131,10 @@ function isPublicApiPath(path: string): boolean {
   )
 }
 
-export function createApp({ repos, cipher, avatarsDir, manager, invoker, summarizer, drafter, refiner }: AppDeps): AppType {
+export function createApp({ repos, cipher, avatarsDir, manager, invoker, summarizer, drafter, refiner, roomFilesDir }: AppDeps): AppType {
   const personalityRefiner = refiner ?? new PersonalityRefiner(repos, cipher)
+  /** 工作区文档落盘根目录：默认与头像同级的 data/files */
+  const docsDir = roomFilesDir ?? dirname(avatarsDir)
   const app = new Hono<{ Variables: AuthVariables }>()
 
   /**
@@ -933,6 +948,127 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
     return c.json(loadDecisionDto(repos, updated, room.id))
   })
 
+  // ------------------------------- 房间工作区 -------------------------------
+
+  const requireRoomDoc = (roomId: string, docId: string): RoomDocRow => {
+    const doc = repos.roomDocs.get(docId)
+    if (!doc || doc.roomId !== roomId) {
+      throw new ResponseError(404, 'not_found', 'error.notFound')
+    }
+    return doc
+  }
+
+  const emitWorkspaceUpdated = (roomId: string) =>
+    manager?.sink(roomId).emit('workspace.updated', { roomId })
+
+  // 列表：房间可见范围内均可读，访客只读
+  app.get('/api/rooms/:id/docs', (c) => {
+    const room = requireRoom(c.req.param('id'))
+    const docs = repos.roomDocs.listByRoom(room.id).map((row) => toRoomDocDto(repos, row))
+    return c.json(roomDocListResponseSchema.parse({ docs }))
+  })
+
+  // 上传：仅登录账号；按内容判定为纯文本后字节落盘、正文入库
+  app.post('/api/rooms/:id/docs', async (c) => {
+    const room = requireRoom(c.req.param('id'))
+    const user = requireAccountUser(c)
+    let form: FormData
+    try {
+      form = await c.req.formData()
+    } catch {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest')
+    }
+    const file = form.get('file')
+    if (!(file instanceof File)) {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest')
+    }
+    if (file.size > ROOM_DOC_MAX_BYTES) {
+      return errorEnvelope(c, 413, 'payload_too_large', 'workspace.tooLarge')
+    }
+    if (repos.roomDocs.countByRoom(room.id) >= ROOM_DOC_MAX_COUNT) {
+      return errorEnvelope(c, 409, 'doc_limit_reached', 'workspace.limitReached')
+    }
+    const bytes = new Uint8Array(await file.arrayBuffer())
+    const parsed = parseTextDoc(bytes, file.name)
+    if (!parsed) {
+      return errorEnvelope(c, 415, 'unsupported_media_type', 'workspace.notText')
+    }
+    const title = sanitizeDocTitle(file.name)
+    const asset = repos.fileAssets.create({
+      workspaceId: room.workspaceId,
+      roomId: room.id,
+      path: '',
+      kind: `doc/${parsed.ext}`,
+      size: bytes.length,
+      sha256: sha256Hex(bytes),
+    })
+    const path = saveRoomDocFile(docsDir, room.id, asset.id, bytes, parsed.ext)
+    repos.fileAssets.updatePath(asset.id, path)
+    // 文档 id 与资产 id 对齐，磁盘文件名形如 {docId}.{ext}
+    const doc = repos.roomDocs.create({
+      id: asset.id,
+      roomId: room.id,
+      assetId: asset.id,
+      title,
+      mime: parsed.mime,
+      text: parsed.text,
+      uploaderId: user.id,
+    })
+    emitWorkspaceUpdated(room.id)
+    return c.json(roomDocUploadResponseSchema.parse({ doc: toRoomDocDto(repos, doc) }), 201)
+  })
+
+  // 查看原文：房间可见范围内均可读
+  app.get('/api/rooms/:id/docs/:docId/raw', (c) => {
+    const room = requireRoom(c.req.param('id'))
+    const doc = requireRoomDoc(room.id, c.req.param('docId'))
+    return new Response(doc.text, {
+      status: 200,
+      headers: { 'content-type': 'text/plain; charset=utf-8' },
+    })
+  })
+
+  // 置顶 / 改标题：仅房主
+  app.patch('/api/rooms/:id/docs/:docId', async (c) => {
+    const room = requireRoom(c.req.param('id'))
+    requireRoomHost(repos, room, c)
+    const doc = requireRoomDoc(room.id, c.req.param('docId'))
+    const parsed = roomDocPatchRequestSchema.safeParse(await readJson(c))
+    if (!parsed.success) {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
+    }
+    const patch: { title?: string; pinned?: boolean } = {}
+    if (parsed.data.title !== undefined) patch.title = parsed.data.title
+    if (parsed.data.pinned !== undefined) patch.pinned = parsed.data.pinned
+    if (Object.keys(patch).length === 0) {
+      return c.json(roomDocUploadResponseSchema.parse({ doc: toRoomDocDto(repos, doc) }))
+    }
+    const updated = repos.roomDocs.patch(doc.id, patch)!
+    emitWorkspaceUpdated(room.id)
+    return c.json(roomDocUploadResponseSchema.parse({ doc: toRoomDocDto(repos, updated) }))
+  })
+
+  // 删除：仅房主；连同资产行与磁盘字节一并清理
+  app.delete('/api/rooms/:id/docs/:docId', (c) => {
+    const room = requireRoom(c.req.param('id'))
+    requireRoomHost(repos, room, c)
+    const doc = requireRoomDoc(room.id, c.req.param('docId'))
+    repos.roomDocs.delete(doc.id)
+    if (doc.assetId) {
+      const asset = repos.fileAssets.get(doc.assetId)
+      if (asset) {
+        try {
+          unlinkSync(asset.path)
+        } catch {
+          // 文件已不存在不影响记录清理
+        }
+        repos.fileAssets.delete(asset.id)
+      }
+    }
+    emitWorkspaceUpdated(room.id)
+    return c.body(null, 204)
+  })
+
   app.post('/api/rooms/:id/messages', async (c) => {
     const room = requireRoom(c.req.param('id'))
     if (room.status !== 'open') {
@@ -1298,6 +1434,13 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
 /** 去重并保持首次出现顺序 */
 function dedupe<T>(items: T[]): T[] {
   return [...new Set(items)]
+}
+
+/** 工作区文档标题：只取文件名主体、去掉控制字符，超长截断；空名回落为 untitled */
+function sanitizeDocTitle(name: string | undefined): string {
+  const base = (name ?? '').split(/[/\\]/).pop() ?? ''
+  const cleaned = base.replace(/[\u0000-\u001f\u007f]/g, '').trim()
+  return cleaned.slice(0, ROOM_DOC_TITLE_MAX) || 'untitled'
 }
 
 /** settings 口袋读取：历史脏数据/损坏 JSON 一律视为空口袋 */

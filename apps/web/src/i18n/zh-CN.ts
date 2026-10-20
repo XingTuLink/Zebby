@@ -378,6 +378,18 @@ export const zhCN = {
     budgetReason_cost: '费用上限',
     budgetExceeded: '本房间预算已用完，分身不再发言',
     exportMinutes: '导出纪要',
+    workspace: '房间工作区',
+    workspaceHint: '上传 txt / md 背景文件，内容会作为项目背景提供给房内所有分身',
+    workspaceUpload: '上传文件',
+    workspaceUploading: '上传中…',
+    workspaceReadOnly: '仅登录账号可上传，你可以查看与阅读原文',
+    workspaceEmpty: '还没有背景文件',
+    workspacePinned: '已置顶',
+    workspacePin: '置顶',
+    workspaceUnpin: '取消置顶',
+    workspaceView: '查看原文',
+    workspaceDelete: '删除',
+    workspaceDeleteConfirm: '确定删除「{{title}}」？删除后不再作为分身背景。',
   },
   signals: {
     sendFlower: '撒花：说得好',
@@ -532,6 +544,9 @@ export const zhCN = {
     'model.aborted': '请求被中止',
     'model.configDisabled': '该模型配置已停用，请换一个启用中的配置',
     'model.empty_response': '模型没有返回有效内容，请重试或更换模型',
+    'workspace.tooLarge': '文件不能超过 2MB',
+    'workspace.notText': '只支持纯文本文件（txt / md）',
+    'workspace.limitReached': '本房间背景文件已达 20 份上限，请先删除一些',
   },
 }
 

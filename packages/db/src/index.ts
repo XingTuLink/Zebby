@@ -16,6 +16,7 @@ export {
   BoardItemRepository,
   SummaryVersionRepository,
   DecisionRepository,
+  RoomDocRepository,
   UserRepository,
   SessionRepository,
   InviteLinkRepository,
@@ -75,4 +76,7 @@ export type {
   RolePatch,
   UserRoleRow,
   SystemSettingRow,
+  RoomDocRow,
+  NewRoomDoc,
+  RoomDocPatch,
 } from './repo/index.js'

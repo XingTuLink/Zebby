@@ -53,6 +53,9 @@ import type {
   RoomCreate,
   RoomPatch,
   RoomDetailDto,
+  RoomDocListResponse,
+  RoomDocPatchRequest,
+  RoomDocUploadResponse,
   RoomMemberDto,
   RoomList,
   SetupRequest,
@@ -254,6 +257,29 @@ export const api = {
       body: JSON.stringify(input),
     }),
   getRoom: (id: string) => request<RoomDetailDto>(`/api/rooms/${id}`),
+
+  listRoomDocs: (roomId: string) => request<RoomDocListResponse>(`/api/rooms/${roomId}/docs`),
+  uploadRoomDoc: (roomId: string, file: File) => {
+    const form = new FormData()
+    form.append('file', file, file.name)
+    return request<RoomDocUploadResponse>(`/api/rooms/${roomId}/docs`, {
+      method: 'POST',
+      body: form,
+    })
+  },
+  patchRoomDoc: (roomId: string, docId: string, patch: RoomDocPatchRequest) =>
+    request<RoomDocUploadResponse>(`/api/rooms/${roomId}/docs/${docId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+  deleteRoomDoc: (roomId: string, docId: string) =>
+    request<void>(`/api/rooms/${roomId}/docs/${docId}`, { method: 'DELETE' }),
+  /** 取工作区文档原文：接口返回纯文本而非 JSON 信封 */
+  getRoomDocRaw: async (roomId: string, docId: string): Promise<string> => {
+    const res = await fetch(`/api/rooms/${roomId}/docs/${docId}/raw`)
+    if (!res.ok) throw new ApiError(res.status, 'error.generic')
+    return res.text()
+  },
   patchRoom: (id: string, input: RoomPatch) =>
     request<RoomDetailDto>(`/api/rooms/${id}`, {
       method: 'PATCH',

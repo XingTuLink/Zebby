@@ -197,6 +197,9 @@ export function useRoomLive(roomId: string | undefined) {
         case 'decision.updated':
           void queryClient.invalidateQueries({ queryKey: ['decisions', roomId] })
           break
+        case 'workspace.updated':
+          void queryClient.invalidateQueries({ queryKey: ['room-docs', roomId] })
+          break
         case 'reaction.updated': {
           const p = event.payload
           setReactions((prev) => ({

@@ -11,6 +11,7 @@ import { BoardItemRepository } from './board.repo.js'
 import { SummaryVersionRepository } from './summary.repo.js'
 import { DecisionRepository } from './decision.repo.js'
 import { FileAssetRepository } from './asset.repo.js'
+import { RoomDocRepository } from './room-doc.repo.js'
 import { SignalRepository } from './signal.repo.js'
 import { UserRepository } from './user.repo.js'
 import { SessionRepository } from './session.repo.js'
@@ -32,6 +33,7 @@ export interface Repositories {
   summaryVersions: SummaryVersionRepository
   decisions: DecisionRepository
   fileAssets: FileAssetRepository
+  roomDocs: RoomDocRepository
   signals: SignalRepository
   users: UserRepository
   sessions: SessionRepository
@@ -55,6 +57,7 @@ export function createRepositories(db: Db): Repositories {
     summaryVersions: new SummaryVersionRepository(db),
     decisions: new DecisionRepository(db),
     fileAssets: new FileAssetRepository(db),
+    roomDocs: new RoomDocRepository(db),
     signals: new SignalRepository(db),
     users: new UserRepository(db),
     sessions: new SessionRepository(db),
@@ -80,6 +83,7 @@ export { DecisionRepository } from './decision.repo.js'
 export type { EventLogWithRowId, AppendEventInput } from './event-log.repo.js'
 export type { NewMessageInput } from './message.repo.js'
 export { FileAssetRepository } from './asset.repo.js'
+export { RoomDocRepository } from './room-doc.repo.js'
 export { SignalRepository } from './signal.repo.js'
 export { UserRepository } from './user.repo.js'
 export { SessionRepository } from './session.repo.js'
@@ -96,3 +100,4 @@ export type {
 export { UniqueViolationError, ForeignKeyViolationError } from './errors.js'
 export type * from './types.js'
 export type { FileAssetRow, NewFileAsset } from './asset.repo.js'
+export type { RoomDocRow, NewRoomDoc, RoomDocPatch } from './room-doc.repo.js'

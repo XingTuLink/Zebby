@@ -286,6 +286,20 @@ export const enUS: TranslationDict = {
     budgetReason_cost: 'cost cap',
     budgetExceeded: 'This room has used up its budget; personas can no longer speak.',
     exportMinutes: 'Export minutes',
+    workspace: 'Room workspace',
+    workspaceHint:
+      'Upload txt / md background files; their content becomes shared project context for every persona in the room',
+    workspaceUpload: 'Upload file',
+    workspaceUploading: 'Uploading…',
+    workspaceReadOnly: 'Only signed-in accounts can upload; you can still read the originals',
+    workspaceEmpty: 'No background files yet',
+    workspacePinned: 'Pinned',
+    workspacePin: 'Pin',
+    workspaceUnpin: 'Unpin',
+    workspaceView: 'View original',
+    workspaceDelete: 'Delete',
+    workspaceDeleteConfirm:
+      'Delete "{{title}}"? It will no longer be used as persona background.',
   },
   signals: {
     sendFlower: 'Throw a flower: well said',
@@ -451,6 +465,10 @@ export const enUS: TranslationDict = {
       'This model configuration is disabled. Pick an enabled one.',
     'model.empty_response':
       'The model returned no usable content. Try again or pick another model.',
+    'workspace.tooLarge': 'Files must be 2MB or smaller',
+    'workspace.notText': 'Only plain text files (txt / md) are supported',
+    'workspace.limitReached':
+      'This room already has 20 background files. Delete some before uploading.',
   },
   models: {
     title: 'Model configurations',

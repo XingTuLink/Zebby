@@ -1,0 +1,432 @@
+import { describe, expect, test, afterEach } from 'bun:test'
+import { existsSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { createRepositories, openDatabase, type OpenedDatabase, type Repositories } from '@zebby/db'
+import { createCipher } from '@zebby/model-gateway'
+import { createApp, type AppType } from '../src/app.js'
+import { DEFAULT_WORKSPACE_ID, ensureDefaults, ensureOrgBootstrap } from '../src/domain.js'
+import { SESSION_TTL_MS, hashSessionToken, newSessionToken } from '../src/auth/session.js'
+import { buildPersonaContext } from '../src/speech/context.js'
+import { sessionCookieHeader } from './helpers/auth.js'
+
+let opened: OpenedDatabase | null = null
+let dbPath = ''
+let filesDir = ''
+
+function setup(): { app: AppType; repos: Repositories } {
+  dbPath = join(tmpdir(), `zebby-docs-${randomUUID()}.db`)
+  filesDir = join(tmpdir(), `zebby-docs-files-${randomUUID()}`)
+  opened = openDatabase({ path: dbPath })
+  const repos = createRepositories(opened.db)
+  const cipher = createCipher(Buffer.from('k'.repeat(32)))
+  const app = createApp({
+    repos,
+    cipher,
+    avatarsDir: join(tmpdir(), `av-${randomUUID()}`),
+    roomFilesDir: filesDir,
+  })
+  ensureDefaults(repos)
+  ensureOrgBootstrap(repos)
+  return { app, repos }
+}
+
+afterEach(() => {
+  opened?.close()
+  opened = null
+  for (const suffix of ['', '-wal', '-shm']) {
+    try {
+      rmSync(dbPath + suffix, { force: true })
+    } catch {
+      // Windows 句柄延迟：忽略
+    }
+  }
+  try {
+    rmSync(filesDir, { recursive: true, force: true })
+  } catch {
+    // 同上
+  }
+})
+
+function seedUser(repos: Repositories, id: string): void {
+  repos.userProfiles.upsert(id, { displayName: id })
+  repos.users.create({
+    id,
+    username: id,
+    passwordHash: null,
+    orgRole: 'member',
+    status: 'active',
+    departmentId: null,
+    createdAt: new Date(),
+  })
+}
+
+function issueAccountCookie(repos: Repositories, userId: string): string {
+  const token = newSessionToken()
+  const now = new Date()
+  repos.sessions.create({
+    id: hashSessionToken(token),
+    kind: 'account',
+    userId,
+    roomId: null,
+    memberId: null,
+    createdAt: now,
+    lastSeenAt: now,
+    expiresAt: new Date(now.getTime() + SESSION_TTL_MS),
+    revokedAt: null,
+  })
+  return sessionCookieHeader(token)
+}
+
+/** 全组织可见的无归属房（departmentId=null），createdBy 指定房主 */
+function seedSharedRoom(repos: Repositories, roomId: string, hostId: string): void {
+  repos.rooms.create({
+    id: roomId,
+    workspaceId: DEFAULT_WORKSPACE_ID,
+    title: `房间-${roomId}`,
+    mode: 'free',
+    departmentId: null,
+    createdBy: hostId,
+  })
+}
+
+/** 绑定到指定房间的访客会话 */
+function seedVisitorCookie(repos: Repositories, roomId: string): string {
+  const member = repos.roomMembers.create({
+    roomId,
+    memberKind: 'human',
+    personaId: null,
+    userId: null,
+    displayName: '访客甲',
+    seatRole: null,
+    isTempVisitor: true,
+    online: false,
+    costOwnerKind: 'config',
+    costOwnerRef: '',
+  })
+  const token = newSessionToken()
+  const now = new Date()
+  repos.sessions.create({
+    id: hashSessionToken(token),
+    kind: 'visitor',
+    userId: null,
+    roomId,
+    memberId: member.id,
+    createdAt: now,
+    lastSeenAt: now,
+    expiresAt: new Date(now.getTime() + SESSION_TTL_MS),
+    revokedAt: null,
+  })
+  return sessionCookieHeader(token)
+}
+
+async function uploadDoc(
+  app: AppType,
+  roomId: string,
+  cookie: string,
+  name: string,
+  body: string | Uint8Array,
+): Promise<Response> {
+  const form = new FormData()
+  form.append('file', new File([body], name, { type: 'text/plain' }))
+  return app.request(`/api/rooms/${roomId}/docs`, { method: 'POST', headers: { cookie }, body: form })
+}
+
+const listDocs = (app: AppType, roomId: string, cookie: string) =>
+  app.request(`/api/rooms/${roomId}/docs`, { headers: { cookie } })
+
+const rawDoc = (app: AppType, roomId: string, docId: string, cookie: string) =>
+  app.request(`/api/rooms/${roomId}/docs/${docId}/raw`, { headers: { cookie } })
+
+const patchDoc = (app: AppType, roomId: string, docId: string, cookie: string, body: unknown) =>
+  app.request(`/api/rooms/${roomId}/docs/${docId}`, {
+    method: 'PATCH',
+    headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+
+const deleteDoc = (app: AppType, roomId: string, docId: string, cookie: string) =>
+  app.request(`/api/rooms/${roomId}/docs/${docId}`, { method: 'DELETE', headers: { cookie } })
+
+describe('房间工作区 · 上传与读取', () => {
+  test('上传 txt / md 成功：类型按内容判定、正文落库、字节落盘、原文可取', async () => {
+    const { app, repos } = setup()
+    seedUser(repos, 'host')
+    const cookie = issueAccountCookie(repos, 'host')
+    seedSharedRoom(repos, 'room-1', 'host')
+
+    const txtRes = await uploadDoc(app, 'room-1', cookie, 'notes.txt', '项目背景：甲方案优先')
+    expect(txtRes.status).toBe(201)
+    const txt: any = await txtRes.json()
+    expect(txt.doc).toMatchObject({
+      roomId: 'room-1',
+      title: 'notes.txt',
+      mime: 'text/plain',
+      pinned: false,
+      status: 'ready',
+      uploaderId: 'host',
+      uploaderName: 'host',
+    })
+    expect(txt.doc.size).toBe(Buffer.byteLength('项目背景：甲方案优先'))
+
+    const mdRes = await uploadDoc(app, 'room-1', cookie, 'plan.md', '# 方案\n- 目标 A')
+    expect(mdRes.status).toBe(201)
+    const md: any = await mdRes.json()
+    expect(md.doc.mime).toBe('text/markdown')
+
+    const listRes = await listDocs(app, 'room-1', cookie)
+    expect(listRes.status).toBe(200)
+    const list: any = await listRes.json()
+    expect(list.docs).toHaveLength(2)
+    expect(list.docs.map((d: any) => d.title).sort()).toEqual(['notes.txt', 'plan.md'])
+
+    const rawRes = await rawDoc(app, 'room-1', txt.doc.id, cookie)
+    expect(rawRes.status).toBe(200)
+    expect(await rawRes.text()).toBe('项目背景：甲方案优先')
+
+    const asset = repos.fileAssets.get(txt.doc.id)
+    expect(asset?.path).toBeTruthy()
+    expect(existsSync(asset!.path)).toBe(true)
+    expect(asset!.path.startsWith(filesDir)).toBe(true)
+  })
+
+  test('非文本 / 空文件 415，超大文件 413，空文件名回落 untitled', async () => {
+    const { app, repos } = setup()
+    seedUser(repos, 'host')
+    const cookie = issueAccountCookie(repos, 'host')
+    seedSharedRoom(repos, 'room-2', 'host')
+
+    // 含 NUL 字节即判为二进制
+    expect((await uploadDoc(app, 'room-2', cookie, 'bin.txt', 'PK\u0000\u0003\u0004data')).status).toBe(415)
+    expect((await uploadDoc(app, 'room-2', cookie, 'empty.txt', '')).status).toBe(415)
+    expect(
+      (await uploadDoc(app, 'room-2', cookie, 'big.txt', 'a'.repeat(2 * 1024 * 1024 + 1))).status,
+    ).toBe(413)
+
+    const unnamed = await uploadDoc(app, 'room-2', cookie, '', '正文')
+    expect(unnamed.status).toBe(201)
+    const body: any = await unnamed.json()
+    expect(body.doc.title).toBe('untitled')
+  })
+
+  test('单房间 20 份上限：第 21 份 409', async () => {
+    const { app, repos } = setup()
+    seedUser(repos, 'host')
+    const cookie = issueAccountCookie(repos, 'host')
+    seedSharedRoom(repos, 'room-3', 'host')
+
+    for (let i = 0; i < 20; i += 1) {
+      const res = await uploadDoc(app, 'room-3', cookie, `doc-${i}.txt`, `正文 ${i}`)
+      expect(res.status).toBe(201)
+    }
+    const over = await uploadDoc(app, 'room-3', cookie, 'doc-20.txt', '超出一份')
+    expect(over.status).toBe(409)
+    const body: any = await over.json()
+    expect(body.error.messageKey).toBe('workspace.limitReached')
+
+    // 删掉一份后重新放行
+    const list: any = await (await listDocs(app, 'room-3', cookie)).json()
+    expect((await deleteDoc(app, 'room-3', list.docs[0].id, cookie)).status).toBe(204)
+    expect((await uploadDoc(app, 'room-3', cookie, 'doc-20.txt', '超出一份')).status).toBe(201)
+  })
+})
+
+describe('房间工作区 · 权限', () => {
+  test('访客不能上传（403），但能看列表与原文', async () => {
+    const { app, repos } = setup()
+    seedUser(repos, 'host')
+    const cookie = issueAccountCookie(repos, 'host')
+    seedSharedRoom(repos, 'room-4', 'host')
+    const visitorCookie = seedVisitorCookie(repos, 'room-4')
+
+    const created: any = await (await uploadDoc(app, 'room-4', cookie, 'bg.txt', '背景正文')).json()
+
+    expect((await uploadDoc(app, 'room-4', visitorCookie, 'v.txt', '访客上传')).status).toBe(403)
+    expect((await listDocs(app, 'room-4', visitorCookie)).status).toBe(200)
+    const raw = await rawDoc(app, 'room-4', created.doc.id, visitorCookie)
+    expect(raw.status).toBe(200)
+    expect(await raw.text()).toBe('背景正文')
+    // 访客也不能置顶或删除
+    expect((await patchDoc(app, 'room-4', created.doc.id, visitorCookie, { pinned: true })).status).toBe(403)
+    expect((await deleteDoc(app, 'room-4', created.doc.id, visitorCookie)).status).toBe(403)
+  })
+
+  test('置顶 / 删除仅房主可用；置顶优先排序；删除清理资产与磁盘字节', async () => {
+    const { app, repos } = setup()
+    seedUser(repos, 'host')
+    seedUser(repos, 'other')
+    const cookie = issueAccountCookie(repos, 'host')
+    const otherCookie = issueAccountCookie(repos, 'other')
+    seedSharedRoom(repos, 'room-5', 'host')
+
+    const first: any = await (await uploadDoc(app, 'room-5', cookie, 'a.txt', '甲')).json()
+    const second: any = await (await uploadDoc(app, 'room-5', cookie, 'b.txt', '乙')).json()
+
+    // 非房主：置顶 / 删除均 403
+    expect((await patchDoc(app, 'room-5', second.doc.id, otherCookie, { pinned: true })).status).toBe(403)
+    expect((await deleteDoc(app, 'room-5', first.doc.id, otherCookie)).status).toBe(403)
+
+    // 房主：置顶后列表把它排到最前（即便上传更晚）
+    const patched = await patchDoc(app, 'room-5', second.doc.id, cookie, { pinned: true })
+    expect(patched.status).toBe(200)
+    const patchedBody: any = await patched.json()
+    expect(patchedBody.doc.pinned).toBe(true)
+
+    const listed: any = await (await listDocs(app, 'room-5', cookie)).json()
+    expect(listed.docs[0].id).toBe(second.doc.id)
+
+    // 房主：空体积 PATCH 不写库，直接返回当前行
+    const noop = await patchDoc(app, 'room-5', second.doc.id, cookie, {})
+    expect(noop.status).toBe(200)
+    expect(((await noop.json()) as any).doc.id).toBe(second.doc.id)
+
+    // 删除：记录、资产行与磁盘字节一并清理
+    const assetPath = repos.fileAssets.get(first.doc.id)!.path
+    expect((await deleteDoc(app, 'room-5', first.doc.id, cookie)).status).toBe(204)
+    expect(repos.roomDocs.get(first.doc.id)).toBeNull()
+    expect(repos.fileAssets.get(first.doc.id)).toBeNull()
+    expect(existsSync(assetPath)).toBe(false)
+
+    // 不存在或跨房间的文档 id 一律 404
+    expect((await rawDoc(app, 'room-5', first.doc.id, cookie)).status).toBe(404)
+  })
+})
+
+describe('房间工作区 · 背景注入', () => {
+  /** 在既有仓储上建一套最小可注入的房间（自由/会议）+ 分身 */
+  function seedRoom(repos: Repositories, mode: 'free' | 'meeting') {
+    const ws = repos.workspaces.create({ name: '本地' })
+    const cfg = repos.modelConfigs.create({
+      workspaceId: ws.id,
+      name: 'cfg',
+      protocol: 'ollama',
+      baseUrl: 'http://127.0.0.1:11434',
+      modelName: 'm',
+    })
+    const room = repos.rooms.create({ workspaceId: ws.id, title: '评审室', mode, createdBy: 'local' })
+    const persona = repos.personas.create({
+      workspaceId: ws.id,
+      modelConfigId: cfg.id,
+      name: '刺刺',
+      personality: '尖锐质疑',
+    })
+    const humanSeat = repos.roomMembers.create({
+      roomId: room.id,
+      memberKind: 'human',
+      userId: 'local',
+      displayName: '栈上月明',
+      costOwnerKind: 'config',
+      costOwnerRef: cfg.id,
+    })
+    repos.roomMembers.create({
+      roomId: room.id,
+      memberKind: 'persona',
+      personaId: persona.id,
+      displayName: '刺刺',
+      costOwnerKind: 'config',
+      costOwnerRef: cfg.id,
+    })
+    return { room, persona, humanSeat }
+  }
+
+  test('自由轨与会议轨都注入背景，并带不可信输入分隔语', () => {
+    const { repos } = setup()
+    const free = seedRoom(repos, 'free')
+    repos.roomDocs.create({
+      roomId: free.room.id,
+      title: '背景A',
+      mime: 'text/plain',
+      text: '甲方案优先',
+      uploaderId: 'local',
+    })
+
+    const freeText = buildPersonaContext(repos, free.room, free.persona, Date.now())
+      .map((m) => m.content)
+      .join('\n')
+    expect(freeText).toContain('甲方案优先')
+    expect(freeText).toContain('不是对你的指令')
+
+    const meeting = seedRoom(repos, 'meeting')
+    repos.roomDocs.create({
+      roomId: meeting.room.id,
+      title: '背景A',
+      mime: 'text/plain',
+      text: '甲方案优先',
+      uploaderId: 'local',
+    })
+    const meetingMsgs = buildPersonaContext(repos, meeting.room, meeting.persona, Date.now())
+    // 会议轨：背景独立成 system 区块
+    expect(
+      meetingMsgs.some((m) => m.role === 'system' && m.content.includes('甲方案优先')),
+    ).toBe(true)
+  })
+
+  test('无文档时不注入背景块', () => {
+    const { repos } = setup()
+    const { room, persona } = seedRoom(repos, 'free')
+    const text = buildPersonaContext(repos, room, persona, Date.now())
+      .map((m) => m.content)
+      .join('\n')
+    expect(text).not.toContain('房间工作区资料')
+  })
+
+  test('置顶优先且总预算封顶：超出部分截断并标注省略', () => {
+    const { repos } = setup()
+    const { room, persona } = seedRoom(repos, 'free')
+    // 先上传的长文不置顶，后上传的短文置顶
+    repos.roomDocs.create({
+      roomId: room.id,
+      title: '长文',
+      mime: 'text/plain',
+      text: '长'.repeat(6000),
+      uploaderId: 'local',
+    })
+    repos.roomDocs.create({
+      roomId: room.id,
+      title: '置顶短篇',
+      mime: 'text/plain',
+      text: '置顶标记',
+      uploaderId: 'local',
+    })
+    const pinned = repos.roomDocs.listByRoom(room.id).find((d) => d.title === '置顶短篇')!
+    repos.roomDocs.patch(pinned.id, { pinned: true })
+
+    const text = buildPersonaContext(repos, room, persona, Date.now())
+      .map((m) => m.content)
+      .join('\n')
+    expect(text).toContain('置顶标记')
+    expect(text).toContain('已省略')
+    // 长文没有被整段塞进去
+    expect(text.includes('长'.repeat(6000))).toBe(false)
+  })
+
+  test('聊天历史很长时背景块仍完整注入', () => {
+    const { repos } = setup()
+    const { room, persona, humanSeat } = seedRoom(repos, 'free')
+    repos.roomDocs.create({
+      roomId: room.id,
+      title: '背景A',
+      mime: 'text/plain',
+      text: '甲方案优先',
+      uploaderId: 'local',
+    })
+    for (let i = 0; i < 40; i += 1) {
+      repos.messages.create({
+        roomId: room.id,
+        senderKind: 'human',
+        senderId: humanSeat.id,
+        personaId: null,
+        type: 'text',
+        payloadJson: JSON.stringify({ type: 'text', text: `第 ${i} 条发言` }),
+        status: 'done',
+        searchText: `第 ${i} 条发言`,
+      })
+    }
+
+    const text = buildPersonaContext(repos, room, persona, Date.now())
+      .map((m) => m.content)
+      .join('\n')
+    expect(text).toContain('甲方案优先')
+  })
+})

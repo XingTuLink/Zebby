@@ -113,6 +113,8 @@ async function main() {
   }
 
   const avatarsDir = join(dataDir, 'files', 'avatars')
+  // 房间工作区文档字节根目录：按房间分目录落盘
+  const roomFilesDir = join(dataDir, 'files')
   // 实时枢纽：房间会话注册表 + WS 频道（eventId/事件窗/扇出）
   const hub = new RoomHub(repos)
   // 发言边界秘书：进出事件合并后由书记席模型出模板播报（无事件/自由模式不调模型）
@@ -132,6 +134,7 @@ async function main() {
     repos,
     cipher,
     avatarsDir,
+    roomFilesDir,
     manager: hub.manager,
     invoker,
     summarizer,

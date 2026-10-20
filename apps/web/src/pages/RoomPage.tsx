@@ -2,13 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { FileSignature, ListTodo, MessagesSquare, ScrollText, UserCog } from 'lucide-react'
+import { FileSignature, FolderOpen, ListTodo, MessagesSquare, ScrollText, UserCog } from 'lucide-react'
 import type {
   BoardItemDto,
   DecisionDto,
   MessageDto,
   Persona,
   ReactionKind,
+  RoomDocDto,
   SummaryBody,
   SummaryVersionDto,
 } from '@zebby/shared'
@@ -26,6 +27,7 @@ import { RightRail } from './room/RightRail.js'
 import { SeatsPanel } from './room/SeatsPanel.js'
 import { SummaryPanel, type SummaryDraft } from './room/SummaryPanel.js'
 import { ThreadPopover } from './room/ThreadPopover.js'
+import { WorkspacePanel, type DocPreview } from './room/WorkspacePanel.js'
 import type { RailTab, RightTab, SeatRole, TimelineNode } from './room/types.js'
 import { useRoomLive } from './room/useRoomLive.js'
 import { isOwnMessage, resolveAvatar, resolveName } from './room/messageView.js'
@@ -141,6 +143,16 @@ export function RoomPage() {
     enabled: Boolean(roomId) && isMeetingRoom,
   })
   const decisions: DecisionDto[] = decisionsQuery.data?.decisions ?? []
+
+  // 房间工作区：所有可读房间的成员（含访客）都能取列表，写操作在面板内按身份收口
+  const docsQuery = useQuery({
+    queryKey: ['room-docs', roomId],
+    queryFn: () => api.listRoomDocs(roomId!),
+    enabled: Boolean(roomId),
+  })
+  const roomDocs: RoomDocDto[] = docsQuery.data?.docs ?? []
+  const [docUploading, setDocUploading] = useState(false)
+  const [docPreview, setDocPreview] = useState<DocPreview | null>(null)
 
   // 预算用量轮询：open 房间每 20s 拉一次收尾条件（含 token/费用用量）
   const closeCriteriaQuery = useQuery({
@@ -424,6 +436,49 @@ export function RoomPage() {
     }
   }
 
+  async function handleUploadDoc(file: File) {
+    if (!roomId) return
+    setDocUploading(true)
+    try {
+      await api.uploadRoomDoc(roomId, file)
+      await queryClient.invalidateQueries({ queryKey: ['room-docs', roomId] })
+    } catch (err) {
+      flashError(err instanceof ApiError ? err.messageKey : 'error.generic')
+    } finally {
+      setDocUploading(false)
+    }
+  }
+
+  async function togglePinDoc(doc: RoomDocDto) {
+    if (!roomId) return
+    try {
+      await api.patchRoomDoc(roomId, doc.id, { pinned: !doc.pinned })
+      await queryClient.invalidateQueries({ queryKey: ['room-docs', roomId] })
+    } catch (err) {
+      flashError(err instanceof ApiError ? err.messageKey : 'error.generic')
+    }
+  }
+
+  async function deleteDoc(doc: RoomDocDto) {
+    if (!roomId) return
+    if (!window.confirm(t('rooms.workspaceDeleteConfirm', { title: doc.title }))) return
+    try {
+      await api.deleteRoomDoc(roomId, doc.id)
+      await queryClient.invalidateQueries({ queryKey: ['room-docs', roomId] })
+    } catch (err) {
+      flashError(err instanceof ApiError ? err.messageKey : 'error.generic')
+    }
+  }
+
+  async function viewDoc(doc: RoomDocDto) {
+    if (!roomId) return
+    try {
+      setDocPreview({ title: doc.title, text: await api.getRoomDocRaw(roomId, doc.id) })
+    } catch (err) {
+      flashError(err instanceof ApiError ? err.messageKey : 'error.generic')
+    }
+  }
+
   const patchBoard = useCallback(
     async (itemId: string, patch: { status: BoardItemDto['status'] }) => {
       if (!roomId) return
@@ -634,19 +689,22 @@ export function RoomPage() {
     .map((id) => ({ id, name: members.find((m) => m.id === id)?.displayName ?? id }))
   const myHandRaised = humanMember ? queue.hands.includes(humanMember.id) : false
 
-  /** 右栏功能页签；会议模式额外开放席位/摘要/决议；访客无任何功能页签 */
-  const railTabs: RailTab[] = isVisitor
-    ? []
-    : [
-        { key: 'board', icon: ListTodo, label: t('rooms.board'), badge: board.length },
-        ...(isMeetingRoom
-          ? [
-              { key: 'seats' as const, icon: UserCog, label: t('rooms.seats') },
-              { key: 'summary' as const, icon: ScrollText, label: t('rooms.summary') },
-              { key: 'decisions' as const, icon: FileSignature, label: t('rooms.decisions'), badge: decisions.length },
-            ]
-          : []),
-      ]
+  /** 右栏功能页签：工作区对所有可见房间的成员开放；会议模式额外开放席位/摘要/决议 */
+  const railTabs: RailTab[] = [
+    { key: 'workspace', icon: FolderOpen, label: t('rooms.workspace'), badge: roomDocs.length },
+    ...(isVisitor
+      ? []
+      : [
+          { key: 'board' as const, icon: ListTodo, label: t('rooms.board'), badge: board.length },
+          ...(isMeetingRoom
+            ? [
+                { key: 'seats' as const, icon: UserCog, label: t('rooms.seats') },
+                { key: 'summary' as const, icon: ScrollText, label: t('rooms.summary') },
+                { key: 'decisions' as const, icon: FileSignature, label: t('rooms.decisions'), badge: decisions.length },
+              ]
+            : []),
+        ]),
+  ]
 
   const chipTargetId = quoteTargetId ?? replyTargetId
   const chipMeta = chipTargetId ? resolveMeta(chipTargetId) : undefined
@@ -856,6 +914,20 @@ export function RoomPage() {
           onSelect={setRightTab}
           onClose={() => setRightTab(null)}
           panels={{
+            workspace: (
+              <WorkspacePanel
+                docs={roomDocs}
+                canUpload={!isVisitor}
+                canManage={isHost}
+                uploading={docUploading}
+                preview={docPreview}
+                onUpload={(file) => void handleUploadDoc(file)}
+                onTogglePin={(doc) => void togglePinDoc(doc)}
+                onDelete={(doc) => void deleteDoc(doc)}
+                onView={(doc) => void viewDoc(doc)}
+                onClosePreview={() => setDocPreview(null)}
+              />
+            ),
             board: (
               <BoardPanel
                 board={board}
