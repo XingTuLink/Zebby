@@ -20,6 +20,7 @@ import {
 } from '../auth/session.js'
 import { inviteRejectReason, requireRoomPermission } from '../domain/access.js'
 import { toInviteLinkDto, toRoomDto, toRoomMemberDto } from '../serializers.js'
+import type { RoomSessionManager } from '../session/room-session.js'
 
 const clamp = (n: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, n))
 
@@ -33,6 +34,7 @@ export function registerInviteRoutes(
   app: Hono<{ Variables: AuthVariables }>,
   repos: Repositories,
   requireRoom: (id: string) => RoomRow,
+  manager?: RoomSessionManager,
 ): void {
   app.post('/api/rooms/:id/invite-links', async (c) => {
     const room = requireRoom(c.req.param('id'))
@@ -145,6 +147,7 @@ export function registerInviteRoutes(
       costOwnerKind: 'config',
       costOwnerRef: '',
     })
+    manager?.broadcastMembers(room.id)
     c.header(
       'set-cookie',
       sessionCookie(issueVisitorSession(repos, { roomId: room.id, memberId })),

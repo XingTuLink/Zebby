@@ -56,6 +56,17 @@ export class SessionRepository {
     return rows.length
   }
 
+  /** 撤销绑定到某席位的全部有效会话（访客被移出席位后不得复用原会话） */
+  revokeAllByMember(memberId: string, at = new Date()): number {
+    const rows = this.db
+      .update(sessions)
+      .set({ revokedAt: at })
+      .where(eq(sessions.memberId, memberId))
+      .returning({ id: sessions.id })
+      .all()
+    return rows.length
+  }
+
   /** 本会话是否已解锁该房间（坏数据视为未解锁） */
   isRoomUnlocked(id: string, roomId: string): boolean {
     const row = this.get(id)

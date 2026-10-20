@@ -50,6 +50,8 @@ export function useRoomLive(roomId: string | undefined) {
   const [budgetHit, setBudgetHit] = useState<BudgetHit | null>(null)
   const clearBudgetHit = useCallback(() => setBudgetHit(null), [])
   const [summaryError, setSummaryError] = useState(false)
+  /** 被房主移出席位：服务端已收线，页面据此提示并离开 */
+  const [kicked, setKicked] = useState(false)
   const clearSummaryError = useCallback(() => setSummaryError(false), [])
 
   const upsertMessage = useCallback((incoming: MessageDto) => {
@@ -165,6 +167,23 @@ export function useRoomLive(roomId: string | undefined) {
           break
         case 'presence':
           setPresence((prev) => ({ ...prev, [event.payload.memberId]: event.payload.status }))
+          break
+        case 'members.updated': {
+          const next = event.payload.members
+          setMembers(next)
+          // 在线态跟随成员表收敛，被移出的席位不残留
+          setPresence((prev) => {
+            const allowed = new Set(next.map((m) => m.id))
+            const kept: PresenceMap = {}
+            for (const [id, status] of Object.entries(prev)) {
+              if (allowed.has(id)) kept[id] = status
+            }
+            return kept
+          })
+          break
+        }
+        case 'member.kicked':
+          setKicked(true)
           break
         case 'room.event.batch': {
           const p = event.payload
@@ -285,5 +304,6 @@ export function useRoomLive(roomId: string | undefined) {
     upsertMessage,
     summaryError,
     clearSummaryError,
+    kicked,
   }
 }

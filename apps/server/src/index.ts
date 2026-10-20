@@ -136,6 +136,7 @@ async function main() {
     avatarsDir,
     roomFilesDir,
     manager: hub.manager,
+    kickConnections: (roomId, memberId) => hub.kickMember(roomId, memberId),
     invoker,
     summarizer,
     drafter,

@@ -69,6 +69,18 @@ export class RoomMemberRepository {
     )
   }
 
+  /** 退席：记录离开时间并置为离线（重复调用幂等） */
+  leave(id: string, at = new Date()): RoomMemberRow | null {
+    return (
+      this.db
+        .update(roomMembers)
+        .set({ leftAt: at, online: false })
+        .where(eq(roomMembers.id, id))
+        .returning()
+        .get() ?? null
+    )
+  }
+
   setOnline(id: string, online: boolean): RoomMemberRow | null {
     try {
       return this.db

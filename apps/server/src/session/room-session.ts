@@ -1,6 +1,6 @@
 import type { BroadcastEvent, LifecycleMember, RoomEventKind } from '@zebby/shared'
 import type { Repositories } from '@zebby/db'
-import { toBoardItemDto, toRoomDto } from '../serializers.js'
+import { toBoardItemDto, toRoomDto, toRoomMemberDto } from '../serializers.js'
 
 /**
  * 会话向频道下发事件的端口：eventId 分配、增量窗持久化、WS 扇出
@@ -500,5 +500,12 @@ export class RoomSessionManager {
     const room = this.repos.rooms.get(roomId)
     if (!room) return
     this.sinkFactory(roomId).emit('room.updated', { room: toRoomDto(room) })
+  }
+
+  /** 席位增删后向在连客户端推送最新成员列表 */
+  broadcastMembers(roomId: string): void {
+    this.sinkFactory(roomId).emit('members.updated', {
+      members: this.repos.roomMembers.listByRoom(roomId).map(toRoomMemberDto),
+    })
   }
 }

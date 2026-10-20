@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { FileSignature, FolderOpen, ListTodo, MessagesSquare, ScrollText, UserCog } from 'lucide-react'
+import { FileSignature, FolderOpen, ListTodo, MessagesSquare, ScrollText, UserCog, Users } from 'lucide-react'
 import type {
   BoardItemDto,
   DecisionDto,
@@ -10,17 +10,19 @@ import type {
   Persona,
   ReactionKind,
   RoomDocDto,
+  RoomMemberDto,
   SummaryBody,
   SummaryVersionDto,
 } from '@zebby/shared'
 import { api, ApiError } from '../lib/api.js'
-import { hasPermission, useAuthStatus } from '../lib/auth.js'
+import { hasPermission, useAuthStatus, AUTH_QUERY_KEY } from '../lib/auth.js'
 import type { HumanRefMeta } from '../components/QuoteCard.js'
 import { InviteLinksDialog } from '../components/InviteLinksDialog.js'
-import { Button, EmptyState } from '../components/ui.js'
+import { Button, EmptyState, Modal } from '../components/ui.js'
 import { BoardPanel } from './room/BoardPanel.js'
 import { Composer, type ComposerChip, type Mentionable, type ReplyMode } from './room/Composer.js'
 import { DecisionsPanel } from './room/DecisionsPanel.js'
+import { MembersPanel } from './room/MembersPanel.js'
 import { MessageBubble } from './room/MessageBubble.js'
 import { ChainTypingRow, QueueBar, RoomHeader } from './room/RoomHeader.js'
 import { RightRail } from './room/RightRail.js'
@@ -38,6 +40,7 @@ export function RoomPage() {
   const { roomId } = useParams<{ roomId: string }>()
   const { t } = useTranslation()
   const queryClient = useQueryClient()
+  const navigate = useNavigate()
   const { data: auth } = useAuthStatus()
   // 访客只有本房访问权，账号级资源（分身/资料）不可读
   const isVisitor = auth?.sessionKind === 'visitor'
@@ -76,6 +79,7 @@ export function RoomPage() {
     upsertMessage,
     summaryError,
     clearSummaryError,
+    kicked,
   } = useRoomLive(passwordRequired ? undefined : roomId)
 
   // 仅属于页面交互的本地态
@@ -90,6 +94,9 @@ export function RoomPage() {
   })
   const [decisionsBusy, setDecisionsBusy] = useState(false)
   const [seatBusy, setSeatBusy] = useState(false)
+  /** 待确认移出的真人席位（房主操作） */
+  const [kickTarget, setKickTarget] = useState<RoomMemberDto | null>(null)
+  const [kickBusy, setKickBusy] = useState(false)
   // 右侧功能栏：null=收起为窄条；其余为当前展开的面板
   const [rightTab, setRightTab] = useState<RightTab | null>(null)
   const [objectionDrafts, setObjectionDrafts] = useState<Record<string, string>>({})
@@ -622,6 +629,20 @@ export function RoomPage() {
     }
   }
 
+  async function confirmKick() {
+    if (!roomId || !kickTarget || kickBusy) return
+    setKickBusy(true)
+    try {
+      const res = await api.kickMember(roomId, kickTarget.id)
+      setMembers(res.members)
+      setKickTarget(null)
+    } catch (err) {
+      flashError(err instanceof ApiError ? err.messageKey : 'error.generic')
+    } finally {
+      setKickBusy(false)
+    }
+  }
+
   async function togglePin(messageId: string, pinned: boolean) {
     if (!roomId) return
     // 乐观更新，WS 事件会做权威对齐
@@ -702,10 +723,17 @@ export function RoomPage() {
   const handEntries = queue.hands
     .map((id) => ({ id, name: members.find((m) => m.id === id)?.displayName ?? id }))
   const myHandRaised = humanMember ? queue.hands.includes(humanMember.id) : false
+  /** 自己的席位 id：账号按 user 匹配，访客直接用会话席位 */
+  const selfUserId = auth?.user?.id ?? null
+  const selfMemberId =
+    (selfUserId ? members.find((m) => m.userId === selfUserId)?.id : null) ??
+    auth?.memberId ??
+    null
 
-  /** 右栏功能页签：工作区对所有可见房间的成员开放；会议模式额外开放席位/摘要/决议 */
+  /** 右栏功能页签：工作区与成员对所有可见房间的成员开放；会议模式额外开放席位/摘要/决议 */
   const railTabs: RailTab[] = [
     { key: 'workspace', icon: FolderOpen, label: t('rooms.workspace'), badge: roomDocs.length },
+    { key: 'members', icon: Users, label: t('rooms.members') },
     ...(isVisitor
       ? []
       : [
@@ -999,6 +1027,16 @@ export function RoomPage() {
                 assigneeName={boardAssigneeName}
               />
             ),
+            members: (
+              <MembersPanel
+                members={members}
+                presence={presence}
+                isHost={isHost}
+                selfMemberId={selfMemberId}
+                kickBusyId={kickBusy && kickTarget ? kickTarget.id : null}
+                onKick={setKickTarget}
+              />
+            ),
             seats: (
               <SeatsPanel
                 members={personaMembers}
@@ -1114,6 +1152,48 @@ export function RoomPage() {
           onSubmit={(password) => void submitRoomPasswordChange(password)}
         />
       ) : null}
+      {/* 房主移出真人席位：二次确认，避免误触 */}
+      <Modal
+        open={kickTarget !== null}
+        title={t('rooms.kickConfirmTitle', { name: kickTarget?.displayName ?? '' })}
+        onClose={() => {
+          if (!kickBusy) setKickTarget(null)
+        }}
+        footer={
+          <>
+            <Button variant="secondary" disabled={kickBusy} onClick={() => setKickTarget(null)}>
+              {t('common.cancel')}
+            </Button>
+            <Button variant="danger" disabled={kickBusy} onClick={() => void confirmKick()}>
+              {t('rooms.kickMember')}
+            </Button>
+          </>
+        }
+      >
+        <p className="text-[13px] text-secondary">{t('rooms.kickConfirmBody')}</p>
+      </Modal>
+
+      {/* 被移出提示：服务端已收线，离开时同步刷新会话态 */}
+      <Modal
+        open={kicked}
+        title={t('rooms.kickedTitle')}
+        onClose={() => {
+          void queryClient.invalidateQueries({ queryKey: AUTH_QUERY_KEY })
+          navigate('/', { replace: true })
+        }}
+        footer={
+          <Button
+            onClick={() => {
+              void queryClient.invalidateQueries({ queryKey: AUTH_QUERY_KEY })
+              navigate('/', { replace: true })
+            }}
+          >
+            {t('rooms.backToList')}
+          </Button>
+        }
+      >
+        <p className="text-[13px] text-secondary">{t('rooms.kickedBody')}</p>
+      </Modal>
     </div>
   )
 }

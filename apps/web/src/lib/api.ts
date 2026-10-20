@@ -305,6 +305,11 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify({ seatRole }),
     }),
+  /** 房主移出真人在席成员；服务端撤销其访客会话并关闭连接 */
+  kickMember: (roomId: string, memberId: string) =>
+    request<{ members: RoomMemberDto[] }>(`/api/rooms/${roomId}/members/${memberId}`, {
+      method: 'DELETE',
+    }),
   getCloseCriteria: (roomId: string) =>
     request<CloseCriteriaState>(`/api/rooms/${roomId}/close-criteria`),
 

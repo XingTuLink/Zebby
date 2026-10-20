@@ -125,6 +125,10 @@ const broadcastEventSchema = z.discriminatedUnion('event', [
       })
       .strict(),
   ),
+  // 成员席位全量（新入席或被移出后整体替换）
+  envelope('members.updated', z.object({ members: z.array(roomMemberDtoSchema) }).strict()),
+  // 房主移出席位：仅推给被移出的连接，随后服务端正常关闭该连接
+  envelope('member.kicked', z.object({ memberId: z.string() }).strict()),
   envelope(
     'queue',
     z.object({ speak: z.array(z.string()), hands: z.array(z.string()) }).strict(),

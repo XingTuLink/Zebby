@@ -116,6 +116,8 @@ export interface AppDeps {
   roomFilesDir?: string
   /** WS 枢纽提供时，房间关闭/变更走会话管理器以联动实时层 */
   manager?: RoomSessionManager
+  /** WS 枢纽提供时，移出席位可即时收线对应连接 */
+  kickConnections?: (roomId: string, memberId: string) => void
   /** 发言主链路服务；缺失时 invoke 路由返回 503 */
   invoker?: InvokeService
   /** 会议压缩服务；缺失时摘要触发返回 503 */
@@ -135,7 +137,7 @@ function isPublicApiPath(path: string): boolean {
   )
 }
 
-export function createApp({ repos, cipher, avatarsDir, manager, invoker, summarizer, drafter, refiner, roomFilesDir }: AppDeps): AppType {
+export function createApp({ repos, cipher, avatarsDir, manager, kickConnections, invoker, summarizer, drafter, refiner, roomFilesDir }: AppDeps): AppType {
   const personalityRefiner = refiner ?? new PersonalityRefiner(repos, cipher)
   /** 工作区文档落盘根目录：默认与头像同级的 data/files */
   const docsDir = roomFilesDir ?? dirname(avatarsDir)
@@ -206,7 +208,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
   const detailMembers = (roomId: string) =>
     repos.roomMembers.listByRoom(roomId).map(toRoomMemberDto)
 
-  registerInviteRoutes(app, repos, requireRoom)
+  registerInviteRoutes(app, repos, requireRoom, manager)
   registerAdminRoutes(app, repos)
 
   app.get('/api/health', (c) =>
@@ -732,6 +734,31 @@ export function createApp({ repos, cipher, avatarsDir, manager, invoker, summari
     })
     manager?.broadcastRoomUpdated(room.id)
     return c.json({ member: toRoomMemberDto(updated!) })
+  })
+
+  // 移出席位：仅房主；仅真人在席成员，房主本人不可被移出
+  app.delete('/api/rooms/:id/members/:memberId', (c) => {
+    const room = requireRoom(c.req.param('id'))
+    requireRoomHost(repos, room, c)
+    if (room.status !== 'open') {
+      throw new ResponseError(409, 'room_not_open', 'room.notOpen')
+    }
+    const member = repos.roomMembers.get(c.req.param('memberId'))
+    if (!member || member.roomId !== room.id || member.leftAt) {
+      throw new ResponseError(404, 'not_found', 'error.notFound')
+    }
+    if (member.memberKind !== 'human') {
+      throw new ResponseError(400, 'persona_seat_unsupported', 'error.badRequest')
+    }
+    if (member.userId !== null && member.userId === room.createdBy) {
+      throw new ResponseError(400, 'cannot_kick_host', 'error.badRequest')
+    }
+    repos.roomMembers.leave(member.id)
+    // 访客会话与席位绑定：撤销后原 token 不能重连；账号会话不在此列
+    repos.sessions.revokeAllByMember(member.id)
+    kickConnections?.(room.id, member.id)
+    manager?.broadcastMembers(room.id)
+    return c.json({ members: detailMembers(room.id) })
   })
 
   app.get('/api/rooms/:id/messages', (c) => {

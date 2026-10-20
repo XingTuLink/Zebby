@@ -186,7 +186,7 @@ export class RoomHub {
       : identity.userId
         ? this.repos.roomMembers.listByRoom(roomId).find((m) => m.userId === identity.userId)
         : undefined
-    if (memberRow && memberRow.roomId === roomId) {
+    if (memberRow && memberRow.roomId === roomId && !memberRow.leftAt) {
       const member: LifecycleMember = {
         memberId: memberRow.id,
         memberKind: memberRow.memberKind,
@@ -247,6 +247,24 @@ export class RoomHub {
     const session = this.manager.get(roomId)
     if (ws.data.member && session) {
       session.detachConnection(ws.data.member, ws.data.connId, abnormal)
+    }
+  }
+
+  /**
+   * 房主移出席位：先向该席位的全部连接下发定向事件，再以正常关闭码收线
+   * （close 回调按主动离席收敛在线态、看板挂起与书记播报）。
+   */
+  kickMember(roomId: string, memberId: string): void {
+    const channel = this.channels.get(roomId)
+    if (!channel) return
+    for (const socket of [...channel.sockets]) {
+      if (socket.data.member?.memberId !== memberId) continue
+      this.sendTo(socket, {
+        eventId: this.nextId(channel),
+        event: 'member.kicked',
+        payload: { memberId },
+      })
+      this.closeWithError(socket, 1000, 'kicked')
     }
   }
 
