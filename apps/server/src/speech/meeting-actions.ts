@@ -1,11 +1,18 @@
 import {
+  AI_WRITE_CONTENT_MAX,
+  AI_WRITE_DIR_MAX,
+  AI_WRITE_FILE_MAX,
+  ROOM_DOC_MAX_COUNT,
   boardOpBlockSchema,
   draftMetaSchema,
   facBlockSchema,
+  writeBlockSchema,
   type BoardOp,
   type FacAction,
 } from '@zebby/shared'
 import type { ModelConfigRow, PersonaRow, Repositories, RoomMemberRow, RoomRow } from '@zebby/db'
+import { isValidAiWriteFileName, isValidAiWriteName } from '../domain/ai-write.js'
+import { toWriteProposalDto } from '../serializers.js'
 import type { RoomHub } from '../ws/room-channel.js'
 import { evaluateCloseCriteria } from './close-criteria.js'
 import type { DraftService } from './decision.js'
@@ -58,13 +65,18 @@ export class MeetingActionService {
     if (blocks.length === 0) return raw
 
     const results: AppliedAction[] = []
+    // 写作执行者按 起草人 → 书记 → 主持人 只认一位；其他席位的写块仅剥离
+    const writerRole = this.resolveWriterRole(room)
     for (const block of blocks) {
-      // 只有坐对应职能席的分身，其块才会被解析执行；其他席位的块仅剥离
-      if (!seat.seatRole || !this.blockAllowedForSeat(block.tag, seat.seatRole)) {
+      const allowed =
+        block.tag === 'zebby-write'
+          ? Boolean(seat.seatRole) && seat.seatRole === writerRole
+          : Boolean(seat.seatRole) && this.blockAllowedForSeat(block.tag, seat.seatRole!)
+      if (!allowed) {
         results.push({ type: block.tag, applied: false, detail: 'seat_role_mismatch' })
         continue
       }
-      results.push(...(await this.executeBlock(room, messageId, seat, block)))
+      results.push(...(await this.executeBlock(room, messageId, seat, block, text)))
     }
 
     if (results.length > 0) {
@@ -85,11 +97,23 @@ export class MeetingActionService {
     )
   }
 
+  /** 写作执行席位：起草人优先，其次书记，最后主持人；都未配置则不可写 */
+  private resolveWriterRole(room: RoomRow): string | null {
+    const seats = this.repos.roomMembers
+      .listByRoom(room.id)
+      .filter((m) => m.memberKind === 'persona' && m.personaId !== null)
+    for (const role of ['draftsperson', 'clerk', 'facilitator']) {
+      if (seats.some((m) => m.seatRole === role)) return role
+    }
+    return null
+  }
+
   private async executeBlock(
     room: RoomRow,
     messageId: string,
     seat: SpeakerSeat,
     block: ExtractedBlock,
+    text: string,
   ): Promise<AppliedAction[]> {
     let data: unknown
     try {
@@ -98,6 +122,9 @@ export class MeetingActionService {
       return [{ type: block.tag, applied: false, detail: 'invalid_json' }]
     }
 
+    if (block.tag === 'zebby-write') {
+      return this.createWriteProposal(room, messageId, seat, data, text)
+    }
     if (block.tag === 'zebby-fac') {
       const parsed = facBlockSchema.safeParse(data)
       if (!parsed.success) return [{ type: 'zebby-fac', applied: false, detail: 'schema_rejected' }]
@@ -127,6 +154,54 @@ export class MeetingActionService {
       payload: { messageId, personaId: seat.personaId, meta: parsed.data },
     })
     return [{ type: 'zebby-draft', applied: true, detail: parsed.data.topic }]
+  }
+
+  /* -------------------------------- AI 写作 ------------------------------- */
+
+  /**
+   * 分身自判写作只登记待确认提案，不直接落盘；
+   * 正文取该条发言剥离职能围栏后的纯文本，避免围栏内嵌代码块提前闭合。
+   */
+  private createWriteProposal(
+    room: RoomRow,
+    messageId: string,
+    seat: SpeakerSeat,
+    data: unknown,
+    text: string,
+  ): AppliedAction[] {
+    const parsed = writeBlockSchema.safeParse(data)
+    if (!parsed.success) {
+      return [{ type: 'zebby-write', applied: false, detail: 'schema_rejected' }]
+    }
+    const { dir, file } = parsed.data
+    if (
+      !isValidAiWriteName(dir, AI_WRITE_DIR_MAX) ||
+      !isValidAiWriteFileName(file)
+    ) {
+      return [{ type: 'zebby-write', applied: false, detail: 'invalid_target' }]
+    }
+    const content = text.trim()
+    if (!content) return [{ type: 'zebby-write', applied: false, detail: 'empty_content' }]
+    if (content.length > AI_WRITE_CONTENT_MAX) {
+      return [{ type: 'zebby-write', applied: false, detail: 'content_too_large' }]
+    }
+    if (this.repos.roomWriteProposals.findPendingByMessage(room.id, messageId)) {
+      return [{ type: 'zebby-write', applied: false, detail: 'duplicate' }]
+    }
+    if (this.repos.roomDocs.countByRoom(room.id) >= ROOM_DOC_MAX_COUNT) {
+      return [{ type: 'zebby-write', applied: false, detail: 'doc_limit' }]
+    }
+    const proposal = this.repos.roomWriteProposals.create({
+      roomId: room.id,
+      messageId,
+      personaId: seat.personaId,
+      dirName: dir,
+      fileName: file,
+      title: parsed.data.title ?? file.replace(/\.md$/i, ''),
+      content,
+    })
+    this.hub.sinkFor(room.id).emit('write.proposed', { proposal: toWriteProposalDto(proposal) })
+    return [{ type: 'zebby-write', applied: true, detail: `${dir}/${file}` }]
   }
 
   /* ------------------------------- 主持人动作 ------------------------------ */

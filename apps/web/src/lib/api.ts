@@ -8,6 +8,7 @@ import type {
   AuthStatusResponse,
   AuthUser,
   AvatarAsset,
+  AiWriteRequest,
   Department,
   DepartmentCreateRequest,
   DepartmentPatchRequest,
@@ -59,6 +60,11 @@ import type {
   RoomMemberDto,
   RoomList,
   SetupRequest,
+  SkillCreate,
+  SkillDto,
+  SkillImportRequest,
+  SkillListResponse,
+  SkillPatchInput,
   SummaryCurrentResponse,
   SummaryManualEditRequest,
   SummaryVersionDto,
@@ -178,6 +184,25 @@ export const api = {
   revokePersonaTag: (id: string, tagId: string) =>
     request<PersonaSignalsResponse>(`/api/personas/${id}/tags/${tagId}`, { method: 'DELETE' }),
 
+  listSkills: () => request<SkillListResponse>('/api/skills'),
+  createSkill: (input: SkillCreate) =>
+    request<SkillDto>('/api/skills', { method: 'POST', body: JSON.stringify(input) }),
+  /** 按 SKILL.md 习惯解析 frontmatter 后落库 */
+  importSkill: (input: SkillImportRequest) =>
+    request<SkillDto>('/api/skills/import', { method: 'POST', body: JSON.stringify(input) }),
+  patchSkill: (id: string, patch: SkillPatchInput) =>
+    request<SkillDto>(`/api/skills/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),
+  archiveSkill: (id: string) => request<void>(`/api/skills/${id}`, { method: 'DELETE' }),
+
+  listPersonaSkills: (id: string) =>
+    request<SkillListResponse>(`/api/personas/${id}/skills`),
+  /** 全覆盖式绑定：提交的 id 集合即该分身的完整技能集合 */
+  bindPersonaSkills: (id: string, skillIds: string[]) =>
+    request<SkillListResponse>(`/api/personas/${id}/skills`, {
+      method: 'PUT',
+      body: JSON.stringify({ skillIds }),
+    }),
+
   /** 送花/扔番茄：不设数量限制，每次调用都累加一份 */
   putReaction: (roomId: string, messageId: string, kind: ReactionKind) =>
     request<{ flower: number; tomato: number }>(
@@ -280,6 +305,22 @@ export const api = {
     }),
   deleteRoomDoc: (roomId: string, docId: string) =>
     request<void>(`/api/rooms/${roomId}/docs/${docId}`, { method: 'DELETE' }),
+  /** 真人指令写作：写作席位生成 Markdown 后直接落盘 */
+  aiWriteRoomDoc: (roomId: string, input: AiWriteRequest) =>
+    request<RoomDocUploadResponse>(`/api/rooms/${roomId}/ai-write`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  /** 确认分身自判的写作提案：仅房主，确认后才真正落盘 */
+  confirmWriteProposal: (roomId: string, proposalId: string) =>
+    request<RoomDocUploadResponse>(
+      `/api/rooms/${roomId}/write-proposals/${proposalId}/confirm`,
+      { method: 'POST' },
+    ),
+  cancelWriteProposal: (roomId: string, proposalId: string) =>
+    request<void>(`/api/rooms/${roomId}/write-proposals/${proposalId}/cancel`, {
+      method: 'POST',
+    }),
   /** 取工作区文档原文：接口返回纯文本而非 JSON 信封 */
   getRoomDocRaw: async (roomId: string, docId: string): Promise<string> => {
     const res = await fetch(`/api/rooms/${roomId}/docs/${docId}/raw`)

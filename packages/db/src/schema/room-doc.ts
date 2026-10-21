@@ -17,8 +17,10 @@ export const roomDocs = sqliteTable(
     /** 清洗后的原始文件名，仅用于展示，不参与磁盘路径 */
     title: text('title').notNull(),
     mime: text('mime').notNull(),
-    /** 抽取的纯文本（txt/md 即文件内容本身），注入分身上下文用 */
+    /** 抽取的纯文本（txt/md 即文件内容本身；PDF/DOCX 为抽取结果），注入分身上下文用 */
     text: text('text').notNull(),
+    /** PDF 正文的页码边界 JSON（[{pageNo,start,end}]），供切块标注物理页码；非 PDF 为 null */
+    pageMap: text('page_map'),
     /** 置顶文档在背景注入时优先占用预算 */
     pinned: integer('pinned', { mode: 'boolean' }).notNull().default(false),
     uploaderId: text('uploader_id').notNull(),

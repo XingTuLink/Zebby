@@ -15,10 +15,11 @@ import {
   type FetchLike,
   type SecretCipher,
 } from '@zebby/model-gateway'
-import { toMessageDto } from '../serializers.js'
+import { toEvidenceDto, toMessageDto } from '../serializers.js'
 import type { RoomHub } from '../ws/room-channel.js'
 import { buildPersonaContext } from './context.js'
 import { MeetingActionService } from './meeting-actions.js'
+import { extractTrailingFunctionBlocks } from './function-blocks.js'
 import type { SummaryService } from './summarize.js'
 import { RoundCloseTagger } from './close-tag.js'
 import { nextRoundNumber } from './close-criteria.js'
@@ -541,6 +542,8 @@ export class InvokeService {
       currentSpeakOrder,
       autoChain,
       mentioned: invokeOptions.mentioned,
+      // 检索结果上墙：证据卡与消息同频道广播，其他分身直接复用，不重复检索
+      onEvidence: (row) => sink.emit('evidence.created', { evidence: toEvidenceDto(row) }),
     })
 
     // 第二道闸：以受理时的已落账用量为基线，流式粗估投影
@@ -657,6 +660,10 @@ export class InvokeService {
         { personaId: target.persona.id, seatRole: seat?.seatRole ?? null },
         finalizedText,
       )
+    }
+    // 自由模式没有职能席位：尾部职能/写作围栏只剥离不执行，避免原始 JSON 上墙
+    if (room.mode === 'free') {
+      finalizedText = extractTrailingFunctionBlocks(finalizedText).text
     }
     // 厂商内部通道记号（<|start|>assistant<|channel|>analysis 等）两轨都兜底截断，
     // 防止思考频道原文被当正文整条上墙

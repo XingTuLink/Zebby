@@ -3,6 +3,8 @@ import { errorPayloadSchema } from './common.js'
 import { messageDtoSchema, messageRefSchema } from './message.js'
 import { roomDtoSchema, roomMemberDtoSchema } from './room.js'
 import { boardItemDtoSchema } from './board.js'
+import { evidenceDtoSchema } from './evidence.js'
+import { writeProposalDtoSchema } from './write.js'
 import { roomSignalsSnapshotSchema } from './signals.js'
 
 /**
@@ -72,6 +74,10 @@ const snapshotPayloadSchema = z
     board: z.array(boardItemDtoSchema),
     /** 花茄计数与分身信号基线 */
     signals: roomSignalsSnapshotSchema,
+    /** 最近证据卡（时间线补显；旧事件窗不回放） */
+    evidences: z.array(evidenceDtoSchema).optional(),
+    /** 待真人确认的 AI 写作提案 */
+    writeProposals: z.array(writeProposalDtoSchema).optional(),
   })
   .strict()
 
@@ -177,6 +183,20 @@ const broadcastEventSchema = z.discriminatedUnion('event', [
   envelope('decision.updated', z.object({ decisionId: z.string(), status: z.string() }).strict()),
   // 房间工作区文档增删改：客户端据此重取列表
   envelope('workspace.updated', z.object({ roomId: z.string() }).strict()),
+  // 宿主完成一轮工作区检索：证据卡上墙（不进入消息历史）
+  envelope('evidence.created', z.object({ evidence: evidenceDtoSchema }).strict()),
+  // 分身自判想写文档：只提议，等真人确认后才落盘
+  envelope('write.proposed', z.object({ proposal: writeProposalDtoSchema }).strict()),
+  envelope(
+    'write.resolved',
+    z
+      .object({
+        proposalId: z.string(),
+        status: z.enum(['confirmed', 'cancelled']),
+        docId: z.string().nullable().optional(),
+      })
+      .strict(),
+  ),
   envelope(
     'signal.updated',
     z

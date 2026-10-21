@@ -1,4 +1,4 @@
-import type { MessageDto } from '@zebby/shared'
+import type { EvidenceDto, MessageDto } from '@zebby/shared'
 import type { LucideIcon } from 'lucide-react'
 
 export type PresenceMap = Record<string, 'online' | 'offline' | 'typing' | 'reconnecting'>
@@ -19,6 +19,7 @@ export interface RoomNotice {
 export type TimelineNode =
   | { kind: 'msg'; msg: MessageDto }
   | { kind: 'notice'; notice: RoomNotice }
+  | { kind: 'evidence'; evidence: EvidenceDto }
 
 /** 右栏页签定义 */
 export interface RailTab {

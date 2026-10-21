@@ -6,6 +6,7 @@ import {
   ChevronDown,
   Cpu,
   KeyRound,
+  Lightbulb,
   LogOut,
   MessagesSquare,
   Monitor,
@@ -41,6 +42,7 @@ const NAV: NavItem[] = [
   { to: '/settings/profile', icon: UserRound, key: 'nav.profile', end: false },
   { to: '/settings/models', icon: Cpu, key: 'nav.models', end: false },
   { to: '/settings/personas', icon: Users, key: 'nav.personas', end: false },
+  { to: '/settings/skills', icon: Lightbulb, key: 'nav.skills', end: false },
   {
     to: '/admin',
     icon: ShieldCheck,

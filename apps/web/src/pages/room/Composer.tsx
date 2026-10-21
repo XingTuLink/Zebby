@@ -6,6 +6,7 @@ import {
   MessagesSquare,
   Quote as QuoteIcon,
   Reply as ReplyIcon,
+  Search,
   SendHorizontal,
   X,
 } from 'lucide-react'
@@ -40,6 +41,9 @@ export interface ComposerProps {
   showModeSwitch: boolean
   replyMode: ReplyMode
   onReplyModeChange: (mode: ReplyMode) => void
+  /** 工作区自动检索开关（房主可切换，缺省开启） */
+  autoRetrieval: boolean
+  onAutoRetrievalChange: () => void
   /** @ 弹窗候选（在席分身） */
   mentionables: Mentionable[]
   chip: ComposerChip | null
@@ -60,6 +64,8 @@ export function Composer({
   showModeSwitch,
   replyMode,
   onReplyModeChange,
+  autoRetrieval,
+  onAutoRetrievalChange,
   mentionables,
   chip,
   onCancelChip,
@@ -287,6 +293,13 @@ export function Composer({
               title={t('rooms.replyModeHint')}
             />
             <span className="text-xs text-tertiary">{t('rooms.replyModeHint')}</span>
+            <ModeButton
+              active={autoRetrieval}
+              onClick={onAutoRetrievalChange}
+              icon={<Search size={14} strokeWidth={1.5} />}
+              label={t('rooms.autoRetrieval')}
+              title={t('rooms.autoRetrievalHint')}
+            />
           </div>
         ) : null}
       </div>

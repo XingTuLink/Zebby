@@ -1,0 +1,43 @@
+import { sqliteTable, text, integer, index, primaryKey } from 'drizzle-orm/sqlite-core'
+import { workspaces } from './workspace.js'
+import { personas } from './model.js'
+
+/** 提示层技能：一份人写的说明书，发言时注入 system prompt */
+export const skills = sqliteTable(
+  'skills',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id),
+    name: text('name').notNull(),
+    description: text('description').notNull().default(''),
+    body: text('body').notNull(),
+    /** 停用后仍保留绑定关系，重新启用即恢复注入 */
+    enabled: integer('enabled', { mode: 'boolean' }).notNull().default(true),
+    /** 常驻：不分场合每轮都完整注入；否则按描述匹配命中后才展开正文 */
+    alwaysInject: integer('always_inject', { mode: 'boolean' }).notNull().default(false),
+    createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
+    updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull(),
+    archivedAt: integer('archived_at', { mode: 'timestamp_ms' }),
+  },
+  (t) => [index('skills_workspace_idx').on(t.workspaceId)],
+)
+
+/** 分身与技能的绑定：同一组合只允许一行 */
+export const personaSkills = sqliteTable(
+  'persona_skills',
+  {
+    personaId: text('persona_id')
+      .notNull()
+      .references(() => personas.id, { onDelete: 'cascade' }),
+    skillId: text('skill_id')
+      .notNull()
+      .references(() => skills.id, { onDelete: 'cascade' }),
+    createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.personaId, t.skillId] }),
+    index('persona_skills_skill_idx').on(t.skillId),
+  ],
+)

@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Cherry, Pencil, Plus, Sparkles, Tags, Trash2, Users } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -38,8 +39,10 @@ export function PersonasPage() {
   const [editing, setEditing] = useState<Persona | null>(null)
   const [creating, setCreating] = useState(false)
 
-  const invalidate = () =>
-    queryClient.invalidateQueries({ queryKey: ['personas'] })
+  const invalidate = () => {
+    void queryClient.invalidateQueries({ queryKey: ['personas'] })
+    void queryClient.invalidateQueries({ queryKey: ['persona-skills'] })
+  }
   const archive = useMutation({ mutationFn: api.archivePersona })
 
   async function handleArchive(p: Persona) {
@@ -180,6 +183,13 @@ function PersonaFormModal({
   const { t } = useTranslation()
   const tt = t as (key: string) => string
   const modelsQuery = useQuery({ queryKey: ['models'], queryFn: api.listModels })
+  const skillsQuery = useQuery({ queryKey: ['skills'], queryFn: api.listSkills })
+  // 编辑已有分身时取回已绑定技能，用于回显勾选态
+  const boundQuery = useQuery({
+    queryKey: ['persona-skills', persona?.id],
+    queryFn: () => api.listPersonaSkills(persona!.id),
+    enabled: Boolean(persona),
+  })
 
   const [form, setForm] = useState<PersonaForm>({
     modelConfigId: persona?.modelConfigId ?? '',
@@ -189,6 +199,15 @@ function PersonaFormModal({
     avatarRef: persona?.avatarRef ?? 'default:zebra-1',
   })
   const [errorKey, setErrorKey] = useState<string | null>(null)
+  const [skillIds, setSkillIds] = useState<string[]>([])
+  const skillsLoaded = useRef(false)
+
+  // 绑定关系只在首次到达时回填，避免覆盖用户已做的勾选
+  useEffect(() => {
+    if (skillsLoaded.current || !boundQuery.data) return
+    skillsLoaded.current = true
+    setSkillIds(boundQuery.data.skills.map((s) => s.id))
+  }, [boundQuery.data])
 
   useEffect(() => {
     if (!persona && !form.modelConfigId) {
@@ -216,14 +235,16 @@ function PersonaFormModal({
           avatarKind: form.avatarKind,
           avatarRef: form.avatarRef,
         })
+        await api.bindPersonaSkills(persona.id, skillIds)
       } else {
-        await api.createPersona({
+        const created = await api.createPersona({
           modelConfigId: form.modelConfigId,
           name: form.name,
           personality: form.personality,
           avatarKind: form.avatarKind,
           avatarRef: form.avatarRef,
         })
+        if (skillIds.length > 0) await api.bindPersonaSkills(created.id, skillIds)
       }
     },
     onSuccess: () => {
@@ -376,6 +397,53 @@ function PersonaFormModal({
               placeholder={t('personas.personalityPlaceholder')}
               onChange={(e) => set('personality', e.target.value)}
             />
+          </Field>
+
+          <Field label={t('personas.skills')} hint={t('personas.skillsHint')}>
+            {skillsQuery.data && skillsQuery.data.skills.length > 0 ? (
+              <div className="flex max-h-40 flex-col gap-0.5 overflow-y-auto rounded-card border border-line p-1.5">
+                {skillsQuery.data.skills.map((s) => {
+                  const checked = skillIds.includes(s.id)
+                  return (
+                    <label
+                      key={s.id}
+                      className="flex items-start gap-2 rounded-button px-1.5 py-1.5 transition-colors hover:bg-muted"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() =>
+                          setSkillIds((prev) =>
+                            checked ? prev.filter((id) => id !== s.id) : [...prev, s.id],
+                          )
+                        }
+                        className="mt-0.5 accent-[var(--color-accent)]"
+                      />
+                      <span className="min-w-0 flex-1">
+                        <span className="flex flex-wrap items-center gap-1.5 text-[13px]">
+                          {s.name}
+                          {!s.enabled ? (
+                            <Badge tone="muted">{t('common.disabled')}</Badge>
+                          ) : null}
+                        </span>
+                        {s.description ? (
+                          <span className="block truncate text-xs text-tertiary">
+                            {s.description}
+                          </span>
+                        ) : null}
+                      </span>
+                    </label>
+                  )
+                })}
+              </div>
+            ) : (
+              <div className="rounded-card border border-dashed border-line px-3 py-3 text-xs text-tertiary">
+                {t('personas.noSkills')}{' '}
+                <Link to="/settings/skills" className="text-accent hover:underline">
+                  {t('personas.manageSkills')}
+                </Link>
+              </div>
+            )}
           </Field>
 
           {errorKey ? (

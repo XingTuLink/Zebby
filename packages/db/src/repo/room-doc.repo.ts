@@ -12,6 +12,8 @@ export type NewRoomDoc = {
   title: string
   mime: string
   text: string
+  /** PDF 页码边界 JSON；非 PDF 省略 */
+  pageMap?: string | null
   uploaderId: string
   status?: 'ready' | 'failed'
 }
@@ -33,6 +35,7 @@ export class RoomDocRepository {
           title: input.title,
           mime: input.mime,
           text: input.text,
+          pageMap: input.pageMap ?? null,
           uploaderId: input.uploaderId,
           status: input.status ?? 'ready',
           createdAt: new Date(),
@@ -54,6 +57,16 @@ export class RoomDocRepository {
       .from(roomDocs)
       .where(eq(roomDocs.roomId, roomId))
       .orderBy(desc(roomDocs.pinned), asc(roomDocs.createdAt))
+      .all()
+  }
+
+  /** 全部 ready 文档：启动时校验索引完整性用 */
+  listAllReady(): RoomDocRow[] {
+    return this.db
+      .select()
+      .from(roomDocs)
+      .where(eq(roomDocs.status, 'ready'))
+      .orderBy(asc(roomDocs.roomId), asc(roomDocs.createdAt))
       .all()
   }
 

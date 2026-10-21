@@ -6,7 +6,7 @@
  * - 围栏损坏（非 JSON/校验失败）一律剥离围栏，正文降级为普通发言，绝不裸奔到读者侧。
  */
 
-export const FUNCTION_TAGS = ['zebby-fac', 'zebby-board', 'zebby-draft'] as const
+export const FUNCTION_TAGS = ['zebby-fac', 'zebby-board', 'zebby-draft', 'zebby-write'] as const
 export type FunctionTag = (typeof FUNCTION_TAGS)[number]
 
 export interface ExtractedBlock {
@@ -24,7 +24,7 @@ export function extractTrailingFunctionBlocks(raw: string): {
   blocks: ExtractedBlock[]
 } {
   // zebby 与后缀之间的短横容忍常见 Unicode 替代
-  const tagPattern = 'zebby[-\\u2010-\\u2015\\u2212\\uFF0D]?(?:fac|board|draft)'
+  const tagPattern = 'zebby[-\\u2010-\\u2015\\u2212\\uFF0D]?(?:fac|board|draft|write)'
   // body 不允许内含围栏，保证匹配在最近的闭合 ``` 收口，连续多块逐个剥离
   const fenceAtEnd = new RegExp(
     '```(' + tagPattern + ')[ \\t]*\\r?\\n((?:(?!```)[\\s\\S])*)```[ \\t]*$',
@@ -47,5 +47,6 @@ function normalizeTag(rawTag: string): FunctionTag | null {
   if (/fac$/i.test(rawTag)) return 'zebby-fac'
   if (/board$/i.test(rawTag)) return 'zebby-board'
   if (/draft$/i.test(rawTag)) return 'zebby-draft'
+  if (/write$/i.test(rawTag)) return 'zebby-write'
   return null
 }

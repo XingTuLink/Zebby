@@ -10,6 +10,7 @@ import { DEFAULT_WORKSPACE_ID, ensureDefaults, ensureOrgBootstrap } from '../src
 import { SESSION_TTL_MS, hashSessionToken, newSessionToken } from '../src/auth/session.js'
 import { buildPersonaContext } from '../src/speech/context.js'
 import { sessionCookieHeader } from './helpers/auth.js'
+import { buildDocx, buildPdf, buildScannedPdf } from './helpers/fixtures.js'
 
 let opened: OpenedDatabase | null = null
 let dbPath = ''
@@ -35,6 +36,7 @@ function setup(): { app: AppType; repos: Repositories } {
 afterEach(() => {
   opened?.close()
   opened = null
+  if (!dbPath) return
   for (const suffix of ['', '-wal', '-shm']) {
     try {
       rmSync(dbPath + suffix, { force: true })
@@ -42,10 +44,13 @@ afterEach(() => {
       // Windows 句柄延迟：忽略
     }
   }
-  try {
-    rmSync(filesDir, { recursive: true, force: true })
-  } catch {
-    // 同上
+  // 空路径会让 rmSync 删除当前工作目录，必须显式跳过
+  if (filesDir) {
+    try {
+      rmSync(filesDir, { recursive: true, force: true })
+    } catch {
+      // 同上
+    }
   }
 })
 
@@ -232,6 +237,110 @@ describe('房间工作区 · 上传与读取', () => {
   })
 })
 
+describe('房间工作区 · PDF / DOCX 解析', () => {
+  test('PDF 抽取正文，切块带上物理页码，字节按 pdf 扩展名落盘', async () => {
+    const { app, repos } = setup()
+    seedUser(repos, 'host')
+    const cookie = issueAccountCookie(repos, 'host')
+    seedSharedRoom(repos, 'room-pdf', 'host')
+
+    // 第一页塞满，确保与第二页切成不同的块
+    const pdf = buildPdf(['A'.repeat(1300), 'Page two conclusions'])
+    const res = await uploadDoc(app, 'room-pdf', cookie, 'review.pdf', pdf)
+    expect(res.status).toBe(201)
+    const body: any = await res.json()
+    expect(body.doc).toMatchObject({ mime: 'application/pdf', status: 'ready' })
+
+    const text = await (await rawDoc(app, 'room-pdf', body.doc.id, cookie)).text()
+    expect(text).toContain('Page two conclusions')
+    expect(text.length).toBeGreaterThan(1300)
+
+    const chunks = repos.docChunks.listByDoc(body.doc.id)
+    expect(chunks.length).toBeGreaterThan(1)
+    expect(chunks[0]!.pageNo).toBe(1)
+    expect(chunks[chunks.length - 1]!.pageNo).toBe(2)
+
+    expect(repos.fileAssets.get(body.doc.id)!.path.endsWith('.pdf')).toBe(true)
+  })
+
+  test('PDF 短页各自成块，不合并出跨页块', async () => {
+    const { app, repos } = setup()
+    seedUser(repos, 'host')
+    const cookie = issueAccountCookie(repos, 'host')
+    seedSharedRoom(repos, 'room-pdf2', 'host')
+
+    const res = await uploadDoc(
+      app,
+      'room-pdf2',
+      cookie,
+      'short.pdf',
+      buildPdf(['Page one intro', 'Page two decision']),
+    )
+    expect(res.status).toBe(201)
+    const body: any = await res.json()
+
+    const chunks = repos.docChunks.listByDoc(body.doc.id)
+    expect(chunks.map((chunk) => chunk.pageNo)).toEqual([1, 2])
+    expect(chunks[1]!.content).toContain('Page two decision')
+  })
+
+  test('DOCX 经 mammoth 转 Markdown 入库并按 Markdown 切块', async () => {
+    const { app, repos } = setup()
+    seedUser(repos, 'host')
+    const cookie = issueAccountCookie(repos, 'host')
+    seedSharedRoom(repos, 'room-docx', 'host')
+
+    const docx = buildDocx(['项目背景', '支付网关评审', '待办：补充压测'])
+    const res = await uploadDoc(app, 'room-docx', cookie, '评审.docx', docx)
+    expect(res.status).toBe(201)
+    const body: any = await res.json()
+    expect(body.doc.mime).toBe(
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    )
+    expect(body.doc.status).toBe('ready')
+
+    const text = await (await rawDoc(app, 'room-docx', body.doc.id, cookie)).text()
+    expect(text).toContain('项目背景')
+    expect(text).toContain('待办：补充压测')
+
+    const chunks = repos.docChunks.listByDoc(body.doc.id)
+    expect(chunks.length).toBeGreaterThan(0)
+    expect(chunks.every((chunk) => chunk.pageNo === null)).toBe(true)
+    expect(repos.fileAssets.get(body.doc.id)!.path.endsWith('.docx')).toBe(true)
+  })
+
+  test('扫描件 PDF 无文本层：保留原件并标记 failed，不产生切块', async () => {
+    const { app, repos } = setup()
+    seedUser(repos, 'host')
+    const cookie = issueAccountCookie(repos, 'host')
+    seedSharedRoom(repos, 'room-scan', 'host')
+
+    const res = await uploadDoc(app, 'room-scan', cookie, 'scan.pdf', buildScannedPdf())
+    expect(res.status).toBe(201)
+    const body: any = await res.json()
+    expect(body.doc.status).toBe('failed')
+    expect(body.doc.mime).toBe('application/pdf')
+    expect(repos.roomDocs.get(body.doc.id)!.text).toBe('')
+    expect(repos.docChunks.listByDoc(body.doc.id)).toHaveLength(0)
+    // 原件仍在，可下载
+    expect(existsSync(repos.fileAssets.get(body.doc.id)!.path)).toBe(true)
+  })
+
+  test('损坏的 PDF 返回 415 parseFailed，不落任何记录', async () => {
+    const { app, repos } = setup()
+    seedUser(repos, 'host')
+    const cookie = issueAccountCookie(repos, 'host')
+    seedSharedRoom(repos, 'room-broken', 'host')
+
+    const broken = new TextEncoder().encode('%PDF-1.4\nnot really a pdf')
+    const res = await uploadDoc(app, 'room-broken', cookie, 'broken.pdf', broken)
+    expect(res.status).toBe(415)
+    const body: any = await res.json()
+    expect(body.error.messageKey).toBe('workspace.parseFailed')
+    expect(repos.roomDocs.listByRoom('room-broken')).toHaveLength(0)
+  })
+})
+
 describe('房间工作区 · 权限', () => {
   test('访客不能上传（403），但能看列表与原文', async () => {
     const { app, repos } = setup()
@@ -295,7 +404,11 @@ describe('房间工作区 · 权限', () => {
 
 describe('房间工作区 · 背景注入', () => {
   /** 在既有仓储上建一套最小可注入的房间（自由/会议）+ 分身 */
-  function seedRoom(repos: Repositories, mode: 'free' | 'meeting') {
+  function seedRoom(
+    repos: Repositories,
+    mode: 'free' | 'meeting',
+    options: { contextBudget?: number } = {},
+  ) {
     const ws = repos.workspaces.create({ name: '本地' })
     const cfg = repos.modelConfigs.create({
       workspaceId: ws.id,
@@ -303,6 +416,7 @@ describe('房间工作区 · 背景注入', () => {
       protocol: 'ollama',
       baseUrl: 'http://127.0.0.1:11434',
       modelName: 'm',
+      contextBudget: options.contextBudget ?? null,
     })
     const room = repos.rooms.create({ workspaceId: ws.id, title: '评审室', mode, createdBy: 'local' })
     const persona = repos.personas.create({
@@ -373,7 +487,7 @@ describe('房间工作区 · 背景注入', () => {
 
   test('置顶优先且总预算封顶：超出部分截断并标注省略', () => {
     const { repos } = setup()
-    const { room, persona } = seedRoom(repos, 'free')
+    const { room, persona } = seedRoom(repos, 'free', { contextBudget: 1000 })
     // 先上传的长文不置顶，后上传的短文置顶
     repos.roomDocs.create({
       roomId: room.id,

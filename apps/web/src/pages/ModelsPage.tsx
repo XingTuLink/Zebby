@@ -37,6 +37,7 @@ interface FormState {
   priceInput: string
   priceOutput: string
   numCtx: string
+  contextBudget: string
   enabled: boolean
 }
 
@@ -49,6 +50,7 @@ const EMPTY_FORM: FormState = {
   priceInput: '0',
   priceOutput: '0',
   numCtx: '',
+  contextBudget: '',
   enabled: true,
 }
 
@@ -311,6 +313,7 @@ function ModelFormModal({
           priceInput: String(model.priceInputPerMtok),
           priceOutput: String(model.priceOutputPerMtok),
           numCtx: model.numCtx == null ? '' : String(model.numCtx),
+          contextBudget: model.contextBudget == null ? '' : String(model.contextBudget),
           enabled: model.enabled,
         }
       : EMPTY_FORM,
@@ -327,6 +330,8 @@ function ModelFormModal({
       const priceOutput = Number(form.priceOutput) || 0
       // 上下文窗口仅对 Ollama 有意义；留空/切走协议即置空，沿用 Ollama 默认
       const numCtx = form.protocol === 'ollama' && form.numCtx ? Number(form.numCtx) : null
+      // 工作区注入预算：留空跟随全局默认
+      const contextBudget = form.contextBudget ? Number(form.contextBudget) : null
       if (editing && model) {
         await api.patchModel(model.id, {
           name: form.name,
@@ -336,6 +341,7 @@ function ModelFormModal({
           priceInputPerMtok: priceInput,
           priceOutputPerMtok: priceOutput,
           numCtx,
+          contextBudget,
           enabled: form.enabled,
           ...(clearKey
             ? { apiKey: null }
@@ -353,6 +359,7 @@ function ModelFormModal({
           priceInputPerMtok: priceInput,
           priceOutputPerMtok: priceOutput,
           numCtx,
+          contextBudget,
           enabled: form.enabled,
         })
       }
@@ -500,6 +507,23 @@ function ModelFormModal({
             />
           </Field>
         ) : null}
+
+        <Field
+          label={t('models.contextBudget')}
+          htmlFor="m-budget"
+          hint={t('models.contextBudgetHint')}
+        >
+          <Input
+            id="m-budget"
+            type="number"
+            min="1"
+            step="1000"
+            dir="ltr"
+            value={form.contextBudget}
+            placeholder="16000"
+            onChange={(e) => set('contextBudget', e.target.value)}
+          />
+        </Field>
 
         <div className="flex items-center justify-between">
           <span className="text-[13px] font-medium text-secondary">

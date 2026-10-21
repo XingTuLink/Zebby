@@ -19,6 +19,7 @@ import type {
   roles,
   userRoles,
   systemSettings,
+  skills,
 } from '../schema/index.js'
 
 export type WorkspaceRow = typeof workspaces.$inferSelect
@@ -110,3 +111,7 @@ export type RolePatch = Partial<Pick<RoleRow, 'name' | 'permissionsJson'>>
 export type UserRoleRow = typeof userRoles.$inferSelect
 
 export type SystemSettingRow = typeof systemSettings.$inferSelect
+
+export type SkillRow = typeof skills.$inferSelect
+export type NewSkill = Omit<typeof skills.$inferInsert, 'id' | 'createdAt' | 'updatedAt' | 'archivedAt'>
+export type SkillPatch = Partial<Pick<SkillRow, 'name' | 'description' | 'body' | 'enabled' | 'alwaysInject'>>

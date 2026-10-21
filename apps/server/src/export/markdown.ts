@@ -89,10 +89,10 @@ export function renderRoomMinutesMarkdown(
   const drafts = decisions.filter((d) => d.status !== 'signed' && !d.archived)
 
   const out: string[] = []
-  out.push(`# ${room.title} · 议事纪要`)
+  out.push(`# ${room.title} · 会议纪要`)
   out.push('')
   out.push(`- 议题：${room.title}`)
-  out.push(`- 模式：${room.mode === 'meeting' ? '议事' : '自由讨论'}`)
+  out.push(`- 会议模式：${room.mode === 'meeting' ? '会议模式' : '自由模式'}`)
   out.push(`- 导出时间：${fmtTime(now)}`)
   out.push('')
 

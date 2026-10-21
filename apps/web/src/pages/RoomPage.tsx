@@ -13,6 +13,7 @@ import type {
   RoomMemberDto,
   SummaryBody,
   SummaryVersionDto,
+  WriteProposalDto,
 } from '@zebby/shared'
 import { api, ApiError } from '../lib/api.js'
 import { hasPermission, useAuthStatus, AUTH_QUERY_KEY } from '../lib/auth.js'
@@ -20,8 +21,10 @@ import type { HumanRefMeta } from '../components/QuoteCard.js'
 import { InviteLinksDialog } from '../components/InviteLinksDialog.js'
 import { Button, EmptyState, Modal } from '../components/ui.js'
 import { BoardPanel } from './room/BoardPanel.js'
+import { AiWriteDialog, WriteProposalDialog } from './room/AiWriteDialog.js'
 import { Composer, type ComposerChip, type Mentionable, type ReplyMode } from './room/Composer.js'
 import { DecisionsPanel } from './room/DecisionsPanel.js'
+import { EvidenceCard } from './room/EvidenceCard.js'
 import { MembersPanel } from './room/MembersPanel.js'
 import { MessageBubble } from './room/MessageBubble.js'
 import { ChainTypingRow, QueueBar, RoomHeader } from './room/RoomHeader.js'
@@ -69,6 +72,8 @@ export function RoomPage() {
     queue,
     chainTypingPersonaId,
     board,
+    evidences,
+    writeProposals,
     threadCounts,
     reactions,
     setReactions,
@@ -174,6 +179,14 @@ export function RoomPage() {
   const roomDocs: RoomDocDto[] = docsQuery.data?.docs ?? []
   const [docUploading, setDocUploading] = useState(false)
   const [docPreview, setDocPreview] = useState<DocPreview | null>(null)
+  // AI 写作：真人指令弹窗 + 待确认提案
+  const [aiWriteOpen, setAiWriteOpen] = useState(false)
+  const [aiWriteBusy, setAiWriteBusy] = useState(false)
+  const [aiWriteError, setAiWriteError] = useState<string | null>(null)
+  const [proposalBusy, setProposalBusy] = useState(false)
+  const [proposalError, setProposalError] = useState<string | null>(null)
+  /** 用户关掉提案弹窗后先不打扰；提案仍在待确认列表中 */
+  const [proposalDismissed, setProposalDismissed] = useState<string | null>(null)
 
   // 预算用量轮询：open 房间每 20s 拉一次收尾条件（含 token/费用用量）
   const closeCriteriaQuery = useQuery({
@@ -268,14 +281,55 @@ export function RoomPage() {
   const threadScrollRef = useRef<HTMLDivElement>(null)
   const timeline = useMemo(() => messages.filter((m) => !m.threadRootId), [messages])
   const lastTimeline = timeline[timeline.length - 1]
-  /** 根消息与进出贴条按时间交错 */
+  /** 证据卡默认收起；点正文角标时自动展开并定位 */
+  const [expandedEvidences, setExpandedEvidences] = useState<Set<string>>(new Set())
+  const [evidenceFocus, setEvidenceFocus] = useState<{ id: string; index: number } | null>(null)
+  const toggleEvidence = useCallback((id: string) => {
+    setExpandedEvidences((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }, [])
+  const focusEvidence = useCallback((id: string, index: number) => {
+    setExpandedEvidences((prev) => new Set(prev).add(id))
+    setEvidenceFocus({ id, index })
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        document
+          .getElementById(`evidence-${id}-item-${index}`)
+          ?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+      }),
+    )
+  }, [])
+
+  /** 根消息、进出贴条与证据卡按时间交错；证据卡紧随触发它的真人消息 */
   const timelineItems = useMemo(() => {
     const items: Array<{ at: number; key: string; node: TimelineNode }> = [
       ...timeline.map((m) => ({ at: m.createdAt, key: `m-${m.id}`, node: { kind: 'msg' as const, msg: m } })),
       ...notices.map((n) => ({ at: n.at, key: `n-${n.key}`, node: { kind: 'notice' as const, notice: n } })),
+      ...evidences.map((e) => ({
+        at: (messageById.get(e.triggerMessageId)?.createdAt ?? e.createdAt) + 1,
+        key: `e-${e.id}`,
+        node: { kind: 'evidence' as const, evidence: e },
+      })),
     ]
     return items.sort((a, b) => a.at - b.at || (a.key < b.key ? -1 : 1))
-  }, [timeline, notices])
+  }, [timeline, notices, evidences, messageById])
+
+  /** 一条分身发言对应的证据卡：触发消息不晚于该发言的最近一张 */
+  const evidenceForMessage = useCallback(
+    (m: MessageDto) => {
+      let found: (typeof evidences)[number] | undefined
+      for (const e of evidences) {
+        const trigger = messageById.get(e.triggerMessageId)
+        if (trigger && trigger.createdAt <= m.createdAt) found = e
+      }
+      return found
+    },
+    [evidences, messageById],
+  )
   useEffect(() => {
     const el = timelineRef.current
     if (el) el.scrollTop = el.scrollHeight
@@ -444,6 +498,19 @@ export function RoomPage() {
     }
   }
 
+  // 工作区自动检索：只切开关，预算仍由模型配置决定
+  async function handleAutoRetrievalChange() {
+    if (!roomId || !room) return
+    try {
+      const detail = await api.patchRoom(roomId, {
+        settings: { autoRetrieval: room.settings.autoRetrieval === false },
+      })
+      setRoom(detail.room)
+    } catch (err) {
+      flashError(err instanceof ApiError ? err.messageKey : 'error.generic')
+    }
+  }
+
   async function handleCreateBoard() {
     if (!roomId) return
     const content = boardDraft.trim()
@@ -461,8 +528,9 @@ export function RoomPage() {
     if (!roomId) return
     setDocUploading(true)
     try {
-      await api.uploadRoomDoc(roomId, file)
+      const { doc } = await api.uploadRoomDoc(roomId, file)
       await queryClient.invalidateQueries({ queryKey: ['room-docs', roomId] })
+      if (doc.status === 'failed') flashError('rooms.workspaceScanned')
     } catch (err) {
       flashError(err instanceof ApiError ? err.messageKey : 'error.generic')
     } finally {
@@ -497,6 +565,50 @@ export function RoomPage() {
       setDocPreview({ title: doc.title, text: await api.getRoomDocRaw(roomId, doc.id) })
     } catch (err) {
       flashError(err instanceof ApiError ? err.messageKey : 'error.generic')
+    }
+  }
+
+  /** 真人指令写作：写作席位生成后直接落盘，无需二次确认 */
+  async function handleAiWrite(instruction: string) {
+    if (!roomId) return
+    setAiWriteBusy(true)
+    setAiWriteError(null)
+    try {
+      await api.aiWriteRoomDoc(roomId, { instruction })
+      await queryClient.invalidateQueries({ queryKey: ['room-docs', roomId] })
+      setAiWriteOpen(false)
+    } catch (err) {
+      setAiWriteError(err instanceof ApiError ? err.messageKey : 'error.generic')
+    } finally {
+      setAiWriteBusy(false)
+    }
+  }
+
+  /** 分身自判写作：只有房主确认后才真正写入工作区 */
+  async function confirmWriteProposal(proposal: WriteProposalDto) {
+    if (!roomId) return
+    setProposalBusy(true)
+    setProposalError(null)
+    try {
+      await api.confirmWriteProposal(roomId, proposal.id)
+      await queryClient.invalidateQueries({ queryKey: ['room-docs', roomId] })
+    } catch (err) {
+      setProposalError(err instanceof ApiError ? err.messageKey : 'error.generic')
+    } finally {
+      setProposalBusy(false)
+    }
+  }
+
+  async function cancelWriteProposal(proposal: WriteProposalDto) {
+    if (!roomId) return
+    setProposalBusy(true)
+    setProposalError(null)
+    try {
+      await api.cancelWriteProposal(roomId, proposal.id)
+    } catch (err) {
+      setProposalError(err instanceof ApiError ? err.messageKey : 'error.generic')
+    } finally {
+      setProposalBusy(false)
     }
   }
 
@@ -716,6 +828,16 @@ export function RoomPage() {
   /* ------------------------------- 派生数据 ------------------------------- */
 
   const personaMembers = members.filter((m) => m.memberKind === 'persona' && m.personaId)
+  /** 写作执行席位：起草人 → 书记 → 主持人，至少配置一个才开放写作入口 */
+  const hasWriterSeat = personaMembers.some(
+    (m) => m.seatRole === 'draftsperson' || m.seatRole === 'clerk' || m.seatRole === 'facilitator',
+  )
+  const canAiWrite =
+    isMeetingRoom && !isVisitor && !isClosed && Boolean(auth?.user) && hasWriterSeat
+  /** 分身自判提案：仅房主看到确认弹窗，关掉后不再打扰 */
+  const pendingProposal = isHost
+    ? (writeProposals.find((p) => p.id !== proposalDismissed) ?? null)
+    : null
   const humanMember = members.find((m) => m.memberKind === 'human')
   const speakNames = queue.speak
     .map((pid) => personaMembers.find((m) => m.personaId === pid)?.displayName)
@@ -896,6 +1018,20 @@ export function RoomPage() {
           ) : (
             <div className="mx-auto flex max-w-3xl flex-col gap-4">
               {timelineItems.map((item) => {
+                if (item.node.kind === 'evidence') {
+                  const evidence = item.node.evidence
+                  return (
+                    <EvidenceCard
+                      key={item.key}
+                      evidence={evidence}
+                      expanded={
+                        expandedEvidences.has(evidence.id) || evidenceFocus?.id === evidence.id
+                      }
+                      focusIndex={evidenceFocus?.id === evidence.id ? evidenceFocus.index : null}
+                      onToggle={() => toggleEvidence(evidence.id)}
+                    />
+                  )
+                }
                 if (item.node.kind === 'notice') {
                   return (
                     <div key={item.key} className="flex flex-col items-center gap-1">
@@ -917,6 +1053,11 @@ export function RoomPage() {
                   )
                 }
                 const m: MessageDto = item.node.msg
+                // 只有分身已完成的发言才挂角标，真人原话保持原样
+                const citedEvidence =
+                  m.senderKind === 'persona' && m.status === 'done'
+                    ? evidenceForMessage(m)
+                    : undefined
                 return (
                   <MessageBubble
                     key={item.key}
@@ -946,6 +1087,11 @@ export function RoomPage() {
                     reactionCounts={reactions[m.id]}
                     onSendReaction={(kind) => sendReaction(m.id, kind)}
                     isOwn={isOwnMessage(m, selfIdentity)}
+                    onCite={
+                      citedEvidence
+                        ? (index) => focusEvidence(citedEvidence.id, index)
+                        : undefined
+                    }
                   />
                 )
               })}
@@ -976,6 +1122,8 @@ export function RoomPage() {
           showModeSwitch={!isMeetingRoom && isHost && !isClosed && personaMembers.length > 0}
           replyMode={replyMode}
           onReplyModeChange={(mode) => void handleReplyModeChange(mode)}
+          autoRetrieval={room.settings.autoRetrieval !== false}
+          onAutoRetrievalChange={() => void handleAutoRetrievalChange()}
           mentionables={mentionables}
           chip={composerChip}
           onCancelChip={() => {
@@ -1014,6 +1162,14 @@ export function RoomPage() {
                 onDelete={(doc) => void deleteDoc(doc)}
                 onView={(doc) => void viewDoc(doc)}
                 onClosePreview={() => setDocPreview(null)}
+                onAiWrite={
+                  canAiWrite
+                    ? () => {
+                        setAiWriteError(null)
+                        setAiWriteOpen(true)
+                      }
+                    : undefined
+                }
               />
             ),
             board: (
@@ -1152,6 +1308,27 @@ export function RoomPage() {
           onSubmit={(password) => void submitRoomPasswordChange(password)}
         />
       ) : null}
+      {/* 真人指令写作：写作席位生成后直接写入工作区 */}
+      <AiWriteDialog
+        open={aiWriteOpen}
+        busy={aiWriteBusy}
+        errorKey={aiWriteError}
+        onClose={() => setAiWriteOpen(false)}
+        onSubmit={(instruction) => void handleAiWrite(instruction)}
+      />
+
+      {/* 分身自判写作提案：房主确认后才落盘 */}
+      <WriteProposalDialog
+        proposal={pendingProposal}
+        busy={proposalBusy}
+        errorKey={proposalError}
+        onClose={() => {
+          if (pendingProposal) setProposalDismissed(pendingProposal.id)
+        }}
+        onConfirm={(proposal) => void confirmWriteProposal(proposal)}
+        onCancel={(proposal) => void cancelWriteProposal(proposal)}
+      />
+
       {/* 房主移出真人席位：二次确认，避免误触 */}
       <Modal
         open={kickTarget !== null}

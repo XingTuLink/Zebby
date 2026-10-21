@@ -11,7 +11,14 @@ import {
 import { RoomSessionManager, type RoomEventSink } from '../session/room-session.js'
 import { SESSION_COOKIE, parseCookie, resolveSession } from '../auth/session.js'
 import { canSeeRoom, roomUnlocked } from '../domain/access.js'
-import { toBoardItemDto, toMessageDto, toRoomDto, toRoomMemberDto } from '../serializers.js'
+import {
+  toBoardItemDto,
+  toEvidenceDto,
+  toMessageDto,
+  toRoomDto,
+  toRoomMemberDto,
+  toWriteProposalDto,
+} from '../serializers.js'
 
 /** 连接归属的会话身份：账号会话按 user 认席位，访客会话按席位直认 */
 interface WsIdentity {
@@ -227,6 +234,12 @@ export class RoomHub {
               members.map((m) => m.personaId).filter((id): id is string => Boolean(id)),
             ),
           },
+          evidences: this.repos.roomEvidences
+            .listByRoom(roomId, SNAPSHOT_LIMIT)
+            .map(toEvidenceDto),
+          writeProposals: this.repos.roomWriteProposals
+            .listPendingByRoom(roomId)
+            .map(toWriteProposalDto),
         },
       })
     }

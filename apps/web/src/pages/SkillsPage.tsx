@@ -1,0 +1,307 @@
+import { useRef, useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Lightbulb, Pencil, Plus, Trash2, Upload } from 'lucide-react'
+import { useTranslation } from 'react-i18next'
+import type { SkillDto } from '@zebby/shared'
+import { SKILL_BODY_MAX, SKILL_DESCRIPTION_MAX, SKILL_NAME_MAX } from '@zebby/shared'
+import { api, ApiError } from '../lib/api.js'
+import {
+  Badge,
+  Button,
+  Card,
+  EmptyState,
+  Field,
+  Input,
+  Modal,
+  Spinner,
+  TextArea,
+  Toggle,
+} from '../components/ui.js'
+import { PageHeader } from '../App.js'
+
+function errKeyOf(e: unknown): string {
+  return e instanceof ApiError ? e.messageKey : 'error.generic'
+}
+
+export function SkillsPage() {
+  const { t } = useTranslation()
+  const tt = t as (key: string, options?: Record<string, unknown>) => string
+  const queryClient = useQueryClient()
+  const skillsQuery = useQuery({ queryKey: ['skills'], queryFn: api.listSkills })
+
+  const [editing, setEditing] = useState<SkillDto | null>(null)
+  const [creating, setCreating] = useState(false)
+  const fileRef = useRef<HTMLInputElement | null>(null)
+
+  const invalidate = () => queryClient.invalidateQueries({ queryKey: ['skills'] })
+  const archive = useMutation({ mutationFn: api.archiveSkill })
+  const importSkill = useMutation({
+    mutationFn: async (file: File) =>
+      api.importSkill({ fileName: file.name, content: await file.text() }),
+    onSuccess: invalidate,
+    onError: (e) => window.alert(tt(errKeyOf(e))),
+  })
+  const toggle = useMutation({
+    mutationFn: ({ id, enabled }: { id: string; enabled: boolean }) =>
+      api.patchSkill(id, { enabled }),
+    onSuccess: invalidate,
+  })
+
+  async function handleArchive(s: SkillDto) {
+    if (!window.confirm(tt('skills.deleteConfirm', { name: s.name }))) return
+    try {
+      await archive.mutateAsync(s.id)
+      await invalidate()
+    } catch (e) {
+      window.alert(tt(errKeyOf(e)))
+    }
+  }
+
+  const skills = skillsQuery.data?.skills ?? []
+
+  return (
+    <>
+      <PageHeader
+        title={t('skills.title')}
+        subtitle={t('skills.subtitle')}
+        action={
+          <div className="flex items-center gap-2">
+            <Button
+              variant="secondary"
+              onClick={() => fileRef.current?.click()}
+              disabled={importSkill.isPending}
+            >
+              {importSkill.isPending ? <Spinner /> : <Upload size={15} strokeWidth={1.5} />}
+              {t('skills.import')}
+            </Button>
+            <Button onClick={() => setCreating(true)}>
+              <Plus size={15} strokeWidth={1.5} />
+              {t('skills.add')}
+            </Button>
+          </div>
+        }
+      />
+
+      <input
+        ref={fileRef}
+        type="file"
+        accept=".md,text/markdown,text/plain"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0]
+          // 允许重复选择同一文件
+          e.target.value = ''
+          if (file) importSkill.mutate(file)
+        }}
+      />
+
+      {skillsQuery.isLoading ? (
+        <div className="flex justify-center py-24 text-secondary">
+          <Spinner />
+        </div>
+      ) : skills.length > 0 ? (
+        <div className="flex flex-col gap-3">
+          {skills.map((s) => (
+            <Card key={s.id} className="p-4">
+              <div className="flex items-start gap-4">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-card bg-accent-soft text-accent">
+                  <Lightbulb size={18} strokeWidth={1.5} />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="truncate font-medium">{s.name}</span>
+                    {s.alwaysInject ? <Badge tone="accent">{t('skills.alwaysInject')}</Badge> : null}
+                    {!s.enabled ? <Badge tone="muted">{t('common.disabled')}</Badge> : null}
+                  </div>
+                  {s.description ? (
+                    <div className="mt-0.5 truncate text-xs text-tertiary">{s.description}</div>
+                  ) : null}
+                  <p className="mt-1 line-clamp-2 whitespace-pre-line text-xs text-secondary">
+                    {s.body}
+                  </p>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <Toggle
+                    checked={s.enabled}
+                    onChange={(next) => toggle.mutate({ id: s.id, enabled: next })}
+                    label={t('skills.enabled')}
+                  />
+                  <Button
+                    variant="ghost"
+                    className="px-2"
+                    onClick={() => setEditing(s)}
+                    aria-label={t('common.edit')}
+                  >
+                    <Pencil size={15} strokeWidth={1.5} />
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    className="px-2 text-danger hover:text-danger"
+                    onClick={() => void handleArchive(s)}
+                    aria-label={t('common.delete')}
+                  >
+                    <Trash2 size={15} strokeWidth={1.5} />
+                  </Button>
+                </div>
+              </div>
+            </Card>
+          ))}
+        </div>
+      ) : (
+        <EmptyState
+          icon={<Lightbulb size={28} strokeWidth={1.5} />}
+          text={t('skills.empty')}
+          action={
+            <Button onClick={() => setCreating(true)}>
+              <Plus size={15} strokeWidth={1.5} />
+              {t('skills.add')}
+            </Button>
+          }
+        />
+      )}
+
+      <p className="mt-5 text-xs text-tertiary">{t('skills.note')}</p>
+
+      {creating ? (
+        <SkillFormModal
+          title={t('skills.new')}
+          onClose={() => setCreating(false)}
+          onSaved={() => {
+            setCreating(false)
+            void invalidate()
+          }}
+        />
+      ) : null}
+      {editing ? (
+        <SkillFormModal
+          title={t('skills.edit')}
+          skill={editing}
+          onClose={() => setEditing(null)}
+          onSaved={() => {
+            setEditing(null)
+            void invalidate()
+          }}
+        />
+      ) : null}
+    </>
+  )
+}
+
+function SkillFormModal({
+  title,
+  skill,
+  onClose,
+  onSaved,
+}: {
+  title: string
+  skill?: SkillDto
+  onClose: () => void
+  onSaved: () => void
+}) {
+  const { t } = useTranslation()
+  const tt = t as (key: string) => string
+  const [name, setName] = useState(skill?.name ?? '')
+  const [description, setDescription] = useState(skill?.description ?? '')
+  const [body, setBody] = useState(skill?.body ?? '')
+  const [enabled, setEnabled] = useState(skill?.enabled ?? true)
+  const [alwaysInject, setAlwaysInject] = useState(skill?.alwaysInject ?? false)
+  const [errorKey, setErrorKey] = useState<string | null>(null)
+
+  const save = useMutation({
+    mutationFn: async () => {
+      if (!name.trim() || !body.trim()) {
+        setErrorKey('error.badRequest')
+        return
+      }
+      if (skill) {
+        await api.patchSkill(skill.id, { name, description, body, enabled, alwaysInject })
+      } else {
+        await api.createSkill({ name, description, body, enabled, alwaysInject })
+      }
+    },
+    onSuccess: onSaved,
+    onError: (e) => setErrorKey(errKeyOf(e)),
+  })
+
+  return (
+    <Modal
+      open
+      wide
+      title={title}
+      onClose={onClose}
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose}>
+            {t('common.cancel')}
+          </Button>
+          <Button onClick={() => save.mutate()} disabled={save.isPending}>
+            {save.isPending ? <Spinner /> : null}
+            {t('common.save')}
+          </Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-4">
+        <Field label={t('skills.name')} required htmlFor="s-name">
+          <Input
+            id="s-name"
+            value={name}
+            maxLength={SKILL_NAME_MAX}
+            placeholder={t('skills.namePlaceholder')}
+            onChange={(e) => setName(e.target.value)}
+          />
+        </Field>
+
+        <Field label={t('skills.description')} htmlFor="s-desc" hint={t('skills.descriptionHint')}>
+          <Input
+            id="s-desc"
+            value={description}
+            maxLength={SKILL_DESCRIPTION_MAX}
+            placeholder={t('skills.descriptionPlaceholder')}
+            onChange={(e) => setDescription(e.target.value)}
+          />
+        </Field>
+
+        <Field
+          label={t('skills.body')}
+          required
+          htmlFor="s-body"
+          hint={t('skills.bodyHint')}
+        >
+          <TextArea
+            id="s-body"
+            rows={10}
+            maxLength={SKILL_BODY_MAX}
+            value={body}
+            placeholder={t('skills.bodyPlaceholder')}
+            onChange={(e) => setBody(e.target.value)}
+          />
+          <span className="self-end text-xs text-tertiary">
+            {body.length} / {SKILL_BODY_MAX}
+          </span>
+        </Field>
+
+        <div className="flex items-center justify-between">
+          <span className="text-[13px] font-medium text-secondary">{t('skills.enabled')}</span>
+          <Toggle checked={enabled} onChange={setEnabled} label={t('skills.enabled')} />
+        </div>
+
+        <div>
+          <div className="flex items-center justify-between">
+            <span className="text-[13px] font-medium text-secondary">
+              {t('skills.alwaysInject')}
+            </span>
+            <Toggle
+              checked={alwaysInject}
+              onChange={setAlwaysInject}
+              label={t('skills.alwaysInject')}
+            />
+          </div>
+          <p className="mt-1 text-xs text-tertiary">{t('skills.alwaysInjectHint')}</p>
+        </div>
+
+        {errorKey ? <span className="text-[13px] text-danger">{tt(errorKey)}</span> : null}
+      </div>
+    </Modal>
+  )
+}

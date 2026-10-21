@@ -1,10 +1,11 @@
 import { readFileSync, unlinkSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { Hono } from 'hono'
+import { Hono, type Context } from 'hono'
 import type { ContentfulStatusCode } from 'hono/utils/http-status'
 import {
   HISTORY_LIMIT_DEFAULT,
   PROTOCOL_VERSION,
+  aiWriteRequestSchema,
   avatarAssetSchema,
   boardCreateRequestSchema,
   boardPatchRequestSchema,
@@ -25,6 +26,7 @@ import {
   personaRefineSchema,
   personaPatchSchema,
   personaSignalsResponseSchema,
+  personaSkillBindRequestSchema,
   profileUpdateSchema,
   reactionCreateRequestSchema,
   reactionKindQuerySchema,
@@ -33,12 +35,18 @@ import {
   roomDocPatchRequestSchema,
   roomDocUploadResponseSchema,
   ROOM_DOC_MAX_BYTES,
+  ROOM_DOC_MAX_BYTES_BINARY,
   ROOM_DOC_MAX_COUNT,
   ROOM_DOC_TITLE_MAX,
   roomMemberSeatPatchSchema,
   roomPatchSchema,
   roomPasswordVerifySchema,
   roomDetailDtoSchema,
+  skillCreateSchema,
+  skillImportRequestSchema,
+  skillListResponseSchema,
+  skillPatchSchema,
+  SKILL_BODY_MAX,
   summaryManualEditRequestSchema,
   tagCreateRequestSchema,
   type MessageRef,
@@ -84,7 +92,22 @@ import {
   resolveRoomActor,
   visitorRoomScope,
 } from './domain/access.js'
+import { indexRoomDoc } from './domain/doc-index.js'
+import {
+  DOCX_MIME,
+  EmptyDocumentError,
+  PDF_MIME,
+  parseDocx,
+  parsePdf,
+  sniffBinaryDoc,
+} from './domain/doc-parse.js'
+import {
+  deriveAiWriteTarget,
+  persistAiDocument,
+  type AiWriteError,
+} from './domain/ai-write.js'
 import { isAbusiveTag, normalizeTagText, selectTopTags, tagKeyOf } from './domain/signal-rules.js'
+import { parseSkillMarkdown } from './domain/skill-markdown.js'
 import { renderRoomMinutesMarkdown } from './export/markdown.js'
 import {
   toBoardItemDto,
@@ -98,12 +121,14 @@ import {
   toRoomMemberDto,
   toRoomDocDto,
   toRoomSummaryDto,
+  toSkillDto,
   toSummaryVersionDto,
   parseRoomSettingsJson,
 } from './serializers.js'
 import type { RoomSessionManager } from './session/room-session.js'
 import type { InvokeService, InvokeTarget } from './speech/invoke.js'
 import { PersonalityRefiner, RefinerError } from './speech/refine-personality.js'
+import { AiWriteService } from './speech/ai-writer.js'
 import type { SummaryService } from './speech/summarize.js'
 import type { DraftService } from './speech/decision.js'
 import { evaluateCloseCriteria } from './speech/close-criteria.js'
@@ -126,6 +151,8 @@ export interface AppDeps {
   drafter?: DraftService
   /** 性格优化表达服务；缺省时内部用默认 fetch 构造 */
   refiner?: PersonalityRefiner
+  /** AI 写作生成服务；缺省时内部用默认 fetch 构造 */
+  aiWriter?: AiWriteService
 }
 
 export type AppType = Hono<{ Variables: AuthVariables }>
@@ -137,8 +164,9 @@ function isPublicApiPath(path: string): boolean {
   )
 }
 
-export function createApp({ repos, cipher, avatarsDir, manager, kickConnections, invoker, summarizer, drafter, refiner, roomFilesDir }: AppDeps): AppType {
+export function createApp({ repos, cipher, avatarsDir, manager, kickConnections, invoker, summarizer, drafter, refiner, aiWriter, roomFilesDir }: AppDeps): AppType {
   const personalityRefiner = refiner ?? new PersonalityRefiner(repos, cipher)
+  const aiWriterService = aiWriter ?? new AiWriteService(repos, cipher)
   /** 工作区文档落盘根目录：默认与头像同级的 data/files */
   const docsDir = roomFilesDir ?? dirname(avatarsDir)
   const app = new Hono<{ Variables: AuthVariables }>()
@@ -187,6 +215,8 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
   app.use('/api/model-configs/*', accountOnly())
   app.use('/api/personas', accountOnly())
   app.use('/api/personas/*', accountOnly())
+  app.use('/api/skills', accountOnly())
+  app.use('/api/skills/*', accountOnly())
   // 部门简表仅供账号会话（建房归属选择等）
   app.use('/api/departments', accountOnly())
   // 访客会话只能访问自己绑定的房间
@@ -263,6 +293,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
         priceInputPerMtok: d.priceInputPerMtok,
         priceOutputPerMtok: d.priceOutputPerMtok,
         numCtx: d.numCtx ?? null,
+        contextBudget: d.contextBudget ?? null,
         enabled: d.enabled,
         isDefault: makeDefault,
       })
@@ -293,6 +324,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
       ...(d.priceInputPerMtok !== undefined ? { priceInputPerMtok: d.priceInputPerMtok } : {}),
       ...(d.priceOutputPerMtok !== undefined ? { priceOutputPerMtok: d.priceOutputPerMtok } : {}),
       ...(d.numCtx !== undefined ? { numCtx: d.numCtx } : {}),
+      ...(d.contextBudget !== undefined ? { contextBudget: d.contextBudget } : {}),
       ...(d.enabled !== undefined ? { enabled: d.enabled } : {}),
       // false 只清本行；true 在事务段统一处理（需连带清除其余配置）
       ...(d.isDefault === false ? { isDefault: false } : {}),
@@ -497,6 +529,105 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     const revoked = repos.signals.revokeTag(personaId, c.req.param('tagId'), requireUserId(c))
     if (!revoked) return errorEnvelope(c, 404, 'not_found', 'error.notFound')
     return c.json(personaSignalsPayload(personaId, requireUserId(c)))
+  })
+
+  /* ---------------------------------- 技能 ---------------------------------- */
+
+  /** 分身已绑定的技能：按技能库创建顺序返回，含停用项以便编辑页回显勾选态 */
+  const boundSkillsPayload = (personaId: string) => {
+    const bound = new Set(repos.skills.listIdsForPersona(personaId))
+    return skillListResponseSchema.parse({
+      skills: repos.skills
+        .list(DEFAULT_WORKSPACE_ID)
+        .filter((row) => bound.has(row.id))
+        .map(toSkillDto),
+    })
+  }
+
+  app.get('/api/skills', (c) =>
+    c.json(
+      skillListResponseSchema.parse({
+        skills: repos.skills.list(DEFAULT_WORKSPACE_ID).map(toSkillDto),
+      }),
+    ),
+  )
+
+  app.post('/api/skills', async (c) => {
+    const parsed = skillCreateSchema.safeParse(await readJson(c))
+    if (!parsed.success) {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
+    }
+    const row = repos.skills.create({ workspaceId: DEFAULT_WORKSPACE_ID, ...parsed.data })
+    return c.json(toSkillDto(row), 201)
+  })
+
+  app.post('/api/skills/import', async (c) => {
+    const parsed = skillImportRequestSchema.safeParse(await readJson(c))
+    if (!parsed.success) {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
+    }
+    const doc = parseSkillMarkdown(parsed.data)
+    if (!doc.name || !doc.body) {
+      return errorEnvelope(c, 400, 'skill_import_empty', 'skill.importEmpty')
+    }
+    if (doc.body.length > SKILL_BODY_MAX) {
+      return errorEnvelope(c, 400, 'skill_too_large', 'skill.tooLarge')
+    }
+    const row = repos.skills.create({
+      workspaceId: DEFAULT_WORKSPACE_ID,
+      name: doc.name,
+      description: doc.description,
+      body: doc.body,
+    })
+    return c.json(toSkillDto(row), 201)
+  })
+
+  app.patch('/api/skills/:id', async (c) => {
+    const parsed = skillPatchSchema.safeParse(await readJson(c))
+    if (!parsed.success) {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
+    }
+    const current = repos.skills.get(c.req.param('id'))
+    if (!current || current.archivedAt) {
+      return errorEnvelope(c, 404, 'not_found', 'error.notFound')
+    }
+    // 空更新体不写库，直接回当前行
+    if (Object.keys(parsed.data).length === 0) return c.json(toSkillDto(current))
+    return c.json(toSkillDto(repos.skills.update(current.id, parsed.data)!))
+  })
+
+  app.delete('/api/skills/:id', (c) => {
+    // 归档而非物理删除：分身绑定关系保留，恢复后无需重新勾选
+    const row = repos.skills.get(c.req.param('id'))
+    if (!row) return errorEnvelope(c, 404, 'not_found', 'error.notFound')
+    if (!row.archivedAt) repos.skills.archive(row.id)
+    return c.body(null, 204)
+  })
+
+  app.get('/api/personas/:id/skills', (c) => {
+    if (!repos.personas.get(c.req.param('id'))) {
+      return errorEnvelope(c, 404, 'not_found', 'error.notFound')
+    }
+    return c.json(boundSkillsPayload(c.req.param('id')))
+  })
+
+  // 全覆盖式绑定：请求体即分身的完整技能集合，空数组解除全部绑定
+  app.put('/api/personas/:id/skills', async (c) => {
+    const personaId = c.req.param('id')
+    if (!repos.personas.get(personaId)) {
+      return errorEnvelope(c, 404, 'not_found', 'error.notFound')
+    }
+    const parsed = personaSkillBindRequestSchema.safeParse(await readJson(c))
+    if (!parsed.success) {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
+    }
+    const skillIds = [...new Set(parsed.data.skillIds)]
+    const available = new Set(repos.skills.list(DEFAULT_WORKSPACE_ID).map((row) => row.id))
+    if (skillIds.some((id) => !available.has(id))) {
+      return errorEnvelope(c, 400, 'skill_unavailable', 'skill.unavailable')
+    }
+    repos.skills.setForPersona(personaId, skillIds)
+    return c.json(boundSkillsPayload(personaId))
   })
 
   /* --------------------------------- 部门 --------------------------------- */
@@ -1031,7 +1162,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     return c.json(roomDocListResponseSchema.parse({ docs }))
   })
 
-  // 上传：仅登录账号；按内容判定为纯文本后字节落盘、正文入库
+  // 上传：仅登录账号；txt/md 原样入库，PDF/DOCX 抽取正文后入库
   app.post('/api/rooms/:id/docs', async (c) => {
     const room = requireRoom(c.req.param('id'))
     const user = requireAccountUser(c)
@@ -1045,27 +1176,70 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     if (!(file instanceof File)) {
       return errorEnvelope(c, 400, 'bad_request', 'error.badRequest')
     }
-    if (file.size > ROOM_DOC_MAX_BYTES) {
+    if (file.size > ROOM_DOC_MAX_BYTES_BINARY) {
       return errorEnvelope(c, 413, 'payload_too_large', 'workspace.tooLarge')
     }
     if (repos.roomDocs.countByRoom(room.id) >= ROOM_DOC_MAX_COUNT) {
       return errorEnvelope(c, 409, 'doc_limit_reached', 'workspace.limitReached')
     }
+
     const bytes = new Uint8Array(await file.arrayBuffer())
-    const parsed = parseTextDoc(bytes, file.name)
-    if (!parsed) {
-      return errorEnvelope(c, 415, 'unsupported_media_type', 'workspace.notText')
+    const binary = sniffBinaryDoc(bytes, file.name)
+    if (!binary && file.size > ROOM_DOC_MAX_BYTES) {
+      return errorEnvelope(c, 413, 'payload_too_large', 'workspace.tooLarge')
     }
+
+    let ext: 'txt' | 'md' | 'pdf' | 'docx'
+    let mime: string
+    let text = ''
+    let pageMap: string | null = null
+    let status: 'ready' | 'failed' = 'ready'
+
+    if (binary === 'pdf') {
+      ext = 'pdf'
+      mime = PDF_MIME
+      try {
+        const parsed = await parsePdf(bytes)
+        text = parsed.text
+        pageMap = JSON.stringify(parsed.pageMap)
+      } catch (err) {
+        if (!(err instanceof EmptyDocumentError)) {
+          return errorEnvelope(c, 415, 'unsupported_media_type', 'workspace.parseFailed')
+        }
+        // 扫描件没有文本层：保留原件但标记失败，避免被当作可用背景注入
+        status = 'failed'
+      }
+    } else if (binary === 'docx') {
+      ext = 'docx'
+      mime = DOCX_MIME
+      try {
+        text = (await parseDocx(bytes)).text
+      } catch (err) {
+        if (!(err instanceof EmptyDocumentError)) {
+          return errorEnvelope(c, 415, 'unsupported_media_type', 'workspace.parseFailed')
+        }
+        status = 'failed'
+      }
+    } else {
+      const parsed = parseTextDoc(bytes, file.name)
+      if (!parsed) {
+        return errorEnvelope(c, 415, 'unsupported_media_type', 'workspace.notText')
+      }
+      ext = parsed.ext
+      mime = parsed.mime
+      text = parsed.text
+    }
+
     const title = sanitizeDocTitle(file.name)
     const asset = repos.fileAssets.create({
       workspaceId: room.workspaceId,
       roomId: room.id,
       path: '',
-      kind: `doc/${parsed.ext}`,
+      kind: `doc/${ext}`,
       size: bytes.length,
       sha256: sha256Hex(bytes),
     })
-    const path = saveRoomDocFile(docsDir, room.id, asset.id, bytes, parsed.ext)
+    const path = saveRoomDocFile(docsDir, room.id, asset.id, bytes, ext)
     repos.fileAssets.updatePath(asset.id, path)
     // 文档 id 与资产 id 对齐，磁盘文件名形如 {docId}.{ext}
     const doc = repos.roomDocs.create({
@@ -1073,10 +1247,13 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
       roomId: room.id,
       assetId: asset.id,
       title,
-      mime: parsed.mime,
-      text: parsed.text,
+      mime,
+      text,
+      pageMap,
       uploaderId: user.id,
+      status,
     })
+    if (status === 'ready') indexRoomDoc(repos, doc)
     emitWorkspaceUpdated(room.id)
     return c.json(roomDocUploadResponseSchema.parse({ doc: toRoomDocDto(repos, doc) }), 201)
   })
@@ -1129,6 +1306,123 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
       }
     }
     emitWorkspaceUpdated(room.id)
+    return c.body(null, 204)
+  })
+
+  /* ------------------------------- AI 写作 ------------------------------- */
+
+  const aiWriteFailure = (c: Context, error: AiWriteError) => {
+    switch (error) {
+      case 'invalid_target':
+      case 'path_escape':
+        return errorEnvelope(c, 400, 'invalid_target', 'workspace.writeInvalidTarget')
+      case 'file_exists':
+        return errorEnvelope(c, 409, 'file_exists', 'workspace.writeFileExists')
+      case 'empty_content':
+        return errorEnvelope(c, 400, 'empty_content', 'workspace.writeEmpty')
+      case 'content_too_large':
+        return errorEnvelope(c, 413, 'payload_too_large', 'workspace.writeTooLarge')
+      case 'doc_limit':
+        return errorEnvelope(c, 409, 'doc_limit_reached', 'workspace.limitReached')
+      case 'write_failed':
+        return errorEnvelope(c, 500, 'write_failed', 'error.internal')
+    }
+  }
+
+  // 真人指令写作：账号在席成员发起，写作席位模型生成后直接落盘
+  app.post('/api/rooms/:id/ai-write', async (c) => {
+    const room = requireRoom(c.req.param('id'))
+    const actor = resolveRoomActor(repos, room, c)
+    if (actor.kind !== 'account') {
+      throw new ResponseError(403, 'forbidden', 'auth.forbidden')
+    }
+    const parsed = aiWriteRequestSchema.safeParse(await readJson(c))
+    if (!parsed.success) {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
+    }
+    const d = parsed.data
+    const writer = aiWriterService.pick(room)
+    if (!writer) {
+      return errorEnvelope(c, 503, 'ai_write_unavailable', 'workspace.aiWriteUnavailable')
+    }
+    const draft = await aiWriterService.generate(room, d.instruction, d.title)
+    if (!draft) {
+      return errorEnvelope(c, 503, 'ai_write_failed', 'workspace.aiWriteFailed')
+    }
+    // 未指定目录/文件名时按标题推导；两者长度与字符集由落盘边界统一校验
+    let dir = d.dir
+    let file = d.file
+    if (!dir || !file) {
+      const derived = deriveAiWriteTarget(draft.title)
+      if (!derived) {
+        return errorEnvelope(c, 400, 'invalid_target', 'workspace.writeInvalidTarget')
+      }
+      dir = dir ?? derived.dir
+      file = file ?? derived.file
+    }
+    const result = persistAiDocument(repos, docsDir, room, {
+      dir,
+      file,
+      title: d.title ?? draft.title,
+      content: draft.content,
+      uploaderId: writer.persona.id,
+    })
+    if (!result.ok) return aiWriteFailure(c, result.error)
+    emitWorkspaceUpdated(room.id)
+    return c.json(roomDocUploadResponseSchema.parse({ doc: toRoomDocDto(repos, result.doc) }), 201)
+  })
+
+  const requirePendingProposal = (roomId: string, proposalId: string) => {
+    const proposal = repos.roomWriteProposals.get(proposalId)
+    if (!proposal || proposal.roomId !== roomId) {
+      throw new ResponseError(404, 'not_found', 'error.notFound')
+    }
+    if (proposal.status !== 'pending') {
+      throw new ResponseError(409, 'proposal_resolved', 'room.badRequest')
+    }
+    return proposal
+  }
+
+  // 确认提案：仅房主；写入成功后提案置为 confirmed 并广播
+  app.post('/api/rooms/:id/write-proposals/:proposalId/confirm', (c) => {
+    const room = requireRoom(c.req.param('id'))
+    const actor = requireRoomHost(repos, room, c)
+    const proposal = requirePendingProposal(room.id, c.req.param('proposalId'))
+    const result = persistAiDocument(repos, docsDir, room, {
+      dir: proposal.dirName,
+      file: proposal.fileName,
+      title: proposal.title,
+      content: proposal.content,
+      uploaderId: proposal.personaId,
+    })
+    if (!result.ok) return aiWriteFailure(c, result.error)
+    repos.roomWriteProposals.resolve(proposal.id, {
+      status: 'confirmed',
+      docId: result.doc.id,
+      resolvedBy: actor.userId ?? '',
+    })
+    emitWorkspaceUpdated(room.id)
+    manager?.sink(room.id).emit('write.resolved', {
+      proposalId: proposal.id,
+      status: 'confirmed',
+      docId: result.doc.id,
+    })
+    return c.json(roomDocUploadResponseSchema.parse({ doc: toRoomDocDto(repos, result.doc) }), 201)
+  })
+
+  // 取消提案：仅房主；不产生任何文档
+  app.post('/api/rooms/:id/write-proposals/:proposalId/cancel', (c) => {
+    const room = requireRoom(c.req.param('id'))
+    const actor = requireRoomHost(repos, room, c)
+    const proposal = requirePendingProposal(room.id, c.req.param('proposalId'))
+    repos.roomWriteProposals.resolve(proposal.id, {
+      status: 'cancelled',
+      resolvedBy: actor.userId ?? '',
+    })
+    manager?.sink(room.id).emit('write.resolved', {
+      proposalId: proposal.id,
+      status: 'cancelled',
+    })
     return c.body(null, 204)
   })
 

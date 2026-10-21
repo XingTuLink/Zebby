@@ -11,6 +11,7 @@ export const enUS: TranslationDict = {
     profile: 'Profile',
     models: 'Models',
     personas: 'Personas',
+    skills: 'Skills',
     admin: 'Admin',
   },
   common: {
@@ -132,6 +133,33 @@ export const enUS: TranslationDict = {
     visPrivate: 'Only me',
     keyLocalNote: 'Your profile stays on this device and is never uploaded.',
   },
+  skills: {
+    title: 'Skills',
+    subtitle:
+      'Playbooks for personas: capability checklists, review angles, and working methods, injected when they speak',
+    add: 'New skill',
+    import: 'Import Markdown',
+    new: 'New skill',
+    edit: 'Edit skill',
+    empty: 'No skills yet. Write a playbook for your personas.',
+    name: 'Skill name',
+    namePlaceholder: 'e.g. Security review',
+    description: 'One-line summary',
+    descriptionHint: 'Shown in the skill list so personas can tell skills apart',
+    descriptionPlaceholder: 'e.g. Review inputs and permissions from an attacker’s view',
+    body: 'Skill body',
+    bodyHint:
+      'Write the checklist, review angle, or steps. Skills only shape perspective and expression; they never override the persona’s role.',
+    bodyPlaceholder:
+      'e.g.\n1. Verify every external input is validated\n2. Check whether permission boundaries can be bypassed\n3. Check logs and error messages for leaked credentials',
+    enabled: 'Enable this skill',
+    alwaysInject: 'Always inject',
+    alwaysInjectHint:
+      'Inject the full text on every turn. Use it for short skills that must always apply; turn it off to expand only when the topic matches.',
+    deleteConfirm:
+      'Archive skill “{{name}}”? Persona bindings are kept, but the skill stops being injected.',
+    note: 'Always-injected skills are sent in full every turn. Other skills are matched against the current topic by name and description, and their full text is injected without truncation when they match. Unmatched skills still appear in an index so the persona knows it has that capability. Multiple personas can share one skill. Import follows the SKILL.md format: YAML frontmatter with name / description, then the body.',
+  },
   rooms: {
     title: 'Tables',
     subtitle: 'Open a table and bring personas in to go over the plan',
@@ -208,6 +236,9 @@ export const enUS: TranslationDict = {
     autoReplyHint:
       'When on, each message you send lets seated personas reply once in turn; a persona stays quiet when it has nothing to add',
     replyModeHint: 'Choose how personas respond after you speak — both modes are exclusive; @mentioned personas always answer',
+    autoRetrieval: 'Source retrieval',
+    autoRetrievalHint:
+      'When documents exceed the injection budget, retrieve snippets by topic; when off, inject in upload order',
     chainTyping: '{{name}} is typing',
     closeRoom: 'Wrap up',
     closeConfirm:
@@ -316,11 +347,20 @@ export const enUS: TranslationDict = {
     exportMinutes: 'Export minutes',
     workspace: 'Table workspace',
     workspaceHint:
-      'Upload txt / md background files; their content becomes shared project context for every persona at the table',
+      'Upload txt / md / PDF / DOCX background files; their content becomes shared project context for every persona at the table',
+    evidenceTitle: 'Source retrieval',
+    evidenceCount: '{{count}} snippets',
+    evidenceChars: '~{{count}} chars',
+    evidenceQuery: 'Query',
+    evidenceHint: 'From this table\u2019s workspace; click [n] in a reply to jump to the snippet',
+    evidencePage: 'Page {{page}}',
     workspaceUpload: 'Upload file',
     workspaceUploading: 'Uploading…',
     workspaceReadOnly: 'Only signed-in accounts can upload; you can still read the originals',
     workspaceEmpty: 'No background files yet',
+    workspaceFailed: 'Not parsed',
+    workspaceScanned:
+      'This file has no extractable text (it may be a scan) and was marked as not parsed',
     workspacePinned: 'Pinned',
     workspacePin: 'Pin',
     workspaceUnpin: 'Unpin',
@@ -495,10 +535,37 @@ export const enUS: TranslationDict = {
       'This model configuration is disabled. Pick an enabled one.',
     'model.empty_response':
       'The model returned no usable content. Try again or pick another model.',
-    'workspace.tooLarge': 'Files must be 2MB or smaller',
-    'workspace.notText': 'Only plain text files (txt / md) are supported',
+    'workspace.tooLarge':
+      'File exceeds the limit (txt / md up to 2MB; PDF / DOCX up to 20MB)',
+    'workspace.notText': 'Only txt / md / PDF / DOCX files are supported',
+    'workspace.parseFailed': 'The file could not be parsed; check that it is not corrupted',
     'workspace.limitReached':
       'This table already has 20 background files. Delete some before uploading.',
+    'workspace.writeInvalidTarget':
+      'Invalid write target: only .md files inside a first-level folder of this table’s workspace are allowed',
+    'workspace.writeFileExists': 'A file with this name already exists; AI never overwrites files',
+    'workspace.writeEmpty': 'There is no content to write',
+    'workspace.writeTooLarge': 'The document exceeds 100,000 characters. Please shorten it.',
+    'workspace.aiWriteUnavailable':
+      'This table has no writing seat (draftsperson / clerk / facilitator)',
+    'workspace.aiWriteFailed': 'The model produced no usable document. Please retry later.',
+    'workspace.aiWrite': 'Ask AI to write',
+    'workspace.aiWriteTitle': 'AI writing',
+    'workspace.aiWritePlaceholder':
+      'Tell the AI what document to produce, e.g. turn the deployment discussion into a memo',
+    'workspace.aiWriteSubmit': 'Generate and write',
+    'workspace.aiWriteRunning': 'Generating…',
+    'workspace.writeProposalTitle': 'AI wants to write a document',
+    'workspace.writeProposalHint':
+      'Nothing is written until you confirm. Cancelling creates no file.',
+    'workspace.writeTarget': 'Location',
+    'workspace.writePreview': 'Content preview',
+    'workspace.writeConfirm': 'Write to workspace',
+    'workspace.writeCancel': 'Cancel',
+    'skill.unavailable': 'The selected skill no longer exists or has been archived. Refresh and retry.',
+    'skill.importEmpty':
+      'No usable skill name or body found in this Markdown. Add a # heading or a frontmatter name.',
+    'skill.tooLarge': 'The skill body is too long. The import limit is 20,000 characters.',
   },
   models: {
     title: 'Model configurations',
@@ -526,6 +593,9 @@ export const enUS: TranslationDict = {
     numCtx: 'Context window (tokens)',
     numCtxHint:
       'Leave blank to use the Ollama default (usually 4096). Reasoning models need 8192 or more; a small window truncates the reply.',
+    contextBudget: 'Workspace injection budget (characters)',
+    contextBudgetHint:
+      'Leave blank for the default 16000. Ollama tightens it further based on the context window; overflow is not injected.',
     enabled: 'Enable this configuration',
     test: 'Test connection',
     testing: 'Testing…',
@@ -573,6 +643,10 @@ export const enUS: TranslationDict = {
     refineHint: 'Use the selected model to expand your draft into a full profile',
     refineNeedModel: 'Choose a model configuration first',
     refineNeedInput: 'Add a name or a personality draft before polishing',
+    skills: 'Skills',
+    skillsHint: 'Checked skills are injected into this persona’s prompt when it speaks',
+    noSkills: 'No skills yet.',
+    manageSkills: 'Create skills',
     tpl: {
       product: {
         name: 'Product Manager',

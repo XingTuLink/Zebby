@@ -11,6 +11,7 @@ import { createRepositories, openDatabase } from '@zebby/db'
 import { loadOrCreateCipher } from '@zebby/model-gateway'
 import { createApp } from './app.js'
 import { ensureAuthBootstrap, ensureDefaults, ensureOrgBootstrap } from './domain.js'
+import { ensureDocChunkIndex } from './domain/doc-index.js'
 import { RoomHub } from './ws/room-channel.js'
 import { InvokeService } from './speech/invoke.js'
 import { SummaryService } from './speech/summarize.js'
@@ -110,6 +111,14 @@ async function main() {
   const resetMessages = repos.messages.resetStreamingOnBoot()
   if (resetMessages.length > 0) {
     console.log(`[zebby-server] 启动复位 ${resetMessages.length} 条中断消息为 aborted`)
+  }
+
+  // 工作区检索索引：旧库升级或中途失败时补建缺失的文档切块
+  const chunkIndex = ensureDocChunkIndex(repos)
+  if (chunkIndex.indexed > 0) {
+    console.log(
+      `[zebby-server] 文档索引补建 ${chunkIndex.indexed}/${chunkIndex.checked} 篇`,
+    )
   }
 
   const avatarsDir = join(dataDir, 'files', 'avatars')

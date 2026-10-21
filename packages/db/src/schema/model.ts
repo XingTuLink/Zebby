@@ -26,6 +26,8 @@ export const modelConfigs = sqliteTable('model_configs', {
    * 默认窗口偏小时 Ollama 会静默截断 prompt，推理模型还会被思考过程吃光额度导致正文为空。
    */
   numCtx: integer('num_ctx'),
+  /** 工作区注入的字符预算覆盖；null = 跟随全局默认 16000 */
+  contextBudget: integer('context_budget'),
   enabled: integer('enabled', { mode: 'boolean' }).notNull().default(true),
   /** 工作区内至多一个默认模型：新建分身等场景的显式预选，不依赖列表顺序 */
   isDefault: integer('is_default', { mode: 'boolean' }).notNull().default(false),

@@ -4,13 +4,8 @@ import type { Repositories, SessionRow } from '@zebby/db'
 /** 会话 cookie 名；明文 token 只存在于 cookie，库内主键为其哈希 */
 export const SESSION_COOKIE = 'zebby_session'
 
-/** 会话有效期缺省 30 天；访客会话固定取此值，账号会话以 session.accountTtlDays 配置为准 */
+/** 访客会话固定有效期：30 天 */
 export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000
-
-/** 账号会话有效期（毫秒）：读取系统配置，缺省 30 天 */
-export function accountSessionTtlMs(repos: Repositories): number {
-  return repos.systemSettings.get('session.accountTtlDays') * 24 * 60 * 60 * 1000
-}
 
 /** 生成会话 token（URL 安全的随机串） */
 export function newSessionToken(): string {
@@ -55,14 +50,19 @@ export function clearedSessionCookie(): string {
   return `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`
 }
 
-/** 建立一条账号会话；返回明文 token（仅此一次可见）与本次有效期，供 cookie 对齐 */
+/** 账号会话有效期：按系统配置 session.accountTtlDays 换算，缺键时回落默认值 */
+function accountTtlMs(repos: Repositories): number {
+  return repos.systemSettings.get('session.accountTtlDays') * 24 * 60 * 60 * 1000
+}
+
+/** 建立一条账号会话并返回明文 token（仅此一次可见）与实际有效期 */
 export function issueAccountSession(
   repos: Repositories,
   userId: string,
   at = new Date(),
 ): { token: string; ttlMs: number } {
-  const ttlMs = accountSessionTtlMs(repos)
   const token = newSessionToken()
+  const ttlMs = accountTtlMs(repos)
   repos.sessions.create({
     id: hashSessionToken(token),
     kind: 'account',

@@ -23,6 +23,8 @@ export interface WorkspacePanelProps {
   onDelete: (doc: RoomDocDto) => void
   onView: (doc: RoomDocDto) => void
   onClosePreview: () => void
+  /** 真人指令写作入口：仅会议模式且存在写作席位时传入 */
+  onAiWrite?: () => void
 }
 
 /** 房间工作区面板：背景文件列表与上传/置顶/删除/看原文入口 */
@@ -37,6 +39,7 @@ export function WorkspacePanel({
   onDelete,
   onView,
   onClosePreview,
+  onAiWrite,
 }: WorkspacePanelProps) {
   const { t } = useTranslation()
   const fileRef = useRef<HTMLInputElement>(null)
@@ -50,7 +53,7 @@ export function WorkspacePanel({
           <input
             ref={fileRef}
             type="file"
-            accept=".txt,.md,.markdown,text/plain,text/markdown"
+            accept=".txt,.md,.markdown,.pdf,.docx,text/plain,text/markdown,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
             className="hidden"
             onChange={(e) => {
               const file = e.target.files?.[0]
@@ -72,6 +75,13 @@ export function WorkspacePanel({
         <p className="text-[11px] leading-4 text-tertiary">{t('rooms.workspaceReadOnly')}</p>
       )}
 
+      {onAiWrite ? (
+        <Button variant="secondary" className="py-1.5 text-xs" onClick={onAiWrite}>
+          <FileText size={14} strokeWidth={1.5} />
+          {t('workspace.aiWrite')}
+        </Button>
+      ) : null}
+
       {docs.length === 0 ? (
         <p className="py-4 text-center text-xs text-tertiary">{t('rooms.workspaceEmpty')}</p>
       ) : (
@@ -84,6 +94,9 @@ export function WorkspacePanel({
               <FileText size={14} strokeWidth={1.5} className="mt-0.5 shrink-0 text-tertiary" />
               <span className="min-w-0 flex-1 break-words">{doc.title}</span>
               {doc.pinned ? <Badge tone="accent">{t('rooms.workspacePinned')}</Badge> : null}
+              {doc.status === 'failed' ? (
+                <Badge tone="danger">{t('rooms.workspaceFailed')}</Badge>
+              ) : null}
             </div>
             <span className="text-[11px] text-tertiary">
               {doc.uploaderName} · {formatSize(doc.size)}

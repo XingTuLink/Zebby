@@ -12,6 +12,9 @@ import { SummaryVersionRepository } from './summary.repo.js'
 import { DecisionRepository } from './decision.repo.js'
 import { FileAssetRepository } from './asset.repo.js'
 import { RoomDocRepository } from './room-doc.repo.js'
+import { DocChunkRepository } from './doc-chunk.repo.js'
+import { RoomEvidenceRepository } from './room-evidence.repo.js'
+import { RoomWriteProposalRepository } from './room-write-proposal.repo.js'
 import { SignalRepository } from './signal.repo.js'
 import { UserRepository } from './user.repo.js'
 import { SessionRepository } from './session.repo.js'
@@ -19,6 +22,7 @@ import { InviteLinkRepository } from './invite-link.repo.js'
 import { DepartmentRepository } from './department.repo.js'
 import { RoleRepository } from './role.repo.js'
 import { SystemSettingRepository } from './system-setting.repo.js'
+import { SkillRepository } from './skill.repo.js'
 
 export interface Repositories {
   workspaces: WorkspaceRepository
@@ -34,6 +38,9 @@ export interface Repositories {
   decisions: DecisionRepository
   fileAssets: FileAssetRepository
   roomDocs: RoomDocRepository
+  docChunks: DocChunkRepository
+  roomEvidences: RoomEvidenceRepository
+  roomWriteProposals: RoomWriteProposalRepository
   signals: SignalRepository
   users: UserRepository
   sessions: SessionRepository
@@ -41,6 +48,7 @@ export interface Repositories {
   departments: DepartmentRepository
   roles: RoleRepository
   systemSettings: SystemSettingRepository
+  skills: SkillRepository
 }
 
 export function createRepositories(db: Db): Repositories {
@@ -58,6 +66,9 @@ export function createRepositories(db: Db): Repositories {
     decisions: new DecisionRepository(db),
     fileAssets: new FileAssetRepository(db),
     roomDocs: new RoomDocRepository(db),
+    docChunks: new DocChunkRepository(db),
+    roomEvidences: new RoomEvidenceRepository(db),
+    roomWriteProposals: new RoomWriteProposalRepository(db),
     signals: new SignalRepository(db),
     users: new UserRepository(db),
     sessions: new SessionRepository(db),
@@ -65,6 +76,7 @@ export function createRepositories(db: Db): Repositories {
     departments: new DepartmentRepository(db),
     roles: new RoleRepository(db),
     systemSettings: new SystemSettingRepository(db),
+    skills: new SkillRepository(db),
   }
 }
 
@@ -84,6 +96,9 @@ export type { EventLogWithRowId, AppendEventInput } from './event-log.repo.js'
 export type { NewMessageInput } from './message.repo.js'
 export { FileAssetRepository } from './asset.repo.js'
 export { RoomDocRepository } from './room-doc.repo.js'
+export { DocChunkRepository } from './doc-chunk.repo.js'
+export { RoomEvidenceRepository } from './room-evidence.repo.js'
+export { RoomWriteProposalRepository } from './room-write-proposal.repo.js'
 export { SignalRepository } from './signal.repo.js'
 export { UserRepository } from './user.repo.js'
 export { SessionRepository } from './session.repo.js'
@@ -91,6 +106,7 @@ export { InviteLinkRepository } from './invite-link.repo.js'
 export { DepartmentRepository } from './department.repo.js'
 export { RoleRepository, parseRolePermissions } from './role.repo.js'
 export { SystemSettingRepository } from './system-setting.repo.js'
+export { SkillRepository } from './skill.repo.js'
 export type {
   MessageReactionCounts,
   PersonaTotals,
@@ -101,3 +117,9 @@ export { UniqueViolationError, ForeignKeyViolationError } from './errors.js'
 export type * from './types.js'
 export type { FileAssetRow, NewFileAsset } from './asset.repo.js'
 export type { RoomDocRow, NewRoomDoc, RoomDocPatch } from './room-doc.repo.js'
+export type { DocChunkRow, NewDocChunk, DocChunkHit } from './doc-chunk.repo.js'
+export type { RoomEvidenceRow, NewRoomEvidence } from './room-evidence.repo.js'
+export type {
+  RoomWriteProposalRow,
+  NewRoomWriteProposal,
+} from './room-write-proposal.repo.js'

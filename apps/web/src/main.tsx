@@ -10,6 +10,7 @@ import { RequireAuth } from './components/RequireAuth.js'
 import { ProfilePage } from './pages/ProfilePage.js'
 import { ModelsPage } from './pages/ModelsPage.js'
 import { PersonasPage } from './pages/PersonasPage.js'
+import { SkillsPage } from './pages/SkillsPage.js'
 import { RoomsPage } from './pages/RoomsPage.js'
 import { RoomPage } from './pages/RoomPage.js'
 import { SetupPage } from './pages/SetupPage.js'
@@ -47,6 +48,7 @@ createRoot(document.getElementById('root')!).render(
               <Route path="/settings/profile" element={<ProfilePage />} />
               <Route path="/settings/models" element={<ModelsPage />} />
               <Route path="/settings/personas" element={<PersonasPage />} />
+              <Route path="/settings/skills" element={<SkillsPage />} />
               <Route path="/admin" element={<AdminShell />}>
                 <Route index element={<AdminIndex />} />
                 <Route

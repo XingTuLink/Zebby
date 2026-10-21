@@ -1,4 +1,9 @@
 import { z } from 'zod'
+import {
+  AI_WRITE_DIR_MAX,
+  AI_WRITE_FILE_MAX,
+} from './write.js'
+import { ROOM_DOC_TITLE_MAX } from './workspace.js'
 
 /** 展示名/议程文本统一限长，防止模型把整段发言塞进动作字段 */
 const nameField = z.string().trim().min(1).max(100)
@@ -113,3 +118,16 @@ export const draftMetaSchema = z
   })
   .strict()
 export type DraftMeta = z.infer<typeof draftMetaSchema>
+
+/**
+ * AI 写作意图块（zebby-write）：只描述目标位置，正文取该条发言的已清洗正文。
+ * 正文不放进围栏，避免 Markdown 代码块提前闭合围栏。
+ */
+export const writeBlockSchema = z
+  .object({
+    dir: z.string().trim().min(1).max(AI_WRITE_DIR_MAX),
+    file: z.string().trim().min(1).max(AI_WRITE_FILE_MAX),
+    title: z.string().trim().min(1).max(ROOM_DOC_TITLE_MAX).optional(),
+  })
+  .strict()
+export type WriteBlock = z.infer<typeof writeBlockSchema>

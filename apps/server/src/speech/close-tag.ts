@@ -158,7 +158,6 @@ export class RoundCloseTagger {
         protocol: target.config.protocol,
         baseUrl: target.config.baseUrl,
         modelName: target.config.modelName,
-        numCtx: target.config.numCtx,
         ...(apiKey ? { apiKey } : {}),
       },
       this.fetchImpl ? { fetchImpl: this.fetchImpl } : {},

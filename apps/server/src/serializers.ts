@@ -8,6 +8,8 @@ import {
   type BoardItemDto,
   type DecisionDto,
   type Department,
+  type EvidenceDto,
+  type EvidenceItemDto,
   type InviteLink,
   type MessageDto,
   type MessagePayload,
@@ -20,7 +22,9 @@ import {
   type RoomDocDto,
   type RoomDocMime,
   type RoomSummaryDto,
+  type SkillDto,
   type SummaryVersionDto,
+  type WriteProposalDto,
 } from '@zebby/shared'
 import { parseRolePermissions } from '@zebby/db'
 import type {
@@ -34,8 +38,11 @@ import type {
   Repositories,
   RoleRow,
   RoomDocRow,
+  RoomEvidenceRow,
   RoomMemberRow,
   RoomRow,
+  RoomWriteProposalRow,
+  SkillRow,
   SummaryVersionRow,
   UserProfileRow,
   UserRow,
@@ -76,8 +83,63 @@ export function toModelConfigDto(row: Omit<ModelConfigRow, 'apiKeyEncrypted'>): 
     priceInputPerMtok: row.priceInputPerMtok,
     priceOutputPerMtok: row.priceOutputPerMtok,
     numCtx: row.numCtx,
+    contextBudget: row.contextBudget,
     enabled: row.enabled,
     isDefault: row.isDefault,
+    createdAt: row.createdAt.getTime(),
+  }
+}
+
+/** 证据卡投影：itemsJson 解析失败时退化为空列表，不毁时间线 */
+export function toEvidenceDto(row: RoomEvidenceRow): EvidenceDto {
+  let items: EvidenceItemDto[] = []
+  try {
+    const raw = JSON.parse(row.itemsJson) as unknown
+    if (Array.isArray(raw)) {
+      items = raw.flatMap((entry) => {
+        if (!entry || typeof entry !== 'object') return []
+        const item = entry as Record<string, unknown>
+        if (typeof item.docId !== 'string' || typeof item.content !== 'string') return []
+        return [
+          {
+            chunkIds: Array.isArray(item.chunkIds)
+              ? item.chunkIds.filter((id): id is string => typeof id === 'string')
+              : [],
+            docId: item.docId,
+            docTitle: typeof item.docTitle === 'string' ? item.docTitle : '',
+            headingPath: typeof item.headingPath === 'string' ? item.headingPath : '',
+            seq: typeof item.seq === 'number' ? item.seq : 0,
+            content: item.content,
+            pageNo: typeof item.pageNo === 'number' ? item.pageNo : null,
+            score: typeof item.score === 'number' ? item.score : 0,
+          },
+        ]
+      })
+    }
+  } catch {
+    items = []
+  }
+  return {
+    id: row.id,
+    roomId: row.roomId,
+    triggerMessageId: row.triggerMessageId,
+    query: row.query,
+    items,
+    createdAt: row.createdAt.getTime(),
+  }
+}
+
+/** AI 写作提案投影：正文随快照下发，确认弹窗需要预览 */
+export function toWriteProposalDto(row: RoomWriteProposalRow): WriteProposalDto {
+  return {
+    id: row.id,
+    roomId: row.roomId,
+    messageId: row.messageId,
+    personaId: row.personaId,
+    dirName: row.dirName,
+    fileName: row.fileName,
+    title: row.title,
+    content: row.content,
     createdAt: row.createdAt.getTime(),
   }
 }
@@ -92,6 +154,22 @@ export function toPersonaDto(row: PersonaRow): Persona {
     avatarKind: row.avatarKind,
     avatarRef: row.avatarRef,
     personality: row.personality,
+    archivedAt: row.archivedAt ? row.archivedAt.getTime() : null,
+  }
+}
+
+/** 技能投影：正文随列表下发，技能库规模小且编辑页需要原文 */
+export function toSkillDto(row: SkillRow): SkillDto {
+  return {
+    id: row.id,
+    workspaceId: row.workspaceId,
+    name: row.name,
+    description: row.description,
+    body: row.body,
+    enabled: row.enabled,
+    alwaysInject: row.alwaysInject,
+    createdAt: row.createdAt.getTime(),
+    updatedAt: row.updatedAt.getTime(),
     archivedAt: row.archivedAt ? row.archivedAt.getTime() : null,
   }
 }
@@ -218,6 +296,8 @@ export function summaryBodyToText(dto: SummaryVersionDto): string {
 /** 工作区文档投影：字节大小取自资产行，上传者展示名取自资料行 */
 export function toRoomDocDto(repos: Repositories, row: RoomDocRow): RoomDocDto {
   const asset = row.assetId ? repos.fileAssets.get(row.assetId) : null
+  // AI 写入的文档以分身 id 记账，展示名先按分身解析，避免为其凭空造出用户资料行
+  const persona = repos.personas.get(row.uploaderId)
   return {
     id: row.id,
     roomId: row.roomId,
@@ -226,7 +306,7 @@ export function toRoomDocDto(repos: Repositories, row: RoomDocRow): RoomDocDto {
     size: asset?.size ?? 0,
     pinned: row.pinned,
     uploaderId: row.uploaderId,
-    uploaderName: repos.userProfiles.upsert(row.uploaderId).displayName,
+    uploaderName: persona ? persona.name : repos.userProfiles.upsert(row.uploaderId).displayName,
     status: row.status,
     createdAt: row.createdAt.getTime(),
   }

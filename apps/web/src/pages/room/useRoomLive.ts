@@ -3,10 +3,12 @@ import { useQueryClient } from '@tanstack/react-query'
 import type {
   BoardItemDto,
   BroadcastEvent,
+  EvidenceDto,
   MessageDto,
   ReactionCounts,
   RoomDto,
   RoomMemberDto,
+  WriteProposalDto,
 } from '@zebby/shared'
 import { useRoomChannel } from '../../lib/useRoomChannel.js'
 import type { PresenceMap, RoomNotice } from './types.js'
@@ -40,6 +42,10 @@ export function useRoomLive(roomId: string | undefined) {
     setChainTypingPersonaIdState(id)
   }, [])
   const [board, setBoard] = useState<BoardItemDto[]>([])
+  /** 工作区证据卡：宿主检索结果上墙，默认收起 */
+  const [evidences, setEvidences] = useState<EvidenceDto[]>([])
+  /** 待真人确认的 AI 写作提案 */
+  const [writeProposals, setWriteProposals] = useState<WriteProposalDto[]>([])
   const [threadCounts, setThreadCounts] = useState<Record<string, number>>({})
   /** 消息 → 花/茄计数（snapshot 基线 + reaction.updated 增量） */
   const [reactions, setReactions] = useState<Record<string, ReactionCounts>>({})
@@ -219,6 +225,25 @@ export function useRoomLive(roomId: string | undefined) {
         case 'workspace.updated':
           void queryClient.invalidateQueries({ queryKey: ['room-docs', roomId] })
           break
+        case 'evidence.created':
+          setEvidences((prev) =>
+            prev.some((e) => e.id === event.payload.evidence.id)
+              ? prev
+              : [...prev, event.payload.evidence],
+          )
+          break
+        case 'write.proposed':
+          setWriteProposals((prev) =>
+            prev.some((p) => p.id === event.payload.proposal.id)
+              ? prev
+              : [...prev, event.payload.proposal],
+          )
+          break
+        case 'write.resolved':
+          setWriteProposals((prev) =>
+            prev.filter((p) => p.id !== event.payload.proposalId),
+          )
+          break
         case 'reaction.updated': {
           const p = event.payload
           setReactions((prev) => ({
@@ -264,6 +289,8 @@ export function useRoomLive(roomId: string | undefined) {
       setMembers(payload.members)
       setThreadCounts(payload.threadCounts ?? {})
       setBoard(payload.board ?? [])
+      setEvidences(payload.evidences ?? [])
+      setWriteProposals(payload.writeProposals ?? [])
       setReactions(payload.signals?.reactions ?? {})
       setPersonaTotals(payload.signals?.personaTotals ?? {})
       // 合并而非整体替换：已展开线程里加载的回复保留
@@ -293,6 +320,8 @@ export function useRoomLive(roomId: string | undefined) {
     queue,
     chainTypingPersonaId,
     board,
+    evidences,
+    writeProposals,
     threadCounts,
     reactions,
     setReactions,

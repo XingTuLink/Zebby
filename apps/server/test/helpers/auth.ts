@@ -10,14 +10,18 @@ import {
  * 测试专用：直接落一条账号会话，免去走 setup/login 的 argon2 开销。
  * 会补齐目标账号所需的资料行与 users 行，使 FK 约束成立。
  */
-export function seedAccountSession(repos: Repositories, userId = 'local'): string {
+export function seedAccountSession(
+  repos: Repositories,
+  userId = 'local',
+  orgRole: 'admin' | 'member' = 'admin',
+): string {
   if (!repos.userProfiles.get(userId)) repos.userProfiles.upsert(userId)
   if (!repos.users.get(userId)) {
     repos.users.create({
       id: userId,
       username: userId,
       passwordHash: null,
-      orgRole: 'admin',
+      orgRole,
       status: 'active',
       createdAt: new Date(),
     })

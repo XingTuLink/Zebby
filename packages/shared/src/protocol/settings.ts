@@ -9,6 +9,8 @@ const CONTACT_MAX = 200
 const PERSONALITY_MAX = 4000
 const PRICE_MAX = 10_000_000
 const NUM_CTX_MAX = 131_072
+/** 工作区注入字符预算上限（模型级覆盖） */
+export const CONTEXT_BUDGET_MAX = 100_000
 
 export const protocolSchema = z.enum(['openai_compatible', 'ollama'])
 export const avatarKindSchema = z.enum(['default', 'upload'])
@@ -54,6 +56,8 @@ export const modelConfigSchema = z.object({
   priceOutputPerMtok: z.number(),
   /** Ollama 上下文窗口 token 数；null = 沿用 Ollama 默认 */
   numCtx: z.number().int().nullable(),
+  /** 工作区注入字符预算；null = 跟随全局默认 16000 */
+  contextBudget: z.number().int().nullable(),
   enabled: z.boolean(),
   /** 工作区内至多一个默认模型；新建分身等场景按此显式预选 */
   isDefault: z.boolean(),
@@ -63,6 +67,7 @@ export type ModelConfig = z.infer<typeof modelConfigSchema>
 
 const price = z.number().min(0).max(PRICE_MAX)
 const numCtx = z.number().int().min(1).max(NUM_CTX_MAX)
+const contextBudget = z.number().int().min(1).max(CONTEXT_BUDGET_MAX)
 const baseUrl = z.string().trim().min(1).max(URL_MAX)
 const modelName = z.string().trim().min(1).max(MODEL_NAME_MAX)
 
@@ -77,6 +82,7 @@ export const modelConfigCreateSchema = z
     priceInputPerMtok: price.default(0),
     priceOutputPerMtok: price.default(0),
     numCtx: numCtx.nullish(),
+    contextBudget: contextBudget.nullish(),
     enabled: z.boolean().default(true),
     /** 显式设为工作区默认（同工作区其余配置自动取消标记） */
     isDefault: z.boolean().optional(),
@@ -95,6 +101,7 @@ export const modelConfigPatchSchema = z
     priceInputPerMtok: price.optional(),
     priceOutputPerMtok: price.optional(),
     numCtx: numCtx.nullish(),
+    contextBudget: contextBudget.nullish(),
     enabled: z.boolean().optional(),
     isDefault: z.boolean().optional(),
   })

@@ -45,6 +45,11 @@ export const roomSettingsSchema = z
      * off=不自动应答，只在被 @ 点到时发言。
      */
     autoReply: z.enum(['round', 'parallel', 'off']).optional(),
+    /**
+     * 工作区自动检索：资料超出注入预算时按当前话题召回相关片段；
+     * 关闭后只按上传顺序全量注入（预算内截断）。缺省开启。
+     */
+    autoRetrieval: z.boolean().optional(),
   })
   .strict()
 export type RoomSettings = z.infer<typeof roomSettingsSchema>

@@ -1,12 +1,19 @@
 import { z } from 'zod'
 
-/** 房间工作区（项目背景文件）：单文件字节上限与单房间份数上限 */
+/** 房间工作区（项目背景文件）：纯文本单文件上限、二进制文档上限与单房间份数上限 */
 export const ROOM_DOC_MAX_BYTES = 2 * 1024 * 1024
+/** PDF / DOCX 体积通常远大于纯文本，单独给更宽的字节上限 */
+export const ROOM_DOC_MAX_BYTES_BINARY = 20 * 1024 * 1024
 export const ROOM_DOC_MAX_COUNT = 20
 export const ROOM_DOC_TITLE_MAX = 200
 
-/** 文本文件类型：按内容判定为纯文本后，再据此区分普通文本与 Markdown */
-export const roomDocMimeSchema = z.enum(['text/plain', 'text/markdown'])
+/** 文档类型：纯文本/Markdown 原样入库，PDF/DOCX 由服务端抽取正文后入库 */
+export const roomDocMimeSchema = z.enum([
+  'text/plain',
+  'text/markdown',
+  'application/pdf',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+])
 export type RoomDocMime = z.infer<typeof roomDocMimeSchema>
 
 export const roomDocStatusSchema = z.enum(['ready', 'failed'])

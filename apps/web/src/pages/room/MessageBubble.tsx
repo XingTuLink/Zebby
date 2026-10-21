@@ -45,6 +45,8 @@ export interface MessageBubbleProps {
   onSendReaction?: (kind: ReactionKind) => void
   /** 当前会话本人发言：靠右气泡；分身与其他真人靠左 */
   isOwn?: boolean
+  /** 正文 [n] 引用角标：跳到本轮证据卡对应片段 */
+  onCite?: (index: number) => void
 }
 
 export function MessageBubble({
@@ -68,6 +70,7 @@ export function MessageBubble({
   reactionCounts,
   onSendReaction,
   isOwn = false,
+  onCite,
 }: MessageBubbleProps) {
   const { t } = useTranslation()
   const isPersona = message.senderKind === 'persona'
@@ -255,7 +258,7 @@ export function MessageBubble({
             />
           ) : null}
           {message.payload.type === 'text' || message.payload.type === 'quote' ? (
-            <Markdown text={message.payload.text} />
+            <Markdown text={message.payload.text} onCite={onCite} />
           ) : null}
           {message.payload.type === 'quote' && message.payload.refs.length > 0 ? (
             <QuoteCards
