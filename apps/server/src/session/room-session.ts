@@ -140,6 +140,20 @@ export class RoomSession {
   }
 
   /**
+   * 中止指定分身进行中的全部生成。
+   * 用于真人插话打断主持人：已流出的半截由发言链路自行收口。
+   */
+  abortPersona(personaId: string): ActiveInvoke[] {
+    const items = [...this.active.values()].filter((i) => i.personaId === personaId)
+    for (const item of items) {
+      item.controller.abort()
+      this.active.delete(item.invokeId)
+    }
+    if (items.length > 0) this.onInvokeSettled()
+    return items
+  }
+
+  /**
    * 登记自动接龙链的中止回调：abortAll/关房时除中止当前生成外，
    * 还要阻止队列里尚未开始的分身继续启动。返回注销函数。
    */

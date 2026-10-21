@@ -562,7 +562,8 @@ export function RoomPage() {
   async function viewDoc(doc: RoomDocDto) {
     if (!roomId) return
     try {
-      setDocPreview({ title: doc.title, text: await api.getRoomDocRaw(roomId, doc.id) })
+      const text = await api.getRoomDocRaw(roomId, doc.id)
+      setDocPreview({ title: doc.title, text, mime: doc.mime })
     } catch (err) {
       flashError(err instanceof ApiError ? err.messageKey : 'error.generic')
     }

@@ -11,7 +11,6 @@ export const rooms = sqliteTable('rooms', {
     .references(() => workspaces.id),
   title: text('title').notNull(),
   mode: text('mode', { enum: ['free', 'meeting'] }).$type<RoomMode>().notNull(),
-  template: text('template'),
   enabledClerk: integer('enabled_clerk', { mode: 'boolean' }).notNull().default(false),
   enabledFacilitator: integer('enabled_facilitator', { mode: 'boolean' }).notNull().default(false),
   enabledDraftsperson: integer('enabled_draftsperson', { mode: 'boolean' }).notNull().default(false),

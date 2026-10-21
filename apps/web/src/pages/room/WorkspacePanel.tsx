@@ -2,12 +2,15 @@ import { useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { FileText, Upload } from 'lucide-react'
 import type { RoomDocDto } from '@zebby/shared'
+import { api } from '../../lib/api.js'
+import { Markdown } from '../../components/Markdown.js'
 import { Badge, Button, Modal } from '../../components/ui.js'
 
 /** 原文预览内容（由页面取回后传入） */
 export interface DocPreview {
   title: string
   text: string
+  mime: string
 }
 
 export interface WorkspacePanelProps {
@@ -105,6 +108,13 @@ export function WorkspacePanel({
               <Button variant="ghost" className="!px-2 py-1 text-xs" onClick={() => onView(doc)}>
                 {t('rooms.workspaceView')}
               </Button>
+              <a
+                href={api.roomDocDownloadUrl(doc.roomId, doc.id)}
+                download={doc.title}
+                className="inline-flex items-center justify-center rounded-button px-2 py-1 text-xs font-medium text-secondary transition-colors hover:bg-muted hover:text-content"
+              >
+                {t('rooms.workspaceDownload')}
+              </a>
               {canManage ? (
                 <>
                   <Button
@@ -129,9 +139,15 @@ export function WorkspacePanel({
       )}
 
       <Modal open={preview !== null} title={preview?.title ?? ''} onClose={onClosePreview} wide>
-        <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-5 text-content">
-          {preview?.text}
-        </pre>
+        {preview?.mime === 'text/markdown' ? (
+          <div className="max-h-[70vh] overflow-y-auto pr-1">
+            <Markdown text={preview.text} />
+          </div>
+        ) : (
+          <pre className="max-h-[70vh] overflow-y-auto whitespace-pre-wrap break-words font-mono text-xs leading-5 text-content">
+            {preview?.text}
+          </pre>
+        )}
       </Modal>
     </div>
   )

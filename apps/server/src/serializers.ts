@@ -154,6 +154,7 @@ export function toPersonaDto(row: PersonaRow): Persona {
     avatarKind: row.avatarKind,
     avatarRef: row.avatarRef,
     personality: row.personality,
+    defaultSeatRole: row.defaultSeatRole,
     archivedAt: row.archivedAt ? row.archivedAt.getTime() : null,
   }
 }
@@ -191,7 +192,6 @@ export function toRoomDto(row: RoomRow): RoomDto {
     workspaceId: row.workspaceId,
     title: row.title,
     mode: row.mode,
-    template: (row.template as RoomDto['template']) ?? null,
     status: row.status,
     enabledClerk: row.enabledClerk,
     enabledFacilitator: row.enabledFacilitator,
@@ -216,7 +216,6 @@ export function toRoomSummaryDto(row: RoomRow): RoomSummaryDto {
     id: row.id,
     title: row.title,
     mode: row.mode,
-    template: (row.template as RoomSummaryDto['template']) ?? null,
     status: row.status,
     departmentId: row.departmentId,
     passwordSet: row.passwordHash !== null,

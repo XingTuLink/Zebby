@@ -157,6 +157,9 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(input),
     }),
+  /** 一键补齐主持人/秘书/起草人：缺少默认模型时返回 409 */
+  createMeetingCrew: () =>
+    request<{ personas: Persona[] }>('/api/personas/meeting-crew', { method: 'POST' }),
   patchPersona: (id: string, patch: PersonaPatchInput) =>
     request<Persona>(`/api/personas/${id}`, {
       method: 'PATCH',
@@ -327,6 +330,9 @@ export const api = {
     if (!res.ok) throw new ApiError(res.status, 'error.generic')
     return res.text()
   },
+  /** 工作区文档原件下载地址，浏览器直接点击即带 cookie 鉴权 */
+  roomDocDownloadUrl: (roomId: string, docId: string) =>
+    `/api/rooms/${roomId}/docs/${docId}/download`,
   patchRoom: (id: string, input: RoomPatch) =>
     request<RoomDetailDto>(`/api/rooms/${id}`, {
       method: 'PATCH',

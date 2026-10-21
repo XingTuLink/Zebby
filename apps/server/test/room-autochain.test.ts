@@ -29,14 +29,19 @@ interface MockOptions {
   replies?: Record<string, string>
   /** 按 modelName 分帧推送正文（每数组元素一个 SSE chunk），优先于 replies */
   chunked?: Record<string, string[]>
+  /** 这些模型首次调用挂起（模拟长时间思考），之后按 replies 正常回复 */
+  slowFirst?: string[]
   capturedBodies?: Array<{ model: string; raw: string }>
 }
 
 function mockFetch(opts: MockOptions = {}): FetchLike {
+  const callCounts = new Map<string, number>()
   return (_input, init) => {
     const body = JSON.parse(String(init?.body ?? '{}'))
     const model: string = body.model
     opts.capturedBodies?.push({ model, raw: String(init?.body ?? '') })
+    const calls = (callCounts.get(model) ?? 0) + 1
+    callCounts.set(model, calls)
     const encoder = new TextEncoder()
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
@@ -44,7 +49,7 @@ function mockFetch(opts: MockOptions = {}): FetchLike {
           controller.enqueue(
             encoder.encode(`data: ${typeof frame === 'string' ? frame : JSON.stringify(frame)}\n\n`),
           )
-        if (model === 'slow') return // 挂起直到 abort
+        if (model === 'slow' || (opts.slowFirst?.includes(model) && calls === 1)) return // 挂起直到 abort
         const frames = opts.chunked?.[model]
         if (frames) {
           for (const piece of frames) send({ choices: [{ delta: { content: piece } }] })
@@ -80,6 +85,7 @@ let wsToken = ''
 async function setup(
   replies?: Record<string, string>,
   chunked?: Record<string, string[]>,
+  slowFirst?: string[],
 ): Promise<Harness> {
   dbPath = join(tmpdir(), `zebby-autochain-${randomUUID()}.db`)
   const opened = openDatabase({ path: dbPath })
@@ -91,7 +97,7 @@ async function setup(
     repos,
     cipher,
     hub,
-    mockFetch({ replies, chunked, capturedBodies: captured }),
+    mockFetch({ replies, chunked, slowFirst, capturedBodies: captured }),
   )
   const app = createApp({ repos, cipher, avatarsDir: tmpdir(), manager: hub.manager, invoker })
   ensureDefaults(repos)
@@ -421,7 +427,7 @@ describe('自由模式自动接龙', () => {
     expect(h.captured).toHaveLength(0)
   })
 
-  test('会议模式不自动接龙', async () => {
+  test('会议模式未设主持人时不自动发言', async () => {
     const h = await setup()
     const p1 = await makePersona(h.app, 'm1')
     const roomId = await openRoom(h.app, [p1.personaId], { mode: 'meeting' })
@@ -432,6 +438,79 @@ describe('自由模式自动接龙', () => {
     const ms = await listMessages(h.app, roomId)
     expect(ms.filter((m) => m.senderKind === 'persona')).toHaveLength(0)
     expect(h.captured).toHaveLength(0)
+  })
+
+  test('会议模式无 @ 时主持人自动接棒，其他分身不自动开口', async () => {
+    const h = await setup({ fac: '先记下这个点，我们继续。', other: '不该自动说话' })
+    const fac = await makePersona(h.app, 'fac', '主持人')
+    const other = await makePersona(h.app, 'other', '旁观者')
+    const roomId = await openRoom(h.app, [fac.personaId, other.personaId], {
+      mode: 'meeting',
+      seatRoles: { facilitator: fac.personaId },
+    })
+
+    await postHuman(h.app, roomId, '今天评审登录方案')
+    await waitFor(async () => {
+      const ms = await listMessages(h.app, roomId)
+      return ms.some((m) => m.personaId === fac.personaId && m.status === 'done')
+    })
+    await sleep(200)
+
+    expect(modelCallCount(h.captured, 'fac')).toBe(1)
+    expect(modelCallCount(h.captured, 'other')).toBe(0)
+  })
+
+  test('主持人动作块点名秘书时，秘书被自动请出发言', async () => {
+    const h = await setup({
+      fac: '现在进入记录环节。\n```zebby-fac\n{"actions":[{"type":"call_on","target":"秘书"}]}\n```',
+      clerk: '已把要点记到看板。',
+    })
+    const fac = await makePersona(h.app, 'fac', '主持人')
+    const clerk = await makePersona(h.app, 'clerk', '秘书')
+    const roomId = await openRoom(h.app, [fac.personaId, clerk.personaId], {
+      mode: 'meeting',
+      seatRoles: { facilitator: fac.personaId, clerk: clerk.personaId },
+    })
+
+    await postHuman(h.app, roomId, '请开始记录')
+    await waitFor(async () => {
+      const ms = await listMessages(h.app, roomId)
+      return (
+        ms.some((m) => m.personaId === fac.personaId && m.status === 'done') &&
+        ms.some((m) => m.personaId === clerk.personaId && m.status === 'done')
+      )
+    })
+
+    expect(modelCallCount(h.captured, 'fac')).toBe(1)
+    expect(modelCallCount(h.captured, 'clerk')).toBe(1)
+  })
+
+  test('真人插话时中断主持人正在进行的思考，并按最新发言重新生成', async () => {
+    const h = await setup({ fac: '按最新发言调整议程。' }, undefined, ['fac'])
+    const fac = await makePersona(h.app, 'fac', '主持人')
+    const roomId = await openRoom(h.app, [fac.personaId], {
+      mode: 'meeting',
+      seatRoles: { facilitator: fac.personaId },
+    })
+
+    await postHuman(h.app, roomId, '先讨论手机号登录')
+    await waitFor(() => modelCallCount(h.captured, 'fac') === 1)
+    await sleep(80)
+
+    await postHuman(h.app, roomId, '改主意了，改用短信验证码登录')
+    await waitFor(() => modelCallCount(h.captured, 'fac') === 2)
+    await waitFor(async () => {
+      const ms = await listMessages(h.app, roomId)
+      return ms.some((m) => m.personaId === fac.personaId && m.status === 'done')
+    })
+
+    const rows = h.repos.messages
+      .listLatest(roomId, 100)
+      .filter((m) => m.personaId === fac.personaId)
+    expect(rows.filter((m) => m.status === 'aborted')).toHaveLength(1)
+    expect(rows.filter((m) => m.status === 'done')).toHaveLength(1)
+    // 第二次请求携带了最新一条真人发言
+    expect(h.captured[1]!.raw).toContain('短信验证码登录')
   })
 
   test('链中预算触顶后不再启动后续分身', async () => {
@@ -597,7 +676,7 @@ describe('自由模式自动接龙', () => {
     expect(m1Body).toContain('点名规则')
   })
 
-  test('@ 点名在会议模式同样生效（无 @ 时会议模式不自动应答）', async () => {
+  test('@ 点名在会议模式同样生效（该房未设主持人，无 @ 时不自动应答）', async () => {
     const h = await setup({ m1: '会议里被点到' })
     const p1 = await makePersona(h.app, 'm1')
     const roomId = await openRoom(h.app, [p1.personaId], { mode: 'meeting' })

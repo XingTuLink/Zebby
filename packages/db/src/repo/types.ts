@@ -42,7 +42,10 @@ export type SafeModelConfig = Omit<ModelConfigRow, 'apiKeyEncrypted'>
 export type PersonaRow = typeof personas.$inferSelect
 export type NewPersona = Omit<typeof personas.$inferInsert, 'id' | 'createdAt' | 'nameKey'>
 export type PersonaPatch = Partial<
-  Pick<PersonaRow, 'name' | 'avatarKind' | 'avatarRef' | 'personality' | 'modelConfigId'>
+  Pick<
+    PersonaRow,
+    'name' | 'avatarKind' | 'avatarRef' | 'personality' | 'modelConfigId' | 'defaultSeatRole'
+  >
 >
 
 export type RoomRow = typeof rooms.$inferSelect

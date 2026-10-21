@@ -398,17 +398,82 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     return c.json(repos.personas.list(DEFAULT_WORKSPACE_ID).map(toPersonaDto))
   })
 
+  /** 默认席位角色全局唯一：同一角色只能有一个未归档分身 */
+  const assertSeatRoleFree = (
+    role: 'facilitator' | 'clerk' | 'draftsperson' | null | undefined,
+    selfId?: string,
+  ) => {
+    if (!role) return
+    const holder = repos.personas.findByDefaultSeatRole(DEFAULT_WORKSPACE_ID, role)
+    if (holder && holder.id !== selfId) {
+      throw new ResponseError(409, 'seat_role_taken', 'persona.seatRoleTaken')
+    }
+  }
+
   app.post('/api/personas', async (c) => {
     const parsed = personaCreateSchema.safeParse(await readJson(c))
     if (!parsed.success) {
       return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
     }
+    assertSeatRoleFree(parsed.data.defaultSeatRole)
     try {
       const row = repos.personas.create({ workspaceId: DEFAULT_WORKSPACE_ID, ...parsed.data })
       return c.json(toPersonaDto(row), 201)
     } catch (err) {
       throw mapConstraint(err)
     }
+  })
+
+  // 一键议事班底：已有对应默认角色的分身直接复用，缺失的用默认模型补齐
+  app.post('/api/personas/meeting-crew', (c) => {
+    const crewSpecs = [
+      {
+        role: 'facilitator' as const,
+        name: '主持人',
+        personality: '你把控议程与节奏，点名未表态的人，只推进流程，不站队、不替他人下结论。',
+      },
+      {
+        role: 'clerk' as const,
+        name: '秘书',
+        personality: '你只做客观记录：维护看板与议事摘要，不表达立场，不评价观点对错。',
+      },
+      {
+        role: 'draftsperson' as const,
+        name: '起草人',
+        personality: '你把讨论忠实整理成决议草案，保留异议与未表态，不擅自替任何人表态。',
+      },
+    ]
+    const missing = crewSpecs.filter(
+      (spec) => !repos.personas.findByDefaultSeatRole(DEFAULT_WORKSPACE_ID, spec.role),
+    )
+    if (missing.length > 0) {
+      const enabled = repos.modelConfigs
+        .listByWorkspace(DEFAULT_WORKSPACE_ID)
+        .filter((m) => m.enabled)
+      const preferred = enabled.find((m) => m.isDefault) ?? enabled[0]
+      if (!preferred) {
+        throw new ResponseError(409, 'model_not_configured', 'rooms.crewNeedModel')
+      }
+      const activeNames = new Set(
+        repos.personas.list(DEFAULT_WORKSPACE_ID).map((p) => p.nameKey),
+      )
+      for (const spec of missing) {
+        let name = spec.name
+        for (let i = 2; activeNames.has(name.toLowerCase()); i += 1) name = `${spec.name} ${i}`
+        activeNames.add(name.toLowerCase())
+        repos.personas.create({
+          workspaceId: DEFAULT_WORKSPACE_ID,
+          modelConfigId: preferred.id,
+          name,
+          personality: spec.personality,
+          defaultSeatRole: spec.role,
+        })
+      }
+    }
+    const crew = crewSpecs
+      .map((spec) => repos.personas.findByDefaultSeatRole(DEFAULT_WORKSPACE_ID, spec.role))
+      .filter((row): row is NonNullable<typeof row> => row !== null)
+    return c.json({ personas: crew.map(toPersonaDto) }, missing.length > 0 ? 201 : 200)
   })
 
   // 性格优化表达：用所选模型把草稿/名字扩写为完整性格档，不落库、不计房间账
@@ -443,11 +508,15 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     if (!parsed.success) {
       return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
     }
-    if (!repos.personas.get(c.req.param('id'))) {
+    const existing = repos.personas.get(c.req.param('id'))
+    if (!existing) {
       return errorEnvelope(c, 404, 'not_found', 'error.notFound')
     }
+    if (parsed.data.defaultSeatRole !== undefined) {
+      assertSeatRoleFree(parsed.data.defaultSeatRole, existing.id)
+    }
     try {
-      return c.json(toPersonaDto(repos.personas.update(c.req.param('id'), parsed.data)!))
+      return c.json(toPersonaDto(repos.personas.update(existing.id, parsed.data)!))
     } catch (err) {
       throw mapConstraint(err)
     }
@@ -662,11 +731,6 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     }
     const d = parsed.data
 
-    // 讨论模板仅会议房使用
-    if (d.template && d.mode !== 'meeting') {
-      throw new ResponseError(400, 'template_requires_meeting', 'room.badRequest')
-    }
-
     // 归属部门必须存在；缺省/null=全组织可见
     if (d.departmentId && !repos.departments.get(d.departmentId)) {
       throw new ResponseError(400, 'department_not_found', 'room.departmentNotFound')
@@ -697,6 +761,15 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
         seatRoles.set(pid, role)
       }
     }
+    // 未显式指派的席位按分身默认角色补齐；显式指派优先，同角色不重复占位
+    if (d.mode === 'meeting') {
+      const taken = new Set(seatRoles.values())
+      for (const p of personas) {
+        if (seatRoles.has(p.id) || !p.defaultSeatRole || taken.has(p.defaultSeatRole)) continue
+        seatRoles.set(p.id, p.defaultSeatRole)
+        taken.add(p.defaultSeatRole)
+      }
+    }
     const personaSeat = (role: 'facilitator' | 'clerk' | 'draftsperson') =>
       [...seatRoles.entries()].find(([, r]) => r === role)?.[0] ?? null
     const facilitatorPersonaId = personaSeat('facilitator')
@@ -709,7 +782,6 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
       workspaceId: DEFAULT_WORKSPACE_ID,
       title: d.title,
       mode: d.mode,
-      template: d.template ?? null,
       enabledClerk: clerkPersonaId !== null,
       enabledFacilitator: facilitatorPersonaId !== null,
       enabledDraftsperson: draftspersonPersonaId !== null,
@@ -1268,6 +1340,27 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     })
   })
 
+  // 下载原件：按库内标题与真实类型返回附件，文件名保留扩展名
+  app.get('/api/rooms/:id/docs/:docId/download', (c) => {
+    const room = requireRoom(c.req.param('id'))
+    const doc = requireRoomDoc(room.id, c.req.param('docId'))
+    const asset = doc.assetId ? repos.fileAssets.get(doc.assetId) : undefined
+    if (!asset?.path) return errorEnvelope(c, 404, 'not_found', 'error.notFound')
+    const ext = asset.kind.startsWith('doc/') ? asset.kind.slice(4) : 'bin'
+    const filename = doc.title.toLowerCase().endsWith(`.${ext}`) ? doc.title : `${doc.title}.${ext}`
+    const bytes = readFileSync(asset.path)
+    // ASCII 回退名供旧客户端使用，中文等字符由 filename* 承载
+    const asciiName = filename.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_')
+    return new Response(bytes, {
+      status: 200,
+      headers: {
+        'content-type': doc.mime,
+        'content-length': String(bytes.length),
+        'content-disposition': `attachment; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(filename)}`,
+      },
+    })
+  })
+
   // 置顶 / 改标题：仅房主
   app.patch('/api/rooms/:id/docs/:docId', async (c) => {
     const room = requireRoom(c.req.param('id'))
@@ -1501,10 +1594,14 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
           session.clearHand(actor.seat.id)
         }
       }
+      // 真人插话打断主持人：先中止在途思考/半截发言，稍后按最新上下文重新受理
+      if (room.mode === 'meeting' && room.facilitatorPersonaId && session) {
+        session.abortPersona(room.facilitatorPersonaId)
+      }
       // 真人发言后的分身应答：
       // - @ 点名优先级最高：任何模式下被点到的分身都并行立即回应；
       // - 无 @ 时自由模式按房间设置走串行接龙(round)/并行齐答(parallel)/不应答(off)；
-      // - 会议模式无 @ 不自动应答（由主持人/一起回答等手动入口触发）。
+      // - 会议模式无 @ 由主持人自动接棒，主持人可在本轮动作块里点名秘书/起草人。
       if (invoker) {
         const mentionIds = dedupe(d.mentionPersonaIds ?? [])
         if (mentionIds.length > 0) {
@@ -1516,6 +1613,16 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
           if (targets.length > 0) {
             if (mode === 'parallel') invoker.start(room, targets)
             else if (mode === 'round') invoker.startChain(room, targets)
+          }
+        } else {
+          // 主持人不可用（席位空缺、已归档、模型停用）时静默跳过，不阻断真人发言
+          const facilitatorId = room.facilitatorPersonaId
+          if (facilitatorId) {
+            try {
+              invoker.start(room, resolveInvokeTargets(room, [facilitatorId]), 'human')
+            } catch {
+              // 等待房主手动点名或重新指派主持人
+            }
           }
         }
       }

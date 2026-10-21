@@ -17,10 +17,6 @@ export type MessageStatus = z.infer<typeof messageStatusSchema>
 export const roomModeSchema = z.enum(['free', 'meeting'])
 export type RoomMode = z.infer<typeof roomModeSchema>
 
-/** v0.1 内置讨论模板；null=不使用模板 */
-export const roomTemplateSchema = z.enum(['debate', 'compare', 'code_review', 'red_team'])
-export type RoomTemplate = z.infer<typeof roomTemplateSchema>
-
 export const roomStatusSchema = z.enum(['open', 'closed', 'archived'])
 export type RoomStatus = z.infer<typeof roomStatusSchema>
 

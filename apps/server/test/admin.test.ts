@@ -405,7 +405,6 @@ describe('管理后台 · 房间与系统配置', () => {
       workspaceId: 'default',
       title: '后台可见房',
       mode: 'free',
-      template: null,
       enabledClerk: false,
       enabledFacilitator: false,
       enabledDraftsperson: false,

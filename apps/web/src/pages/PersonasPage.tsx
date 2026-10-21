@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Cherry, Pencil, Plus, Sparkles, Tags, Trash2, Users } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import type { Persona } from '@zebby/shared'
+import type { Persona, SeatRole } from '@zebby/shared'
 import { api, ApiError } from '../lib/api.js'
 import { Avatar, AvatarPicker } from '../components/Avatar.js'
 import { PERSONA_TEMPLATE_IDS } from '../lib/persona-templates.js'
@@ -24,6 +24,13 @@ import { PersonaSignals } from '../components/PersonaSignals.js'
 
 function errKeyOf(e: unknown): string {
   return e instanceof ApiError ? e.messageKey : 'error.generic'
+}
+
+/** 默认角色到界面文案 key */
+const SEAT_ROLE_LABEL: Record<SeatRole, string> = {
+  facilitator: 'rooms.seatFacilitator',
+  clerk: 'rooms.seatClerk',
+  draftsperson: 'rooms.seatDraftsperson',
 }
 
 export function PersonasPage() {
@@ -83,6 +90,9 @@ export function PersonasPage() {
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-2">
                   <span className="truncate font-medium">{p.name}</span>
+                  {p.defaultSeatRole ? (
+                    <Badge>{tt(SEAT_ROLE_LABEL[p.defaultSeatRole])}</Badge>
+                  ) : null}
                   {p.archivedAt ? (
                     <Badge tone="muted">{t('personas.archived')}</Badge>
                   ) : null}
@@ -167,6 +177,7 @@ interface PersonaForm {
   personality: string
   avatarKind: Persona['avatarKind']
   avatarRef: string | null
+  defaultSeatRole: SeatRole | null
 }
 
 function PersonaFormModal({
@@ -183,6 +194,7 @@ function PersonaFormModal({
   const { t } = useTranslation()
   const tt = t as (key: string) => string
   const modelsQuery = useQuery({ queryKey: ['models'], queryFn: api.listModels })
+  const personasQuery = useQuery({ queryKey: ['personas'], queryFn: api.listPersonas })
   const skillsQuery = useQuery({ queryKey: ['skills'], queryFn: api.listSkills })
   // 编辑已有分身时取回已绑定技能，用于回显勾选态
   const boundQuery = useQuery({
@@ -197,6 +209,7 @@ function PersonaFormModal({
     personality: persona?.personality ?? '',
     avatarKind: persona?.avatarKind ?? 'default',
     avatarRef: persona?.avatarRef ?? 'default:zebra-1',
+    defaultSeatRole: persona?.defaultSeatRole ?? null,
   })
   const [errorKey, setErrorKey] = useState<string | null>(null)
   const [skillIds, setSkillIds] = useState<string[]>([])
@@ -234,6 +247,7 @@ function PersonaFormModal({
           personality: form.personality,
           avatarKind: form.avatarKind,
           avatarRef: form.avatarRef,
+          defaultSeatRole: form.defaultSeatRole,
         })
         await api.bindPersonaSkills(persona.id, skillIds)
       } else {
@@ -243,6 +257,7 @@ function PersonaFormModal({
           personality: form.personality,
           avatarKind: form.avatarKind,
           avatarRef: form.avatarRef,
+          defaultSeatRole: form.defaultSeatRole,
         })
         if (skillIds.length > 0) await api.bindPersonaSkills(created.id, skillIds)
       }
@@ -354,6 +369,33 @@ function PersonaFormModal({
               placeholder={t('personas.namePlaceholder')}
               onChange={(e) => set('name', e.target.value)}
             />
+          </Field>
+
+          <Field
+            label={t('personas.defaultRole')}
+            hint={t('personas.defaultRoleHint')}
+            htmlFor="p-seat-role"
+          >
+            <Select
+              id="p-seat-role"
+              value={form.defaultSeatRole ?? ''}
+              onChange={(e) =>
+                set('defaultSeatRole', (e.target.value || null) as SeatRole | null)
+              }
+            >
+              <option value="">{t('personas.defaultRoleNone')}</option>
+              {(['facilitator', 'clerk', 'draftsperson'] as const).map((role) => {
+                const holder = personasQuery.data?.find(
+                  (p) => p.id !== persona?.id && !p.archivedAt && p.defaultSeatRole === role,
+                )
+                return (
+                  <option key={role} value={role} disabled={Boolean(holder)}>
+                    {tt(SEAT_ROLE_LABEL[role])}
+                    {holder ? ` — ${t('personas.defaultRoleTaken')}` : ''}
+                  </option>
+                )
+              })}
+            </Select>
           </Field>
 
           <Field label={t('personas.avatar')}>

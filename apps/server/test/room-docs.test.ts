@@ -144,6 +144,9 @@ const listDocs = (app: AppType, roomId: string, cookie: string) =>
 const rawDoc = (app: AppType, roomId: string, docId: string, cookie: string) =>
   app.request(`/api/rooms/${roomId}/docs/${docId}/raw`, { headers: { cookie } })
 
+const downloadDoc = (app: AppType, roomId: string, docId: string, cookie: string) =>
+  app.request(`/api/rooms/${roomId}/docs/${docId}/download`, { headers: { cookie } })
+
 const patchDoc = (app: AppType, roomId: string, docId: string, cookie: string, body: unknown) =>
   app.request(`/api/rooms/${roomId}/docs/${docId}`, {
     method: 'PATCH',
@@ -189,6 +192,19 @@ describe('房间工作区 · 上传与读取', () => {
     const rawRes = await rawDoc(app, 'room-1', txt.doc.id, cookie)
     expect(rawRes.status).toBe(200)
     expect(await rawRes.text()).toBe('项目背景：甲方案优先')
+
+    const dlRes = await downloadDoc(app, 'room-1', txt.doc.id, cookie)
+    expect(dlRes.status).toBe(200)
+    expect(dlRes.headers.get('content-type')).toBe('text/plain')
+    expect(dlRes.headers.get('content-disposition')).toContain('attachment')
+    expect(dlRes.headers.get('content-disposition')).toContain('notes.txt')
+    expect(await dlRes.text()).toBe('项目背景：甲方案优先')
+
+    // 标题已带扩展名时不得重复追加
+    const mdDl = await downloadDoc(app, 'room-1', md.doc.id, cookie)
+    expect(mdDl.headers.get('content-type')).toBe('text/markdown')
+    expect(mdDl.headers.get('content-disposition')).toContain("filename*=UTF-8''plan.md")
+    expect(mdDl.headers.get('content-disposition')).not.toContain('plan.md.md')
 
     const asset = repos.fileAssets.get(txt.doc.id)
     expect(asset?.path).toBeTruthy()

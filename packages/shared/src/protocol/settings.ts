@@ -119,6 +119,8 @@ export const personaSchema = z.object({
   avatarKind: avatarKindSchema,
   avatarRef: z.string().nullable(),
   personality: z.string(),
+  /** 默认议事席位；null=普通分身 */
+  defaultSeatRole: z.enum(['facilitator', 'clerk', 'draftsperson']).nullable(),
   archivedAt: z.number().int().nullable(),
 })
 export type Persona = z.infer<typeof personaSchema>
@@ -130,6 +132,8 @@ export const personaCreateSchema = z
     avatarKind: avatarKindSchema.default('default'),
     avatarRef: z.string().max(200).nullable().default(null),
     personality: z.string().max(PERSONALITY_MAX).default(''),
+    /** 默认议事席位；缺省/null=普通分身 */
+    defaultSeatRole: z.enum(['facilitator', 'clerk', 'draftsperson']).nullable().optional(),
   })
   .strict()
 export type PersonaCreate = z.infer<typeof personaCreateSchema>
@@ -141,6 +145,8 @@ export const personaPatchSchema = z
     avatarKind: avatarKindSchema.optional(),
     avatarRef: z.string().max(200).nullable().optional(),
     personality: z.string().max(PERSONALITY_MAX).optional(),
+    /** 三态：缺省保持、null 清除、非空更换 */
+    defaultSeatRole: z.enum(['facilitator', 'clerk', 'draftsperson']).nullable().optional(),
   })
   .strict()
 export type PersonaPatchInput = z.infer<typeof personaPatchSchema>

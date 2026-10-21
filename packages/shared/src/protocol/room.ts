@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { roomModeSchema, roomStatusSchema, roomTemplateSchema } from './enums.js'
+import { roomModeSchema, roomStatusSchema } from './enums.js'
 import { NAME_MAX } from './settings.js'
 
 /** 房间标题上限；其余设置走 settings 口袋 */
@@ -59,7 +59,6 @@ export const roomDtoSchema = z.object({
   workspaceId: z.string(),
   title: z.string(),
   mode: roomModeSchema,
-  template: roomTemplateSchema.nullable(),
   status: roomStatusSchema,
   enabledClerk: z.boolean(),
   enabledFacilitator: z.boolean(),
@@ -86,7 +85,6 @@ export const roomSummaryDtoSchema = roomDtoSchema.pick({
   id: true,
   title: true,
   mode: true,
-  template: true,
   status: true,
   departmentId: true,
   passwordSet: true,
@@ -117,8 +115,6 @@ export const roomCreateSchema = z
   .object({
     title: z.string().trim().min(1).max(ROOM_TITLE_MAX),
     mode: roomModeSchema.default('free'),
-    /** 讨论模板（v0.1 仅会议房使用）；缺省/null=不使用 */
-    template: roomTemplateSchema.nullable().optional(),
     /** 入座分身 id 列表（须为未归档分身） */
     personaIds: z.array(z.string().min(1)).max(50).default([]),
     /** 会议房职能席位（仅 mode=meeting 生效） */

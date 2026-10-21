@@ -53,6 +53,10 @@ export const personas = sqliteTable(
     avatarKind: text('avatar_kind', { enum: ['default', 'upload'] }).notNull().default('default'),
     avatarRef: text('avatar_ref'),
     personality: text('personality').notNull().default(''),
+    /** 分身默认议事席位；一个工作区内同一角色只能有一个未归档分身 */
+    defaultSeatRole: text('default_seat_role', {
+      enum: ['facilitator', 'clerk', 'draftsperson'],
+    }),
     createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
     archivedAt: integer('archived_at', { mode: 'timestamp_ms' }),
   },
@@ -61,5 +65,9 @@ export const personas = sqliteTable(
     uniqueIndex('personas_workspace_name_key_uq')
       .on(t.workspaceId, t.nameKey)
       .where(sql`${t.archivedAt} is null`),
+    // 默认席位角色同样只约束未归档分身，归档后角色自动释放
+    uniqueIndex('personas_default_seat_role_uq')
+      .on(t.workspaceId, t.defaultSeatRole)
+      .where(sql`${t.defaultSeatRole} is not null and ${t.archivedAt} is null`),
   ],
 )

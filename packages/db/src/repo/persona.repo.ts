@@ -23,6 +23,7 @@ export class PersonaRepository {
       avatarKind: input.avatarKind ?? ('default' as const),
       avatarRef: input.avatarRef ?? null,
       personality: input.personality ?? '',
+      defaultSeatRole: input.defaultSeatRole ?? null,
       createdAt: new Date(),
       archivedAt: input.archivedAt ?? null,
     }
@@ -48,6 +49,23 @@ export class PersonaRepository {
       .where(and(...conditions))
       .orderBy(asc(personas.createdAt))
       .all()
+  }
+
+  /** 按默认席位角色查找未归档分身：接口层据此拦截角色重复占用 */
+  findByDefaultSeatRole(workspaceId: string, role: NonNullable<PersonaRow['defaultSeatRole']>) {
+    return (
+      this.db
+        .select()
+        .from(personas)
+        .where(
+          and(
+            eq(personas.workspaceId, workspaceId),
+            eq(personas.defaultSeatRole, role),
+            isNull(personas.archivedAt),
+          ),
+        )
+        .get() ?? null
+    )
   }
 
   update(id: string, patch: PersonaPatch): PersonaRow | null {

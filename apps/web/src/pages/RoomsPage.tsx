@@ -1,15 +1,12 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { Building2, Lock, MessagesSquare, Plus } from 'lucide-react'
-import { DISCUSSION_TEMPLATES, DISCUSSION_TEMPLATE_IDS } from '@zebby/prompts'
-import type { TemplateRoleSpec } from '@zebby/prompts'
+import { Building2, Lock, MessagesSquare, Plus, Users } from 'lucide-react'
 import { ROOM_PASSWORD_MIN } from '@zebby/shared'
-import type { Department, ModelConfig, Persona, RoomTemplate, SeatRole } from '@zebby/shared'
+import type { Department, Persona, SeatRole } from '@zebby/shared'
 import { api, ApiError } from '../lib/api.js'
 import { hasPermission, useAuthStatus } from '../lib/auth.js'
-import { pickDefaultModel } from '../lib/model-default.js'
 import { PageHeader } from '../App.js'
 import { Badge, Button, EmptyState, Field, Input, Modal } from '../components/ui.js'
 import { cn } from '../components/ui.js'
@@ -24,23 +21,11 @@ interface RoomLimits {
 }
 /** 空串表示不归属部门（全组织可见） */
 type DepartmentSelection = string
-/** 模板角色行：复用已有分身，或用模型配置新建分身并写入角色卡 */
-interface RosterEntry {
-  personaName: string
-  personality: string
-  reusePersonaId: string | null
-  modelConfigId: string
-}
-interface RosterRow extends RosterEntry {
-  spec: TemplateRoleSpec
-}
 const SEAT_KEYS: SeatRole[] = ['facilitator', 'clerk', 'draftsperson']
-
-const TEMPLATE_LABEL_KEY: Record<RoomTemplate, string> = {
-  debate: 'rooms.templateDebate',
-  compare: 'rooms.templateCompare',
-  code_review: 'rooms.templateCodeReview',
-  red_team: 'rooms.templateRedTeam',
+const SEAT_ROLE_LABEL: Record<SeatRole, string> = {
+  facilitator: 'rooms.seatFacilitator',
+  clerk: 'rooms.seatClerk',
+  draftsperson: 'rooms.seatDraftsperson',
 }
 
 export function RoomsPage() {
@@ -48,12 +33,13 @@ export function RoomsPage() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const [creating, setCreating] = useState(false)
+  /** 一键班底失败时的错误文案键；成功清空 */
+  const [crewErrorKey, setCrewErrorKey] = useState<string | null>(null)
   const authQuery = useAuthStatus()
   const canCreateRoom = hasPermission(authQuery.data, 'room.create')
 
   const roomsQuery = useQuery({ queryKey: ['rooms'], queryFn: api.listRooms })
   const personasQuery = useQuery({ queryKey: ['personas'], queryFn: api.listPersonas })
-  const modelsQuery = useQuery({ queryKey: ['model-configs'], queryFn: api.listModels })
   const departmentsQuery = useQuery({
     queryKey: ['departments'],
     queryFn: async () => (await api.listDepartments()).departments,
@@ -62,6 +48,13 @@ export function RoomsPage() {
   const departmentNameOf = (id: string | null) =>
     id ? departments.find((d) => d.id === id)?.name ?? null : null
 
+  const crewMutation = useMutation({
+    mutationFn: api.createMeetingCrew,
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['personas'] })
+    },
+  })
+
   const createMutation = useMutation({
     mutationFn: (input: {
       title: string
@@ -69,12 +62,26 @@ export function RoomsPage() {
       personaIds: string[]
       seatRoles?: SeatAssign
       limits?: RoomLimits
-      template: RoomTemplate | null
-      roster: RosterEntry[]
       departmentId: string | null
       password: string | null
     }) =>
-      createRoomWithRoster(input),
+      api.createRoom({
+        title: input.title,
+        mode: input.mode,
+        personaIds: input.personaIds,
+        departmentId: input.departmentId,
+        password: input.password,
+        ...(input.mode === 'meeting' ? { seatRoles: input.seatRoles } : {}),
+        ...(input.mode === 'meeting' && input.limits?.maxRounds
+          ? { maxRounds: input.limits.maxRounds }
+          : {}),
+        ...(input.mode === 'meeting' && input.limits?.budgetTokens
+          ? { budgetTokens: input.limits.budgetTokens }
+          : {}),
+        ...(input.mode === 'meeting' && input.limits?.maxDurationMinutes
+          ? { settings: { maxDurationMinutes: input.limits.maxDurationMinutes } }
+          : {}),
+      }),
     onSuccess: (detail) => {
       void queryClient.invalidateQueries({ queryKey: ['rooms'] })
       void queryClient.invalidateQueries({ queryKey: ['personas'] })
@@ -112,9 +119,7 @@ export function RoomsPage() {
               <div className="flex items-center justify-between gap-2">
                 <span className="truncate text-[15px] font-medium">{room.title}</span>
                 <span className="flex shrink-0 items-center gap-1.5">
-                  {room.template ? (
-                    <Badge tone="accent">{t(TEMPLATE_LABEL_KEY[room.template])}</Badge>
-                  ) : room.mode === 'meeting' ? (
+                  {room.mode === 'meeting' ? (
                     <Badge tone="accent">{t('rooms.modeMeeting')}</Badge>
                   ) : (
                     <Badge>{t('rooms.modeFree')}</Badge>
@@ -160,19 +165,33 @@ export function RoomsPage() {
       <NewRoomModal
         open={creating}
         busy={createMutation.isPending}
+        crewBusy={crewMutation.isPending}
+        crewErrorKey={crewErrorKey}
         personas={personasQuery.data ?? []}
-        models={(modelsQuery.data ?? []).filter((m) => m.enabled !== false)}
         departments={departments}
-        onClose={() => setCreating(false)}
-        onSubmit={(title, mode, personaIds, seatRoles, limits, template, roster, departmentId, password) =>
+        onClose={() => {
+          setCreating(false)
+          setCrewErrorKey(null)
+        }}
+        onCreateCrew={async () => {
+          setCrewErrorKey(null)
+          try {
+            const result = await crewMutation.mutateAsync()
+            return result.personas
+          } catch (err) {
+            setCrewErrorKey(
+              err instanceof ApiError ? err.messageKey : 'error.generic',
+            )
+            return []
+          }
+        }}
+        onSubmit={(title, mode, personaIds, seatRoles, limits, departmentId, password) =>
           createMutation.mutate({
             title,
             mode,
             personaIds,
             seatRoles,
             limits,
-            template,
-            roster,
             departmentId,
             password,
           })
@@ -185,77 +204,32 @@ export function RoomsPage() {
   )
 }
 
-/** 模板角色：先串行创建新分身（或复用同名/所选分身），再带 template 建房 */
-async function createRoomWithRoster(input: {
-  title: string
-  mode: RoomMode
-  personaIds: string[]
-  seatRoles?: SeatAssign
-  limits?: RoomLimits
-  template: RoomTemplate | null
-  roster: RosterEntry[]
-  departmentId: string | null
-  password: string | null
-}) {
-  const personaIds = [...input.personaIds]
-  for (const entry of input.roster) {
-    if (entry.reusePersonaId) {
-      if (!personaIds.includes(entry.reusePersonaId)) personaIds.push(entry.reusePersonaId)
-    } else {
-      const p = await api.createPersona({
-        name: entry.personaName,
-        modelConfigId: entry.modelConfigId,
-        avatarKind: 'default',
-        avatarRef: null,
-        personality: entry.personality,
-      })
-      personaIds.push(p.id)
-    }
-  }
-  return api.createRoom({
-    title: input.title,
-    mode: input.mode,
-    personaIds,
-    template: input.template,
-    departmentId: input.departmentId,
-    password: input.password,
-    ...(input.mode === 'meeting' ? { seatRoles: input.seatRoles } : {}),
-    ...(input.mode === 'meeting' && input.limits?.maxRounds
-      ? { maxRounds: input.limits.maxRounds }
-      : {}),
-    ...(input.mode === 'meeting' && input.limits?.budgetTokens
-      ? { budgetTokens: input.limits.budgetTokens }
-      : {}),
-    ...(input.mode === 'meeting' && input.limits?.maxDurationMinutes
-      ? { settings: { maxDurationMinutes: input.limits.maxDurationMinutes } }
-      : {}),
-  })
-}
-
 function NewRoomModal({
   open,
   busy,
+  crewBusy,
+  crewErrorKey,
   personas,
-  models,
   departments,
   onClose,
+  onCreateCrew,
   onSubmit,
   errorKey,
 }: {
   open: boolean
   busy: boolean
+  crewBusy: boolean
+  crewErrorKey: string | null
   personas: Persona[]
-  models: ModelConfig[]
   departments: Department[]
   onClose: () => void
+  onCreateCrew: () => Promise<Persona[]>
   onSubmit: (
     title: string,
     mode: RoomMode,
     personaIds: string[],
     seatRoles: SeatAssign | undefined,
     limits: RoomLimits,
-    template: RoomTemplate | null,
-    roster: RosterEntry[],
     departmentId: string | null,
     password: string | null,
   ) => void
@@ -269,14 +243,9 @@ function NewRoomModal({
   const [maxRounds, setMaxRounds] = useState('')
   const [budgetTokens, setBudgetTokens] = useState('')
   const [maxDurationMinutes, setMaxDurationMinutes] = useState('')
-  const [templateId, setTemplateId] = useState<RoomTemplate | null>(null)
-  const [benben, setBenben] = useState(false)
-  const [roster, setRoster] = useState<RosterRow[]>([])
   const [departmentId, setDepartmentId] = useState<DepartmentSelection>('')
   /** 房间入口口令；空串=不设密码 */
   const [password, setPassword] = useState('')
-  /** 当前由模板自动选中的复用分身 id，切模板时据此回收选中态 */
-  const managedIdsRef = useRef<Set<string>>(new Set())
 
   const reset = () => {
     setTitle('')
@@ -286,90 +255,34 @@ function NewRoomModal({
     setMaxRounds('')
     setBudgetTokens('')
     setMaxDurationMinutes('')
-    setTemplateId(null)
-    setBenben(false)
-    setRoster([])
     setDepartmentId('')
     setPassword('')
-    managedIdsRef.current = new Set()
   }
   useEffect(() => {
     if (open) reset()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
 
-  const findByName = (name: string): string | null =>
-    personas.find((p) => p.nameKey === name.trim().toLowerCase())?.id ?? null
-
-  const buildRows = (id: RoomTemplate, withBenben: boolean): RosterRow[] => {
-    const spec = DISCUSSION_TEMPLATES[id]
-    const slots = [...spec.roles, ...(withBenben ? spec.optionalRoles : [])]
-    return slots.map((role) => ({
-      spec: role,
-      personaName: role.personaName,
-      personality: role.card,
-      reusePersonaId: findByName(role.personaName),
-      modelConfigId: pickDefaultModel(models)?.id ?? '',
-    }))
+  /** 把带有默认角色的分身加入在席并在席位空缺时自动落座 */
+  const seatDefaultRoles = (list: Persona[]) => {
+    const owners = list.filter((p) => p.defaultSeatRole)
+    if (owners.length === 0) return
+    setSelected((prev) => [...new Set([...prev, ...owners.map((p) => p.id)])])
+    setSeats((prev) => {
+      const copy: SeatAssign = { ...prev }
+      for (const p of owners) {
+        const role = p.defaultSeatRole
+        if (role && !copy[role]) copy[role] = p.id
+      }
+      return copy
+    })
   }
 
-  const applyTemplate = (id: RoomTemplate | null) => {
-    setTemplateId(id)
-    setBenben(false)
-    const prevManaged = managedIdsRef.current
-    const rows = id ? buildRows(id, false) : []
-    const nextManaged = new Set(
-      rows.map((r) => r.reusePersonaId).filter((x): x is string => x !== null),
-    )
-    managedIdsRef.current = nextManaged
-    setRoster(rows)
-    setSelected((prev) => [
-      ...prev.filter((x) => !prevManaged.has(x)),
-      ...nextManaged,
-    ])
+  /** 一键补齐主持人/秘书/起草人，成功后自动选中并落座 */
+  const setupCrew = async () => {
+    const crew = await onCreateCrew()
+    if (crew.length > 0) seatDefaultRoles(crew)
   }
-
-  const toggleBenben = (on: boolean) => {
-    if (!templateId) return
-    setBenben(on)
-    const fixed = roster.filter((r) => r.spec.key !== 'benben')
-    const added = on
-      ? buildRows(templateId, true).filter((r) => r.spec.key === 'benben')
-      : []
-    const next = [...fixed, ...added]
-    const nextManaged = new Set(
-      next.map((r) => r.reusePersonaId).filter((x): x is string => x !== null),
-    )
-    const prevManaged = managedIdsRef.current
-    managedIdsRef.current = nextManaged
-    setSelected((s) => syncManaged(s, prevManaged, nextManaged))
-    setRoster(next)
-  }
-
-  /** 按模板管理集合增删复用分身选中态 */
-  const syncManaged = (
-    current: string[],
-    prev: Set<string>,
-    next: Set<string>,
-  ): string[] => [...current.filter((x) => !prev.has(x)), ...next]
-
-  const setRowSource = (key: string, reusePersonaId: string | null) => {
-    const oldId = roster.find((r) => r.spec.key === key)?.reusePersonaId ?? null
-    if (oldId && managedIdsRef.current.has(oldId)) {
-      managedIdsRef.current.delete(oldId)
-      setSelected((s) => s.filter((x) => x !== oldId))
-    }
-    setRoster((prev) =>
-      prev.map((r) => (r.spec.key === key ? { ...r, reusePersonaId } : r)),
-    )
-    if (reusePersonaId) {
-      managedIdsRef.current.add(reusePersonaId)
-      setSelected((s) => (s.includes(reusePersonaId) ? s : [...s, reusePersonaId]))
-    }
-  }
-
-  const setRowModel = (key: string, modelConfigId: string) =>
-    setRoster((prev) => prev.map((r) => (r.spec.key === key ? { ...r, modelConfigId } : r)))
 
   /** 空串=不限；仅接受正整数，其他输入视为非法（阻止提交） */
   const parsePositiveInt = (raw: string): number | null | undefined => {
@@ -385,10 +298,9 @@ function NewRoomModal({
     maxDurationMinutes: parsePositiveInt(maxDurationMinutes),
   }
   const limitsValid = Object.values(limitsValues).every((v) => v !== null)
-  const rosterValid = roster.every((r) => r.reusePersonaId || r.modelConfigId)
 
   const passwordValid = password.length === 0 || password.length >= ROOM_PASSWORD_MIN
-  const valid = title.trim().length > 0 && limitsValid && rosterValid && passwordValid
+  const valid = title.trim().length > 0 && limitsValid && passwordValid
   const submit = () => {
     if (!valid || busy) return
     // 仅提交已选分身且仍在选中列表里的席位
@@ -409,43 +321,30 @@ function NewRoomModal({
       selected,
       Object.keys(seatRoles).length > 0 ? seatRoles : undefined,
       limits,
-      templateId,
-      roster.map((r) => ({
-        personaName: r.personaName,
-        personality: r.personality,
-        reusePersonaId: r.reusePersonaId,
-        modelConfigId: r.modelConfigId,
-      })),
       departmentId || null,
       password.length > 0 ? password : null,
     )
   }
 
-  const togglePersona = (id: string) =>
-    setSelected((prev) => {
-      const next = prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
-      if (prev.includes(id)) {
-        setSeats((cur) => {
-          const copy: SeatAssign = { ...cur }
-          for (const key of SEAT_KEYS) if (copy[key] === id) delete copy[key]
-          return copy
-        })
+  const togglePersona = (id: string) => {
+    const active = selected.includes(id)
+    setSelected(active ? selected.filter((x) => x !== id) : [...selected, id])
+    setSeats((cur) => {
+      const copy: SeatAssign = { ...cur }
+      if (active) {
+        for (const key of SEAT_KEYS) if (copy[key] === id) delete copy[key]
+        return copy
       }
-      return next
+      // 选中带默认角色的分身时，对应席位空缺则自动落座
+      const role = personas.find((p) => p.id === id)?.defaultSeatRole
+      if (role && !copy[role]) copy[role] = id
+      return copy
     })
+  }
 
   const modeOptions: Array<{ value: RoomMode; label: string; hint: string }> = [
     { value: 'free', label: t('rooms.modeFree'), hint: t('rooms.modeFreeHint') },
     { value: 'meeting', label: t('rooms.modeMeeting'), hint: t('rooms.modeMeetingHint') },
-  ]
-
-  const templateOptions: Array<{ value: RoomTemplate | null; label: string; hint: string }> = [
-    { value: null, label: t('rooms.templateNone'), hint: t('rooms.templateNoneHint') },
-    ...DISCUSSION_TEMPLATE_IDS.map((id) => ({
-      value: id,
-      label: t(TEMPLATE_LABEL_KEY[id]),
-      hint: t(`${TEMPLATE_LABEL_KEY[id]}Hint`),
-    })),
   ]
 
   return (
@@ -488,7 +387,8 @@ function NewRoomModal({
                   aria-pressed={active}
                   onClick={() => {
                     setMode(opt.value)
-                    if (opt.value === 'free') applyTemplate(null)
+                    // 切到议事时把已有默认角色的分身直接带进来
+                    if (opt.value === 'meeting') seatDefaultRoles(personas)
                   }}
                   className={cn(
                     'flex flex-col gap-1 rounded-card border px-3 py-2.5 text-left transition-colors duration-[180ms]',
@@ -534,96 +434,24 @@ function NewRoomModal({
           />
         </Field>
         {mode === 'meeting' ? (
-          <Field label={t('rooms.templateLabel')}>
-            <div className="flex flex-col gap-2">
-              <div className="grid grid-cols-2 gap-2">
-                {templateOptions.map((opt) => {
-                  const active = templateId === opt.value
-                  return (
-                    <button
-                      key={opt.value ?? 'none'}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => applyTemplate(opt.value)}
-                      className={cn(
-                        'flex flex-col gap-1 rounded-card border px-3 py-2.5 text-left transition-colors duration-[180ms]',
-                        active ? 'border-accent bg-accent-soft' : 'border-line hover:bg-muted',
-                      )}
-                    >
-                      <span
-                        className={cn(
-                          'text-[13px] font-medium',
-                          active ? 'text-accent' : 'text-content',
-                        )}
-                      >
-                        {opt.label}
-                      </span>
-                      <span className="text-[11px] leading-snug text-tertiary">{opt.hint}</span>
-                    </button>
-                  )
-                })}
+          <div className="flex flex-col gap-2 rounded-card border border-line bg-muted px-3 py-2.5">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex min-w-0 flex-col gap-0.5">
+                <span className="text-[13px] font-medium">{t('rooms.crewTitle')}</span>
+                <span className="text-[11px] leading-snug text-tertiary">{t('rooms.crewHint')}</span>
               </div>
-              {templateId ? (
-                <div className="flex flex-col gap-2">
-                  <p className="text-[11px] leading-snug text-tertiary">{t('rooms.templateRosterHint')}</p>
-                  {roster.map((row) => (
-                    <div
-                      key={row.spec.key}
-                      className="flex flex-col gap-1.5 rounded-card border border-line px-3 py-2"
-                    >
-                      <span className="text-[13px] font-medium">
-                        {row.personaName}
-                        <span className="ml-1.5 font-normal text-tertiary">
-                          {t(`rooms.templateRole${cap(row.spec.role)}`)}
-                        </span>
-                      </span>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <select
-                          value={row.reusePersonaId ?? ''}
-                          onChange={(e) => setRowSource(row.spec.key, e.target.value || null)}
-                          className="min-w-0 flex-1 rounded-tag border border-line bg-surface px-2 py-1.5 text-[13px] text-content outline-none focus:border-accent"
-                        >
-                          <option value="">{t('rooms.templateCreateNew')}</option>
-                          {personas.map((p) => (
-                            <option key={p.id} value={p.id}>
-                              {p.name}
-                            </option>
-                          ))}
-                        </select>
-                        {!row.reusePersonaId ? (
-                          <select
-                            value={row.modelConfigId}
-                            aria-invalid={!row.modelConfigId}
-                            onChange={(e) => setRowModel(row.spec.key, e.target.value)}
-                            className="min-w-0 flex-1 rounded-tag border border-line bg-surface px-2 py-1.5 text-[13px] text-content outline-none focus:border-accent"
-                          >
-                            <option value="">{t('models.name')}</option>
-                            {models.map((m) => (
-                              <option key={m.id} value={m.id}>
-                                {m.name}
-                              </option>
-                            ))}
-                          </select>
-                        ) : null}
-                      </div>
-                    </div>
-                  ))}
-                  <label className="flex items-center gap-2 text-[13px] text-secondary">
-                    <input
-                      type="checkbox"
-                      checked={benben}
-                      onChange={(e) => toggleBenben(e.target.checked)}
-                      className="accent-[var(--color-accent)]"
-                    />
-                    {t('rooms.templateBenbenToggle')}
-                  </label>
-                  {!rosterValid ? (
-                    <p className="text-xs text-danger">{t('rooms.templateModelRequired')}</p>
-                  ) : null}
-                </div>
-              ) : null}
+              <Button
+                variant="ghost"
+                disabled={crewBusy}
+                onClick={() => void setupCrew()}
+                className="shrink-0"
+              >
+                <Users size={14} strokeWidth={1.5} />
+                {crewBusy ? t('common.saving') : t('rooms.crewCreate')}
+              </Button>
             </div>
-          </Field>
+            {crewErrorKey ? <p className="text-xs text-danger">{t(crewErrorKey)}</p> : null}
+          </div>
         ) : null}
         <Field label={t('rooms.selectPersonas')} hint={t('rooms.selectHint')}>
           {personas.length === 0 ? (
@@ -646,6 +474,11 @@ function NewRoomModal({
                     )}
                   >
                     {p.name}
+                    {p.defaultSeatRole ? (
+                      <span className="ml-1 text-[11px] opacity-75">
+                        {t(SEAT_ROLE_LABEL[p.defaultSeatRole])}
+                      </span>
+                    ) : null}
                   </button>
                 )
               })}
@@ -657,9 +490,7 @@ function NewRoomModal({
             <div className="flex flex-col gap-2">
               {SEAT_KEYS.map((role) => (
                 <label key={role} className="flex items-center gap-2 text-[13px]">
-                  <span className="w-16 shrink-0 text-secondary">
-                    {t(`rooms.seat${role[0]!.toUpperCase()}${role.slice(1)}`)}
-                  </span>
+                  <span className="w-16 shrink-0 text-secondary">{t(SEAT_ROLE_LABEL[role])}</span>
                   <select
                     value={seats[role] ?? ''}
                     onChange={(e) =>
@@ -733,8 +564,4 @@ function NewRoomModal({
       </div>
     </Modal>
   )
-}
-
-function cap(role: TemplateRoleSpec['role']): string {
-  return role[0]!.toUpperCase() + role.slice(1)
 }
