@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { FileSignature, FolderOpen, ListTodo, MessagesSquare, ScrollText, UserCog, Users } from 'lucide-react'
+import { FileSignature, FolderOpen, ListTodo, MessagesSquare, ScrollText, SlidersHorizontal, UserCog, Users } from 'lucide-react'
 import type {
   BoardItemDto,
   DecisionDto,
@@ -29,6 +29,7 @@ import { MembersPanel } from './room/MembersPanel.js'
 import { MessageBubble } from './room/MessageBubble.js'
 import { ChainTypingRow, QueueBar, RoomHeader } from './room/RoomHeader.js'
 import { RightRail } from './room/RightRail.js'
+import { RoomConfigPanel } from './room/RoomConfigPanel.js'
 import { RoomPasswordModal } from './room/RoomPasswordModal.js'
 import { RoomPasswordGate } from './room/RoomPasswordGate.js'
 import { SeatsPanel } from './room/SeatsPanel.js'
@@ -99,6 +100,9 @@ export function RoomPage() {
   })
   const [decisionsBusy, setDecisionsBusy] = useState(false)
   const [seatBusy, setSeatBusy] = useState(false)
+  /** 配置面板里的邀请分身入席：记录正在提交的分身 id 与最近一次失败原因 */
+  const [inviteBusyId, setInviteBusyId] = useState<string | null>(null)
+  const [inviteError, setInviteError] = useState<string | null>(null)
   /** 待确认移出的真人席位（房主操作） */
   const [kickTarget, setKickTarget] = useState<RoomMemberDto | null>(null)
   const [kickBusy, setKickBusy] = useState(false)
@@ -201,6 +205,14 @@ export function RoomPage() {
     for (const p of personasQuery.data ?? []) map.set(p.id, p)
     return map
   }, [personasQuery.data])
+
+  /** 分身库中尚未入席的分身，供配置面板一键邀请 */
+  const inviteCandidates = useMemo(() => {
+    const seated = new Set(
+      members.filter((m) => m.personaId !== null).map((m) => m.personaId as string),
+    )
+    return (personasQuery.data ?? []).filter((p) => !seated.has(p.id))
+  }, [members, personasQuery.data])
 
   // REST 详情在首个 snapshot 前兜底；snapshot 后以实时态为准
   useEffect(() => {
@@ -822,6 +834,20 @@ export function RoomPage() {
     }
   }
 
+  async function invitePersona(personaId: string) {
+    if (!roomId || inviteBusyId) return
+    setInviteBusyId(personaId)
+    setInviteError(null)
+    try {
+      const res = await api.addRoomPersona(roomId, personaId)
+      setMembers(res.members)
+    } catch (err) {
+      setInviteError(t(err instanceof ApiError ? err.messageKey : 'error.generic'))
+    } finally {
+      setInviteBusyId(null)
+    }
+  }
+
   async function confirmKick() {
     if (!roomId || !kickTarget || kickBusy) return
     setKickBusy(true)
@@ -946,6 +972,15 @@ export function RoomPage() {
                 { key: 'seats' as const, icon: UserCog, label: t('rooms.seats') },
                 { key: 'summary' as const, icon: ScrollText, label: t('rooms.summary') },
                 { key: 'decisions' as const, icon: FileSignature, label: t('rooms.decisions'), badge: decisions.length },
+              ]
+            : []),
+          ...(isHost
+            ? [
+                {
+                  key: 'config' as const,
+                  icon: SlidersHorizontal,
+                  label: t('rooms.tableConfig'),
+                },
               ]
             : []),
         ]),
@@ -1202,17 +1237,6 @@ export function RoomPage() {
           onSend={(mentionIds) => void handleSend(mentionIds)}
           onTyping={(typing) => send({ op: 'typing', state: typing })}
           onToggleHand={() => send({ op: myHandRaised ? 'lower_hand' : 'raise_hand' })}
-          showModeSwitch={!isMeetingRoom && isHost && !isClosed && personaMembers.length > 0}
-          replyMode={replyMode}
-          onReplyModeChange={(mode) => void handleReplyModeChange(mode)}
-          autoRetrieval={room.settings.autoRetrieval !== false}
-          onAutoRetrievalChange={() => void handleAutoRetrievalChange()}
-          showToolsSwitch={isHost && !isClosed}
-          toolsEnabled={room.settings.toolsEnabled !== false}
-          onToolsEnabledChange={() => void handleToolsEnabledChange()}
-          toolMaxRounds={room.settings.toolMaxRounds ?? 2}
-          toolCallsPerRound={room.settings.toolCallsPerRound ?? 3}
-          onToolLimitChange={(patch) => void handleToolLimitChange(patch)}
           mentionables={mentionables}
           chip={composerChip}
           onCancelChip={() => {
@@ -1309,22 +1333,41 @@ export function RoomPage() {
               />
             ),
             decisions: (
-              <DecisionsPanel
-                roomId={roomId}
-                decisions={decisions}
-                isClosed={isClosed}
-                canExport={canExport}
-                busy={decisionsBusy}
-                drafts={objectionDrafts}
-                onDraftChange={(decisionId, value) =>
-                  setObjectionDrafts((prev) => ({ ...prev, [decisionId]: value }))
-                }
-                onDraft={() => void draftDecision()}
-                onObject={(decisionId) => void objectDecision(decisionId)}
-                onSign={(decisionId) => void signDecision(decisionId)}
-              />
-            ),
-          }}
+                <DecisionsPanel
+                  roomId={roomId}
+                  decisions={decisions}
+                  isClosed={isClosed}
+                  canExport={canExport}
+                  busy={decisionsBusy}
+                  drafts={objectionDrafts}
+                  onDraftChange={(decisionId, value) =>
+                    setObjectionDrafts((prev) => ({ ...prev, [decisionId]: value }))
+                  }
+                  onDraft={() => void draftDecision()}
+                  onObject={(decisionId) => void objectDecision(decisionId)}
+                  onSign={(decisionId) => void signDecision(decisionId)}
+                />
+              ),
+              config: !isVisitor ? (
+                <RoomConfigPanel
+                  isMeetingRoom={isMeetingRoom}
+                  isClosed={isClosed}
+                  replyMode={replyMode}
+                  onReplyModeChange={(mode) => void handleReplyModeChange(mode)}
+                  autoRetrieval={room.settings.autoRetrieval !== false}
+                  onToggleAutoRetrieval={() => void handleAutoRetrievalChange()}
+                  toolsEnabled={room.settings.toolsEnabled !== false}
+                  onToggleTools={() => void handleToolsEnabledChange()}
+                  toolMaxRounds={room.settings.toolMaxRounds ?? 2}
+                  toolCallsPerRound={room.settings.toolCallsPerRound ?? 3}
+                  onToolLimitChange={(patch) => void handleToolLimitChange(patch)}
+                  inviteCandidates={inviteCandidates}
+                  inviteBusyId={inviteBusyId}
+                  inviteError={inviteError}
+                  onInvite={(personaId) => void invitePersona(personaId)}
+                />
+              ) : undefined,
+            }}
         />
       ) : null}
 

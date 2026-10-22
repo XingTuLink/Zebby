@@ -384,6 +384,12 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify({ seatRole }),
     }),
+  /** 建房后邀请分身入席（房主）；返回刷新后的完整在席列表 */
+  addRoomPersona: (roomId: string, personaId: string) =>
+    request<{ members: RoomMemberDto[] }>(`/api/rooms/${roomId}/personas`, {
+      method: 'POST',
+      body: JSON.stringify({ personaId }),
+    }),
   /** 房主移出真人在席成员；服务端撤销其访客会话并关闭连接 */
   kickMember: (roomId: string, memberId: string) =>
     request<{ members: RoomMemberDto[] }>(`/api/rooms/${roomId}/members/${memberId}`, {

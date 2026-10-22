@@ -4,7 +4,14 @@ import type { LucideIcon } from 'lucide-react'
 export type PresenceMap = Record<string, 'online' | 'offline' | 'typing' | 'reconnecting'>
 
 /** 右侧功能栏可展开的面板 */
-export type RightTab = 'workspace' | 'members' | 'board' | 'seats' | 'summary' | 'decisions'
+export type RightTab =
+  | 'workspace'
+  | 'members'
+  | 'board'
+  | 'seats'
+  | 'summary'
+  | 'decisions'
+  | 'config'
 
 export type SeatRole = 'facilitator' | 'clerk' | 'draftsperson'
 

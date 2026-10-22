@@ -164,6 +164,12 @@ export const roomMemberSeatPatchSchema = z
   .strict()
 export type RoomMemberSeatPatch = z.infer<typeof roomMemberSeatPatchSchema>
 
+/** POST /api/rooms/:id/personas：建房后追加分身入席（会议职能由席位面板另行指派） */
+export const roomPersonaAddSchema = z
+  .object({ personaId: z.string().min(1) })
+  .strict()
+export type RoomPersonaAdd = z.infer<typeof roomPersonaAddSchema>
+
 /** 房间详情：元信息 + 在线席位 */
 export const roomDetailDtoSchema = z.object({
   room: roomDtoSchema,

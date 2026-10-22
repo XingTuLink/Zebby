@@ -48,6 +48,7 @@ import {
   ROOM_DOC_TITLE_MAX,
   roomMemberSeatPatchSchema,
   roomPatchSchema,
+  roomPersonaAddSchema,
   roomPasswordVerifySchema,
   roomDetailDtoSchema,
   skillCreateSchema,
@@ -1168,6 +1169,44 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     })
     manager?.broadcastRoomUpdated(room.id)
     return c.json({ member: toRoomMemberDto(updated!) })
+  })
+
+  // 建房后邀请分身入席：仅房主；已在席或已归档统一拦下，职能席位随后在席位面板指派
+  app.post('/api/rooms/:id/personas', async (c) => {
+    const room = requireRoom(c.req.param('id'))
+    requireRoomHost(repos, room, c)
+    if (room.status !== 'open') {
+      throw new ResponseError(409, 'room_not_open', 'room.notOpen')
+    }
+    const parsed = roomPersonaAddSchema.safeParse(await readJson(c))
+    if (!parsed.success) {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
+    }
+    const persona = repos.personas.get(parsed.data.personaId)
+    if (!persona || persona.workspaceId !== DEFAULT_WORKSPACE_ID || persona.archivedAt) {
+      throw new ResponseError(400, 'persona_unavailable', 'room.personaUnavailable')
+    }
+    if (repos.roomMembers.findActiveByPersona(room.id, persona.id)) {
+      throw new ResponseError(409, 'persona_already_seated', 'room.personaAlreadySeated')
+    }
+    try {
+      repos.roomMembers.create({
+        roomId: room.id,
+        memberKind: 'persona',
+        personaId: persona.id,
+        userId: null,
+        displayName: persona.name,
+        seatRole: null,
+        isTempVisitor: false,
+        online: false,
+        costOwnerKind: 'config',
+        costOwnerRef: persona.modelConfigId,
+      })
+    } catch (err) {
+      throw mapConstraint(err)
+    }
+    manager?.broadcastMembers(room.id)
+    return c.json({ members: detailMembers(room.id) }, 201)
   })
 
   // 移出席位：仅房主；仅真人在席成员，房主本人不可被移出

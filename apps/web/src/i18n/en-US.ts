@@ -309,6 +309,14 @@ export const enUS: TranslationDict = {
     toolRoundsHint: 'Max tool rounds per message (1-5, default 2)',
     toolCalls: 'Calls/round',
     toolCallsHint: 'Max tool calls per round (1-8, default 3)',
+    tableConfig: 'Table settings',
+    tableConfigHint: 'Reply mode, retrieval and external tools for this table. Host only.',
+    configReplyMode: 'Reply mode',
+    configPersonas: 'Invite personas',
+    configPersonasHint: 'Add personas that were not seated when the table was created; assign meeting roles under Seats.',
+    configPersonasEmpty: 'Every persona is already at this table',
+    configPersonaInvite: 'Seat',
+    configPersonaInviting: 'Seating',
     chainTyping: '{{name}} is typing',
     closeRoom: 'Wrap up',
     closeConfirm:
@@ -558,6 +566,7 @@ export const enUS: TranslationDict = {
   errors: {
     'room.notOpen': 'This table has wrapped up; this action is not allowed',
     'room.personaUnavailable': 'That persona is not seated or unavailable',
+    'room.personaAlreadySeated': 'That persona is already at this table',
     'room.departmentNotFound': 'Department not found or deleted',
     'room.refInvalid': 'The referenced message does not belong to this table',
     'room.threadInvalid': 'The reply does not belong to the expected thread',

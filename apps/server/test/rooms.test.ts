@@ -120,6 +120,38 @@ describe('房间 REST', () => {
     expect(body.error.messageKey).toBe('room.personaUnavailable')
   })
 
+  test('建房后邀请分身入席；重复邀请返回 409', async () => {
+    const { app } = setup()
+    const { personaId } = await createPersona(app)
+    const created: any = await (
+      await app.request('/api/rooms', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ title: '后补席位' }),
+      })
+    ).json()
+
+    const invited = await app.request(`/api/rooms/${created.room.id}/personas`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ personaId }),
+    })
+    expect(invited.status).toBe(201)
+    const invitedBody: any = await invited.json()
+    expect(invitedBody.members).toHaveLength(2)
+    const seat = invitedBody.members.find((m: any) => m.memberKind === 'persona')
+    expect(seat).toMatchObject({ personaId, seatRole: null })
+
+    const again = await app.request(`/api/rooms/${created.room.id}/personas`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ personaId }),
+    })
+    expect(again.status).toBe(409)
+    const againBody: any = await again.json()
+    expect(againBody.error.messageKey).toBe('room.personaAlreadySeated')
+  })
+
   test('列表/详情/404', async () => {
     const { app } = setup()
     const created: any = await (
