@@ -152,7 +152,7 @@ export function Composer({
     <>
       {/* 引用/回复目标 chip */}
       {chip ? (
-        <div className="mx-auto w-full max-w-3xl px-6 pb-2">
+        <div className="mx-auto w-full max-w-3xl px-3 pb-2 sm:px-6">
           <div className="flex items-center gap-2 rounded-tag bg-muted px-3 py-1.5 text-xs">
             {chip.kind === 'quote' ? (
               <QuoteIcon size={13} strokeWidth={1.6} className="shrink-0 text-accent" />
@@ -177,7 +177,7 @@ export function Composer({
       ) : null}
 
       {/* 输入区 */}
-      <div className="border-t border-line px-6 py-4">
+      <div className="border-t border-line px-3 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6 sm:py-4">
         <div className="relative mx-auto max-w-3xl">
           {pickerOpen ? (
             <div className="absolute bottom-full left-0 mb-2 w-64 overflow-hidden rounded-card border border-line bg-surface shadow-card">
@@ -210,6 +210,8 @@ export function Composer({
               value={draft}
               rows={2}
               disabled={isClosed}
+              // 小屏用 16px 避免 iOS 聚焦时自动放大
+              className="text-[16px] sm:text-[14px]"
               placeholder={t('rooms.composerPlaceholder')}
               onChange={(e) => {
                 onDraftChange(e.target.value)
@@ -246,7 +248,7 @@ export function Composer({
                 aria-pressed={myHandRaised}
                 title={myHandRaised ? t('rooms.lowerHand') : t('rooms.raiseHand')}
                 aria-label={myHandRaised ? t('rooms.lowerHand') : t('rooms.raiseHand')}
-                className="h-[38px] w-[38px] !px-0"
+                className="h-10 w-10 shrink-0 !px-0 sm:h-[38px] sm:w-[38px]"
               >
                 <Hand size={16} strokeWidth={1.6} />
               </Button>
@@ -255,7 +257,7 @@ export function Composer({
               onClick={submit}
               disabled={isClosed || draft.trim().length === 0}
               aria-label={t('rooms.send')}
-              className="h-[38px] w-[38px] !px-0"
+              className="h-10 w-10 shrink-0 !px-0 sm:h-[38px] sm:w-[38px]"
             >
               <SendHorizontal size={17} strokeWidth={1.5} />
             </Button>

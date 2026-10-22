@@ -127,10 +127,10 @@ export function App() {
   }
 
   return (
-    <div className="relative flex h-screen w-full">
+    <div className="relative flex h-dvh w-full">
       <aside
         className={cn(
-          'flex h-screen shrink-0 flex-col gap-1 border-r border-line transition-[width] duration-200 ease-[var(--ease)]',
+          'flex h-dvh shrink-0 flex-col gap-1 border-r border-line transition-[width] duration-200 ease-[var(--ease)]',
           collapsed ? 'w-14 px-2 py-4' : 'w-52 px-3 py-6',
           // md 以下强制图标轨，给房间三栏让位
           'max-md:w-14 max-md:px-2 max-md:py-4',
@@ -375,7 +375,7 @@ export function App() {
         )}
       </aside>
 
-      <main className="h-screen min-w-0 flex-1 overflow-hidden">
+      <main className="h-dvh min-w-0 flex-1 overflow-hidden">
         {isRoomRoute ? (
           <Outlet />
         ) : (

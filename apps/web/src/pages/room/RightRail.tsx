@@ -20,7 +20,7 @@ export function RightRail({ tabs, active, onSelect, onClose, panels }: RightRail
   return (
     <aside
       className={cn(
-        'flex h-screen shrink-0 flex-col border-line bg-panel transition-[width,transform] duration-200 ease-[var(--ease)]',
+        'flex h-dvh shrink-0 flex-col border-line bg-panel transition-[width,transform] duration-200 ease-[var(--ease)]',
         // lg 及以上：内联栏，收起为窄图标条
         'lg:border-l',
         active ? 'lg:w-80' : 'lg:w-14',

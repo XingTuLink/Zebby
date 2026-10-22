@@ -1121,9 +1121,9 @@ export function RoomPage() {
     : null
 
   return (
-    <div className="flex h-screen min-w-0 bg-page">
+    <div className="flex h-dvh min-w-0 bg-page">
       {/* 中列：头部 + 发言时间线 + 输入 */}
-      <main className="flex h-screen min-w-0 flex-1 flex-col">
+      <main className="flex h-dvh min-w-0 flex-1 flex-col">
         <RoomHeader
           roomId={roomId}
           title={room.title}
@@ -1250,6 +1250,28 @@ export function RoomPage() {
         {error ? (
           <div className="mx-3 mb-2 rounded-button bg-danger-soft px-3 py-2 text-[13px] text-danger sm:mx-6">
             {error}
+          </div>
+        ) : null}
+
+        {/* lg 以下：右栏页签内联在输入区上方，避免浮动坞压住输入框 */}
+        {railTabs.length > 0 && rightTab === null ? (
+          <div className="flex items-center gap-1 overflow-x-auto border-t border-line px-2 py-1.5 lg:hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            {railTabs.map(({ key, icon: Icon, label, badge }) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setRightTab(key)}
+                className="flex shrink-0 items-center gap-1.5 rounded-button px-2.5 py-1.5 text-xs text-secondary transition-colors duration-[180ms] hover:bg-muted hover:text-accent"
+              >
+                <Icon size={16} strokeWidth={1.5} />
+                <span>{label}</span>
+                {badge && badge > 0 ? (
+                  <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-accent px-1 text-[10px] font-medium leading-none text-on-accent">
+                    {badge}
+                  </span>
+                ) : null}
+              </button>
+            ))}
           </div>
         ) : null}
 
@@ -1398,29 +1420,6 @@ export function RoomPage() {
               ) : undefined,
             }}
         />
-      ) : null}
-
-      {/* lg 以下：右栏收起时的浮动页签坞 */}
-      {railTabs.length > 0 && rightTab === null ? (
-        <div className="fixed bottom-3 right-3 z-20 flex items-center gap-0.5 rounded-pill border border-line bg-surface p-1 shadow-card lg:hidden">
-          {railTabs.map(({ key, icon: Icon, label, badge }) => (
-            <button
-              key={key}
-              type="button"
-              title={label}
-              aria-label={label}
-              onClick={() => setRightTab(key)}
-              className="relative rounded-button p-2.5 text-secondary transition-colors duration-[180ms] hover:bg-muted hover:text-accent"
-            >
-              <Icon size={18} strokeWidth={1.5} />
-              {badge && badge > 0 ? (
-                <span className="absolute right-0.5 top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-accent px-1 text-[10px] font-medium leading-none text-on-accent">
-                  {badge}
-                </span>
-              ) : null}
-            </button>
-          ))}
-        </div>
       ) : null}
 
       {/* 线程浮层 */}

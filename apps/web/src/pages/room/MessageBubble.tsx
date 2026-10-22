@@ -208,7 +208,7 @@ export function MessageBubble({
       ) : (
         <Avatar avatarRef={avatarRef} size={34} className="mt-0.5 shrink-0 self-start" />
       )}
-      <div className={cn('flex min-w-0 max-w-[78%] flex-col gap-1', isOwn ? 'items-end' : 'items-start')}>
+      <div className={cn('flex min-w-0 max-w-[86%] flex-col gap-1 sm:max-w-[78%]', isOwn ? 'items-end' : 'items-start')}>
         {/* 自己的发言反向排列：悬停操作按钮虽被隐藏仍占位，放在名字左侧，
             名字才能贴住右侧头像，而不是被挤到气泡中间 */}
         <div
@@ -230,7 +230,7 @@ export function MessageBubble({
           ) : null}
           {message.status === 'streaming' ? <span className="animate-pulse text-accent">▍</span> : null}
           {actionItems.length > 0 ? (
-            <span className="flex items-center opacity-0 transition-opacity duration-[180ms] group-hover:opacity-100 group-focus-within:opacity-100">
+            <span className="flex items-center opacity-100 transition-opacity duration-[180ms] [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-focus-within:opacity-100 [@media(hover:hover)]:group-hover:opacity-100">
               {actionItems.map((item) => (
                 <button
                   key={item.key}
@@ -239,7 +239,7 @@ export function MessageBubble({
                   title={item.label}
                   aria-label={item.label}
                   className={cn(
-                    'rounded-pill p-0.5 transition-colors hover:bg-muted hover:text-accent focus-visible:opacity-100',
+                    'rounded-pill p-1 transition-colors hover:bg-muted hover:text-accent focus-visible:opacity-100 [@media(hover:hover)]:p-0.5',
                     item.key === 'copy' && copied && 'text-success',
                     item.key === 'pin' && message.pinned && 'text-accent opacity-100',
                   )}

@@ -23,7 +23,7 @@ export function RoomPasswordGate({
   const canSubmit = password.length > 0 && !busy
 
   return (
-    <div className="flex h-screen items-center justify-center bg-page px-4">
+    <div className="flex h-dvh items-center justify-center bg-page px-4">
       <form
         className="zb-card flex w-full max-w-sm flex-col gap-4 p-5"
         onSubmit={(e) => {

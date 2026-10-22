@@ -73,7 +73,7 @@ export function ThreadPopover({
         className="absolute inset-0 cursor-default bg-overlay"
         onClick={onClose}
       />
-      <div className="relative flex h-[72vh] w-full max-w-2xl flex-col overflow-hidden rounded-card bg-surface shadow-card">
+      <div className="relative flex h-[72dvh] max-h-[calc(100dvh-1.5rem)] w-full max-w-2xl flex-col overflow-hidden rounded-card bg-surface shadow-card">
         <header className="flex items-center gap-2 border-b border-line px-4 py-3">
           <MessagesSquare size={15} strokeWidth={1.6} className="text-accent" />
           <span className="text-sm font-medium">{t('rooms.threadTitle')}</span>

@@ -76,35 +76,38 @@ export function RoomHeader({
   const { t } = useTranslation()
 
   return (
-    <header className="border-b border-line px-6 py-3.5">
-      <div className="flex items-center gap-3">
+    <header className="border-b border-line px-3 py-2.5 sm:px-6 sm:py-3.5">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-2 sm:flex-nowrap sm:gap-3">
         <Link
           to="/"
-          className="rounded-button p-1.5 text-secondary transition-colors hover:bg-muted hover:text-content"
+          className="shrink-0 rounded-button p-1.5 text-secondary transition-colors hover:bg-muted hover:text-content"
           aria-label={t('rooms.backToList')}
         >
           <ArrowLeft size={18} strokeWidth={1.5} />
         </Link>
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
-            <h1 className="truncate text-[16px]">{title}</h1>
-            {isClosed ? (
-              <Badge>{t('rooms.statusClosed')}</Badge>
-            ) : (
-              <Badge tone="success">{t('rooms.statusOpen')}</Badge>
-            )}
-            {departmentLabel ? (
-              <Badge>
-                <span className="flex items-center gap-1">
-                  <Building2 size={11} strokeWidth={1.5} />
-                  {departmentLabel}
-                </span>
-              </Badge>
-            ) : null}
-            {!connected ? <Badge tone="danger">{t('rooms.reconnecting')}</Badge> : null}
+            <h1 className="truncate text-[15px] sm:text-[16px]">{title}</h1>
+            <span className="flex shrink-0 items-center gap-1.5">
+              {isClosed ? (
+                <Badge>{t('rooms.statusClosed')}</Badge>
+              ) : (
+                <Badge tone="success">{t('rooms.statusOpen')}</Badge>
+              )}
+              {departmentLabel ? (
+                <Badge>
+                  <span className="flex items-center gap-1">
+                    <Building2 size={11} strokeWidth={1.5} />
+                    {departmentLabel}
+                  </span>
+                </Badge>
+              ) : null}
+              {!connected ? <Badge tone="danger">{t('rooms.reconnecting')}</Badge> : null}
+            </span>
           </div>
-          <div className="mt-1 flex flex-wrap items-center gap-1.5">
-          <Users size={13} strokeWidth={1.5} className="text-tertiary" />
+          {/* 窄屏：分身列表横向滚动，避免名字被挤成一字一行 */}
+          <div className="mt-1 flex items-center gap-1.5 overflow-x-auto pb-0.5 whitespace-nowrap [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          <Users size={13} strokeWidth={1.5} className="shrink-0 text-tertiary" />
           {personaMembers.map((m) => {
             const persona = m.personaId ? personaById.get(m.personaId) : undefined
             const state = presence[m.id]
@@ -117,7 +120,7 @@ export function RoomHeader({
                 onClick={() => m.personaId && onInvokePersona(m.personaId)}
                 title={t('rooms.invokePersona', { name: m.displayName })}
                 className={cn(
-                  'flex items-center gap-1.5 rounded-pill border px-2 py-0.5 text-xs transition-colors duration-[180ms]',
+                  'flex shrink-0 items-center gap-1.5 rounded-pill border px-2 py-0.5 text-xs transition-colors duration-[180ms]',
                   invokeDisabled
                     ? 'border-line text-tertiary'
                     : 'border-line text-secondary hover:border-accent hover:text-accent',
@@ -150,30 +153,37 @@ export function RoomHeader({
             <BudgetBar used={budget.usedTokens} limit={budget.limitTokens} hit={budget.hit} reason={budget.reason} />
           ) : null}
         </div>
-        {canExport ? <MinutesExportLinks roomId={roomId} compact /> : null}
+        {/* 窄屏：操作按钮整行横向滚动，避免把标题区挤扁 */}
+        <div className="flex w-full items-center gap-1.5 overflow-x-auto pb-0.5 sm:w-auto sm:overflow-visible [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        {canExport ? (
+          <span className="shrink-0">
+            <MinutesExportLinks roomId={roomId} compact />
+          </span>
+        ) : null}
         {canInvite ? (
-          <Button variant="ghost" onClick={onManageInvite}>
+          <Button variant="ghost" onClick={onManageInvite} className="shrink-0">
             <UserPlus size={15} strokeWidth={1.5} />
             {t('invite.title')}
           </Button>
         ) : null}
         {streamingCount > 0 ? (
-          <Button variant="danger" onClick={onAbort}>
+          <Button variant="danger" onClick={onAbort} className="shrink-0">
             <CircleStop size={15} strokeWidth={1.5} />
             {t('rooms.abortAll')}
           </Button>
         ) : null}
         {isHost ? (
-          <Button variant="ghost" onClick={onManagePassword}>
+          <Button variant="ghost" onClick={onManagePassword} className="shrink-0">
             <Lock size={15} strokeWidth={1.5} />
             {passwordSet ? t('rooms.passwordChange') : t('rooms.passwordSet')}
           </Button>
         ) : null}
         {!isClosed && isHost ? (
-          <Button variant="ghost" onClick={onClose}>
+          <Button variant="ghost" onClick={onClose} className="shrink-0">
             {t('rooms.closeRoom')}
           </Button>
         ) : null}
+        </div>
       </div>
     </header>
   )
@@ -242,7 +252,7 @@ export function QueueBar({
   if (speakNames.length === 0 && handEntries.length === 0) return null
 
   return (
-    <div className="border-b border-line bg-muted/40 px-6 py-1.5">
+    <div className="border-b border-line bg-muted/40 px-3 py-1.5 sm:px-6">
       <div className="mx-auto flex max-w-3xl flex-wrap items-center gap-x-4 gap-y-1 text-xs">
         {speakNames.length > 0 ? (
           <span className="flex items-center gap-1.5 text-secondary">

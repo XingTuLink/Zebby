@@ -432,7 +432,7 @@ export function Modal({
       />
       <div
         className={cn(
-          'zb-card relative flex max-h-[88vh] w-full flex-col overflow-hidden p-0',
+          'zb-card relative flex max-h-[88dvh] w-full flex-col overflow-hidden p-0',
           wide ? 'max-w-2xl' : 'max-w-md',
         )}
       >
