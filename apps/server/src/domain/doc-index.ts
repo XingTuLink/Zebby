@@ -28,6 +28,8 @@ export function indexRoomDoc(repos: Repositories, doc: RoomDocRow): void {
           ...chunk,
           pageNo: null,
         }))
+  // 切块会换成新的 chunk id，先清掉旧向量，避免残留指向已删除的块
+  repos.docChunkVectors.deleteByDoc(doc.id)
   repos.docChunks.replaceForDoc({
     roomId: doc.roomId,
     docId: doc.id,

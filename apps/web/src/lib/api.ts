@@ -66,6 +66,11 @@ import type {
   RoomDocUploadResponse,
   RoomMemberDto,
   RoomList,
+  EmbeddingConfig,
+  EmbeddingConfigCreate,
+  EmbeddingConfigPatchInput,
+  EmbeddingProbeResult,
+  VectorIndexStatusDto,
   SetupRequest,
   SkillCreate,
   SkillDto,
@@ -157,6 +162,22 @@ export const api = {
     request<ModelProbeResult>(`/api/model-configs/${id}/test`, {
       method: 'POST',
     }),
+
+  listEmbeddings: () => request<EmbeddingConfig[]>('/api/embedding-configs'),
+  createEmbedding: (input: EmbeddingConfigCreate) =>
+    request<EmbeddingConfig>('/api/embedding-configs', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  patchEmbedding: (id: string, patch: EmbeddingConfigPatchInput) =>
+    request<EmbeddingConfig>(`/api/embedding-configs/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+  deleteEmbedding: (id: string) =>
+    request<void>(`/api/embedding-configs/${id}`, { method: 'DELETE' }),
+  testEmbedding: (id: string) =>
+    request<EmbeddingProbeResult>(`/api/embedding-configs/${id}/test`, { method: 'POST' }),
 
   listPersonas: () => request<Persona[]>('/api/personas'),
   createPersona: (input: PersonaCreate) =>
@@ -365,6 +386,12 @@ export const api = {
   /** 工作区文档原件下载地址，浏览器直接点击即带 cookie 鉴权 */
   roomDocDownloadUrl: (roomId: string, docId: string) =>
     `/api/rooms/${roomId}/docs/${docId}/download`,
+  getVectorIndexStatus: (roomId: string) =>
+    request<VectorIndexStatusDto>(`/api/rooms/${roomId}/vector-index`),
+  rebuildVectorIndex: (roomId: string) =>
+    request<VectorIndexStatusDto>(`/api/rooms/${roomId}/vector-index/rebuild`, {
+      method: 'POST',
+    }),
   patchRoom: (id: string, input: RoomPatch) =>
     request<RoomDetailDto>(`/api/rooms/${id}`, {
       method: 'PATCH',

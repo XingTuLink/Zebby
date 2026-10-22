@@ -22,6 +22,7 @@ import {
   latestHumanMessage,
   resolveWorkspaceBudget,
   retrieveWorkspace,
+  type SemanticQuery,
 } from '../domain/doc-retrieval.js'
 import { selectTopTags } from '../domain/signal-rules.js'
 import { selectSkills } from '../domain/skill-select.js'
@@ -164,6 +165,8 @@ export interface BuildContextOptions {
   toolsExhausted?: boolean
   /** 新生成了证据卡：调用方据此广播上墙（同轮并行分身只触发一次） */
   onEvidence?: (row: RoomEvidenceRow) => void
+  /** 调用方预先算好的查询向量；为空时检索退回纯关键词 */
+  retrievalVector?: SemanticQuery | null
 }
 
 /** @ 点名硬指令：任何模式下被点到都必须正面回应真人 */
@@ -202,7 +205,14 @@ export function buildPersonaContext(
   // 趣味信号（花/茄单次衰减 + 全房间标签印象）：两轨都注入，只影响表达不影响立场
   const signalsBlock = buildSignalsBlock(repos, room, persona, triggerTs)
   // 房间工作区背景：小房间全量直通，超预算时改为检索后注入证据卡
-  const workspaceBlock = buildWorkspaceBlock(repos, room, persona, triggerTs, opts.onEvidence)
+  const workspaceBlock = buildWorkspaceBlock(
+    repos,
+    room,
+    persona,
+    triggerTs,
+    opts.onEvidence,
+    opts.retrievalVector,
+  )
   // 分身技能：紧跟性格设定注入；常驻技能全量展开，其余按当前话题匹配后展开
   const skillsBlock = buildSkillsBlock(repos, room, persona, buildSkillQuery(repos, room, triggerTs))
   // 外部工具：与技能同属能力层，紧随其后注入；房间关掉总开关时为空
@@ -427,6 +437,7 @@ function buildWorkspaceBlock(
   persona: PersonaRow,
   triggerTs: number,
   onEvidence?: (row: RoomEvidenceRow) => void,
+  semantic?: SemanticQuery | null,
 ): string | null {
   const docs = repos.roomDocs
     .listByRoom(room.id)
@@ -449,7 +460,7 @@ function buildWorkspaceBlock(
   }
 
   const query = buildRetrievalQuery(recent, triggerTs)
-  const items = retrieveWorkspace(repos, room.id, query)
+  const items = retrieveWorkspace(repos, room.id, query, undefined, semantic ?? null)
   const evidence = items.length > 0 ? buildEvidenceBlock(items, budget) : null
   if (!evidence) return buildDirectWorkspaceBlock(docs, budget)
 

@@ -32,6 +32,7 @@ import {
   type BudgetLimitKind,
 } from './budget-guard.js'
 import type { DraftService } from './decision.js'
+import type { EmbeddingService } from '../domain/embedding.js'
 import { MAX_TOOL_ROUNDS, type ToolExecutor } from '../mcp/tool-runner.js'
 import {
   TOOL_REQUESTS_PER_ROUND,
@@ -252,6 +253,8 @@ export class InvokeService {
     private readonly drafter?: DraftService,
     /** 外部工具执行入口；未接入 MCP 时为空，工具块只剥离不执行 */
     toolExecutor?: ToolExecutor,
+    /** 向量检索：为本次发言预计算查询向量；未配置时为空，检索退回关键词 */
+    private readonly embedding?: EmbeddingService,
   ) {
     this.toolRunner = toolExecutor ?? null
     // T-04：职能动作提议经白名单校验后才由代码执行；点名动作回到本受理链路
@@ -612,12 +615,14 @@ export class InvokeService {
 
     // 每个分身独立构建上下文数组（物理隔离）；会议模式附带当前发言顺序
     const currentSpeakOrder = this.hub.manager.get(room.id)?.currentSpeakOrder() ?? []
+    const retrievalVector = (await this.embedding?.queryForRoom(room, triggerTs)) ?? null
     const chatMessages = buildPersonaContext(this.repos, room, target.persona, triggerTs, {
       currentSpeakOrder,
       autoChain,
       mentioned: invokeOptions.mentioned,
       toolResultsBlock: invokeOptions.toolResultsBlock ?? null,
       toolsExhausted: invokeOptions.toolsExhausted ?? false,
+      retrievalVector,
       // 检索结果上墙：证据卡与消息同频道广播，其他分身直接复用，不重复检索
       onEvidence: (row) => sink.emit('evidence.created', { evidence: toEvidenceDto(row) }),
     })

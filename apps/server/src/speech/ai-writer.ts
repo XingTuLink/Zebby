@@ -3,6 +3,7 @@ import type { ModelConfigRow, PersonaRow, Repositories, RoomRow } from '@zebby/d
 import { createProvider, type FetchLike, type SecretCipher } from '@zebby/model-gateway'
 import { buildPersonaContext } from './context.js'
 import { extractTrailingFunctionBlocks } from './function-blocks.js'
+import type { EmbeddingService } from '../domain/embedding.js'
 
 /** 写作席位优先级：起草人 > 书记 > 主持人 */
 const WRITER_ROLES = ['draftsperson', 'clerk', 'facilitator'] as const
@@ -57,6 +58,8 @@ export class AiWriteService {
     private readonly repos: Repositories,
     private readonly cipher: SecretCipher,
     private readonly fetchImpl?: FetchLike,
+    /** 向量检索：写作前预计算查询向量；未配置时为空，检索退回关键词 */
+    private readonly embedding?: EmbeddingService,
   ) {}
 
   /** 按优先级找在席且配置可用的写作分身；三位职能都不在席时不可写作 */
@@ -103,7 +106,11 @@ export class AiWriteService {
       this.fetchImpl ? { fetchImpl: this.fetchImpl } : {},
     )
 
-    const context: ChatMessage[] = buildPersonaContext(this.repos, room, persona, Date.now())
+    const triggerTs = Date.now()
+    const retrievalVector = (await this.embedding?.queryForRoom(room, triggerTs)) ?? null
+    const context: ChatMessage[] = buildPersonaContext(this.repos, room, persona, triggerTs, {
+      retrievalVector,
+    })
     const messages: ChatMessage[] = [
       ...context,
       { role: 'user', content: writeDirective(instruction, title) },

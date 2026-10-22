@@ -18,6 +18,7 @@ import { toMessageDto } from '../serializers.js'
 import type { RoomHub } from '../ws/room-channel.js'
 import { buildPersonaContext } from './context.js'
 import { extractTrailingFunctionBlocks } from './function-blocks.js'
+import type { EmbeddingService } from '../domain/embedding.js'
 
 /** 起草模型调用超时 */
 const DRAFT_TIMEOUT_MS = 120_000
@@ -57,6 +58,8 @@ export class DraftService {
     private readonly cipher: SecretCipher,
     private readonly hub: RoomHub,
     private readonly fetchImpl?: FetchLike,
+    /** 向量检索：起草前预计算查询向量；未配置时为空，检索退回关键词 */
+    private readonly embedding?: EmbeddingService,
   ) {}
 
   /**
@@ -80,8 +83,10 @@ export class DraftService {
       this.fetchImpl ? { fetchImpl: this.fetchImpl } : {},
     )
 
+    const triggerTs = Date.now()
+    const retrievalVector = (await this.embedding?.queryForRoom(room, triggerTs)) ?? null
     const messages = [
-      ...buildPersonaContext(this.repos, room, target.persona, Date.now()),
+      ...buildPersonaContext(this.repos, room, target.persona, triggerTs, { retrievalVector }),
       {
         role: 'system' as const,
         content: trigger === 'manual' ? DRAFT_TASK_DIRECTIVE_MANUAL : DRAFT_TASK_DIRECTIVE_AUTO,

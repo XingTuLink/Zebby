@@ -181,6 +181,14 @@ export function RoomPage() {
     enabled: Boolean(roomId),
   })
   const roomDocs: RoomDocDto[] = docsQuery.data?.docs ?? []
+  // 语义索引状态：仅在展开工作区面板时轮询，未配置 embedding 时服务端返回 modelName=null
+  const vectorIndexQuery = useQuery({
+    queryKey: ['vector-index', roomId],
+    queryFn: () => api.getVectorIndexStatus(roomId!),
+    enabled: Boolean(roomId) && rightTab === 'workspace',
+    refetchInterval: 5_000,
+  })
+  const [vectorIndexRebuilding, setVectorIndexRebuilding] = useState(false)
   const [docUploading, setDocUploading] = useState(false)
   const [docPreview, setDocPreview] = useState<DocPreview | null>(null)
   // AI 写作：真人指令弹窗 + 待确认提案
@@ -622,6 +630,7 @@ export function RoomPage() {
     try {
       const { doc } = await api.uploadRoomDoc(roomId, file)
       await queryClient.invalidateQueries({ queryKey: ['room-docs', roomId] })
+      await queryClient.invalidateQueries({ queryKey: ['vector-index', roomId] })
       if (doc.status === 'failed') flashError('rooms.workspaceScanned')
     } catch (err) {
       flashError(err instanceof ApiError ? err.messageKey : 'error.generic')
@@ -646,6 +655,7 @@ export function RoomPage() {
     try {
       await api.deleteRoomDoc(roomId, doc.id)
       await queryClient.invalidateQueries({ queryKey: ['room-docs', roomId] })
+      await queryClient.invalidateQueries({ queryKey: ['vector-index', roomId] })
     } catch (err) {
       flashError(err instanceof ApiError ? err.messageKey : 'error.generic')
     }
@@ -658,6 +668,20 @@ export function RoomPage() {
       setDocPreview({ title: doc.title, text, mime: doc.mime })
     } catch (err) {
       flashError(err instanceof ApiError ? err.messageKey : 'error.generic')
+    }
+  }
+
+  /** 房主手动重建本房间的语义索引 */
+  async function rebuildVectorIndex() {
+    if (!roomId) return
+    setVectorIndexRebuilding(true)
+    try {
+      await api.rebuildVectorIndex(roomId)
+      await queryClient.invalidateQueries({ queryKey: ['vector-index', roomId] })
+    } catch (err) {
+      flashError(err instanceof ApiError ? err.messageKey : 'error.generic')
+    } finally {
+      setVectorIndexRebuilding(false)
     }
   }
 
@@ -1275,6 +1299,11 @@ export function RoomPage() {
                 onDelete={(doc) => void deleteDoc(doc)}
                 onView={(doc) => void viewDoc(doc)}
                 onClosePreview={() => setDocPreview(null)}
+                vectorIndex={vectorIndexQuery.data ?? null}
+                onRebuildIndex={
+                  isHost ? () => void rebuildVectorIndex() : undefined
+                }
+                rebuildingIndex={vectorIndexRebuilding}
                 onAiWrite={
                   canAiWrite
                     ? () => {

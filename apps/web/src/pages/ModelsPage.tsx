@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   CheckCircle2,
   Cpu,
+  Database,
   KeyRound,
   Pencil,
   Plus,
@@ -12,7 +13,13 @@ import {
   XCircle,
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import type { ModelConfig, ModelProbeResult } from '@zebby/shared'
+import type {
+  EmbeddingConfig,
+  EmbeddingConfigPatchInput,
+  EmbeddingProbeResult,
+  ModelConfig,
+  ModelProbeResult,
+} from '@zebby/shared'
 import { api, ApiError } from '../lib/api.js'
 import {
   Badge,
@@ -205,6 +212,8 @@ export function ModelsPage() {
           }
         />
       )}
+
+      <EmbeddingSection />
 
       <p className="mt-5 flex items-center gap-1.5 text-xs text-tertiary">
         <ShieldCheck size={13} strokeWidth={1.5} />
@@ -539,6 +548,385 @@ function ModelFormModal({
         {errorKey ? (
           <span className="text-[13px] text-danger">{tt(errorKey)}</span>
         ) : null}
+      </div>
+    </Modal>
+  )
+}
+
+/* ------------------------------- 向量检索 ------------------------------- */
+
+interface EmbeddingFormState {
+  name: string
+  protocol: EmbeddingConfig['protocol']
+  baseUrl: string
+  modelName: string
+  apiKey: string
+  enabled: boolean
+}
+
+const EMPTY_EMBEDDING_FORM: EmbeddingFormState = {
+  name: '',
+  protocol: 'openai_compatible',
+  baseUrl: '',
+  modelName: '',
+  apiKey: '',
+  enabled: true,
+}
+
+/** 工作区级向量检索配置：至多一个启用中，启用后后台补建房间文档向量 */
+function EmbeddingSection() {
+  const { t } = useTranslation()
+  const tt = t as (key: string, options?: Record<string, unknown>) => string
+  const queryClient = useQueryClient()
+  const listQuery = useQuery({ queryKey: ['embeddings'], queryFn: api.listEmbeddings })
+
+  const [creating, setCreating] = useState(false)
+  const [editing, setEditing] = useState<EmbeddingConfig | null>(null)
+  const [probe, setProbe] = useState<Record<string, EmbeddingProbeResult>>({})
+  const [testingId, setTestingId] = useState<string | null>(null)
+
+  const invalidate = () => queryClient.invalidateQueries({ queryKey: ['embeddings'] })
+  const remove = useMutation({ mutationFn: api.deleteEmbedding, onSuccess: invalidate })
+  const enable = useMutation({
+    mutationFn: (id: string) => api.patchEmbedding(id, { enabled: true }),
+    onSuccess: invalidate,
+  })
+
+  async function handleDelete(item: EmbeddingConfig) {
+    if (!window.confirm(tt('embedding.deleteConfirm', { name: item.name }))) return
+    try {
+      await remove.mutateAsync(item.id)
+    } catch (e) {
+      window.alert(tt(errKeyOf(e)))
+    }
+  }
+
+  async function handleTest(item: EmbeddingConfig) {
+    setTestingId(item.id)
+    try {
+      const result = await api.testEmbedding(item.id)
+      setProbe((p) => ({ ...p, [item.id]: result }))
+    } finally {
+      setTestingId(null)
+    }
+  }
+
+  const items = listQuery.data ?? []
+
+  return (
+    <section className="mt-8">
+      <div className="mb-3 flex items-start justify-between gap-4">
+        <div>
+          <h2 className="flex items-center gap-2 text-sm font-semibold">
+            <Database size={15} strokeWidth={1.5} />
+            {t('embedding.title')}
+          </h2>
+          <p className="mt-1 text-xs text-tertiary">{t('embedding.subtitle')}</p>
+        </div>
+        <Button variant="secondary" onClick={() => setCreating(true)}>
+          <Plus size={15} strokeWidth={1.5} />
+          {t('embedding.add')}
+        </Button>
+      </div>
+
+      {listQuery.isLoading ? (
+        <div className="flex justify-center py-10 text-secondary">
+          <Spinner />
+        </div>
+      ) : items.length === 0 ? (
+        <p className="rounded-card border border-dashed border-line px-4 py-6 text-center text-xs text-tertiary">
+          {t('embedding.empty')}
+        </p>
+      ) : (
+        <div className="flex flex-col gap-3">
+          {items.map((item) => {
+            const result = probe[item.id]
+            const testing = testingId === item.id
+            return (
+              <Card key={item.id} className="p-4">
+                <div className="flex items-center gap-4">
+                  <div className="flex h-10 w-10 items-center justify-center rounded-card bg-accent-soft text-accent">
+                    <Database size={18} strokeWidth={1.5} />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className="truncate font-medium">{item.name}</span>
+                      {item.enabled ? (
+                        <Badge tone="accent">{t('embedding.enabledBadge')}</Badge>
+                      ) : (
+                        <Badge tone="muted">{t('common.disabled')}</Badge>
+                      )}
+                      <Badge tone="muted">
+                        {item.protocol === 'ollama'
+                          ? t('models.protocolOllama')
+                          : t('models.protocolOpenai')}
+                      </Badge>
+                    </div>
+                    <div className="mt-0.5 truncate text-xs text-tertiary">
+                      {item.baseUrl} · {item.modelName}
+                      {item.dims > 0 ? ` · ${t('embedding.dims')} ${item.dims}` : ''}
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {!item.enabled ? (
+                      <Button
+                        variant="secondary"
+                        onClick={() => enable.mutate(item.id)}
+                        disabled={enable.isPending}
+                      >
+                        {t('embedding.enable')}
+                      </Button>
+                    ) : null}
+                    <Button variant="secondary" onClick={() => void handleTest(item)}>
+                      {testing ? <Spinner /> : null}
+                      {t('models.test')}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      className="px-2"
+                      onClick={() => setEditing(item)}
+                      aria-label={t('common.edit')}
+                    >
+                      <Pencil size={15} strokeWidth={1.5} />
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      className="px-2 text-danger hover:text-danger"
+                      onClick={() => void handleDelete(item)}
+                      aria-label={t('common.delete')}
+                    >
+                      <Trash2 size={15} strokeWidth={1.5} />
+                    </Button>
+                  </div>
+                </div>
+                {result ? <EmbeddingProbe result={result} /> : null}
+              </Card>
+            )
+          })}
+        </div>
+      )}
+
+      <p className="mt-3 text-xs text-tertiary">{t('embedding.note')}</p>
+
+      {creating ? (
+        <EmbeddingFormModal
+          title={t('embedding.new')}
+          onClose={() => setCreating(false)}
+          onSaved={() => {
+            setCreating(false)
+            void invalidate()
+          }}
+        />
+      ) : null}
+      {editing ? (
+        <EmbeddingFormModal
+          title={t('embedding.edit')}
+          item={editing}
+          onClose={() => setEditing(null)}
+          onSaved={() => {
+            setEditing(null)
+            void invalidate()
+          }}
+        />
+      ) : null}
+    </section>
+  )
+}
+
+function EmbeddingProbe({ result }: { result: EmbeddingProbeResult }) {
+  const { t } = useTranslation()
+  const tt = t as (key: string) => string
+  if (result.ok) {
+    return (
+      <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-tag bg-success-soft px-3 py-2 text-[13px] text-success">
+        <span className="inline-flex items-center gap-1.5 font-medium">
+          <CheckCircle2 size={14} strokeWidth={1.5} />
+          {t('models.testOk')}
+        </span>
+        <span>
+          {t('models.latency')} {result.latencyMs}
+          {t('models.ms')}
+        </span>
+        {result.dims ? (
+          <span>
+            {t('embedding.dims')} {result.dims}
+          </span>
+        ) : null}
+      </div>
+    )
+  }
+  return (
+    <div className="mt-3 flex items-center gap-1.5 rounded-tag bg-danger-soft px-3 py-2 text-[13px] text-danger">
+      <XCircle size={14} strokeWidth={1.5} />
+      {tt(result.errorKey ?? 'error.generic')}
+    </div>
+  )
+}
+
+function EmbeddingFormModal({
+  title,
+  item,
+  onClose,
+  onSaved,
+}: {
+  title: string
+  item?: EmbeddingConfig
+  onClose: () => void
+  onSaved: () => void
+}) {
+  const { t } = useTranslation()
+  const tt = t as (key: string) => string
+  const editing = Boolean(item)
+  const [form, setForm] = useState<EmbeddingFormState>(
+    item
+      ? {
+          name: item.name,
+          protocol: item.protocol,
+          baseUrl: item.baseUrl,
+          modelName: item.modelName,
+          apiKey: '',
+          enabled: item.enabled,
+        }
+      : EMPTY_EMBEDDING_FORM,
+  )
+  const [clearKey, setClearKey] = useState(false)
+  const [errorKey, setErrorKey] = useState<string | null>(null)
+
+  const set = <K extends keyof EmbeddingFormState>(key: K, value: EmbeddingFormState[K]) =>
+    setForm((f) => ({ ...f, [key]: value }))
+
+  const save = useMutation({
+    mutationFn: async () => {
+      if (editing && item) {
+        const patch: EmbeddingConfigPatchInput = {
+          name: form.name,
+          protocol: form.protocol,
+          baseUrl: form.baseUrl,
+          modelName: form.modelName,
+          enabled: form.enabled,
+          ...(clearKey ? { apiKey: null } : form.apiKey ? { apiKey: form.apiKey } : {}),
+        }
+        await api.patchEmbedding(item.id, patch)
+      } else {
+        await api.createEmbedding({
+          name: form.name,
+          protocol: form.protocol,
+          baseUrl: form.baseUrl,
+          modelName: form.modelName,
+          apiKey: form.apiKey || null,
+          enabled: form.enabled,
+        })
+      }
+    },
+    onSuccess: onSaved,
+    onError: (e) => setErrorKey(errKeyOf(e)),
+  })
+
+  return (
+    <Modal
+      open
+      title={title}
+      onClose={onClose}
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose}>
+            {t('common.cancel')}
+          </Button>
+          <Button onClick={() => save.mutate()} disabled={save.isPending}>
+            {save.isPending ? <Spinner /> : null}
+            {t('common.save')}
+          </Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-4">
+        <Field label={t('models.name')} required htmlFor="e-name">
+          <Input
+            id="e-name"
+            value={form.name}
+            maxLength={40}
+            placeholder={t('embedding.namePlaceholder')}
+            onChange={(e) => set('name', e.target.value)}
+          />
+        </Field>
+
+        <div className="grid grid-cols-2 gap-3">
+          <Field label={t('models.protocol')} htmlFor="e-protocol">
+            <Select
+              id="e-protocol"
+              value={form.protocol}
+              onChange={(e) => set('protocol', e.target.value as EmbeddingFormState['protocol'])}
+            >
+              <option value="openai_compatible">{t('models.protocolOpenai')}</option>
+              <option value="ollama">{t('models.protocolOllama')}</option>
+            </Select>
+          </Field>
+          <Field label={t('models.modelName')} required htmlFor="e-model">
+            <Input
+              id="e-model"
+              value={form.modelName}
+              placeholder={t('embedding.modelNamePlaceholder')}
+              onChange={(e) => set('modelName', e.target.value)}
+            />
+          </Field>
+        </div>
+
+        <Field label={t('models.baseUrl')} required htmlFor="e-url">
+          <Input
+            id="e-url"
+            value={form.baseUrl}
+            dir="ltr"
+            placeholder={t('models.baseUrlPlaceholder')}
+            onChange={(e) => set('baseUrl', e.target.value)}
+          />
+        </Field>
+
+        <Field
+          label={t('models.apiKey')}
+          htmlFor="e-key"
+          hint={
+            editing
+              ? t('models.apiKeySetHint')
+              : form.apiKey
+                ? t('models.apiKeyNewHint')
+                : t('models.apiKeyEmptyHint')
+          }
+        >
+          <Input
+            id="e-key"
+            type="password"
+            dir="ltr"
+            value={clearKey ? '' : form.apiKey}
+            disabled={clearKey}
+            autoComplete="new-password"
+            onChange={(e) => set('apiKey', e.target.value)}
+          />
+        </Field>
+        {editing ? (
+          <label className="flex items-center gap-2 text-[13px] text-secondary">
+            <input
+              type="checkbox"
+              checked={clearKey}
+              onChange={(e) => setClearKey(e.target.checked)}
+              className="accent-[var(--color-accent)]"
+            />
+            <KeyRound size={13} strokeWidth={1.5} />
+            {t('models.clearKey')}
+          </label>
+        ) : null}
+
+        <div className="flex items-center justify-between">
+          <span className="text-[13px] font-medium text-secondary">
+            {t('embedding.enabled')}
+          </span>
+          <Toggle
+            checked={form.enabled}
+            onChange={(v) => set('enabled', v)}
+            label={t('embedding.enabled')}
+          />
+        </div>
+
+        {errorKey ? <span className="text-[13px] text-danger">{tt(errorKey)}</span> : null}
       </div>
     </Modal>
   )

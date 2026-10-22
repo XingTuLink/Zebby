@@ -8,6 +8,7 @@ import {
   type BoardItemDto,
   type DecisionDto,
   type Department,
+  type EmbeddingConfig,
   type EvidenceDto,
   type EvidenceItemDto,
   type InviteLink,
@@ -42,6 +43,7 @@ import type {
   RoomMemberRow,
   RoomRow,
   RoomWriteProposalRow,
+  SafeEmbeddingConfig,
   SkillRow,
   SummaryVersionRow,
   UserProfileRow,
@@ -86,6 +88,20 @@ export function toModelConfigDto(row: Omit<ModelConfigRow, 'apiKeyEncrypted'>): 
     contextBudget: row.contextBudget,
     enabled: row.enabled,
     isDefault: row.isDefault,
+    createdAt: row.createdAt.getTime(),
+  }
+}
+
+export function toEmbeddingConfigDto(row: SafeEmbeddingConfig): EmbeddingConfig {
+  return {
+    id: row.id,
+    workspaceId: row.workspaceId,
+    name: row.name,
+    protocol: row.protocol,
+    baseUrl: row.baseUrl,
+    modelName: row.modelName,
+    dims: row.dims,
+    enabled: row.enabled,
     createdAt: row.createdAt.getTime(),
   }
 }

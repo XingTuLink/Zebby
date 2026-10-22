@@ -35,4 +35,11 @@ export type { OllamaOptions } from './providers/ollama.js'
 export { createProvider } from './factory.js'
 export { probeConnection } from './probe.js'
 export type { ProbeResult } from './probe.js'
+export { embedTexts, embedOne, probeEmbedding } from './embedding.js'
+export type {
+  EmbeddingConnection,
+  EmbeddingProbeResult,
+  EmbeddingResult,
+  EmbeddingRuntimeOptions,
+} from './embedding.js'
 export type { FetchLike, ProviderConnection, ProviderRuntimeOptions } from './types.js'

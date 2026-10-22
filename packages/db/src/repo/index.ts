@@ -24,6 +24,8 @@ import { RoleRepository } from './role.repo.js'
 import { SystemSettingRepository } from './system-setting.repo.js'
 import { SkillRepository } from './skill.repo.js'
 import { McpServerRepository } from './mcp-server.repo.js'
+import { EmbeddingConfigRepository } from './embedding-config.repo.js'
+import { DocChunkVectorRepository } from './doc-chunk-vector.repo.js'
 
 export interface Repositories {
   workspaces: WorkspaceRepository
@@ -51,6 +53,8 @@ export interface Repositories {
   systemSettings: SystemSettingRepository
   skills: SkillRepository
   mcpServers: McpServerRepository
+  embeddingConfigs: EmbeddingConfigRepository
+  docChunkVectors: DocChunkVectorRepository
 }
 
 export function createRepositories(db: Db): Repositories {
@@ -80,6 +84,8 @@ export function createRepositories(db: Db): Repositories {
     systemSettings: new SystemSettingRepository(db),
     skills: new SkillRepository(db),
     mcpServers: new McpServerRepository(db),
+    embeddingConfigs: new EmbeddingConfigRepository(db),
+    docChunkVectors: new DocChunkVectorRepository(db),
   }
 }
 
@@ -111,6 +117,13 @@ export { RoleRepository, parseRolePermissions } from './role.repo.js'
 export { SystemSettingRepository } from './system-setting.repo.js'
 export { SkillRepository } from './skill.repo.js'
 export { McpServerRepository, toSafeMcpServer } from './mcp-server.repo.js'
+export { EmbeddingConfigRepository, toSafeEmbeddingConfig } from './embedding-config.repo.js'
+export {
+  DocChunkVectorRepository,
+  packVector,
+  unpackVector,
+} from './doc-chunk-vector.repo.js'
+export type { SemanticCandidate, PendingVectorChunk } from './doc-chunk-vector.repo.js'
 export type { McpToolInput, McpServerWithTools } from './mcp-server.repo.js'
 export type {
   MessageReactionCounts,

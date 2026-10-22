@@ -1,7 +1,7 @@
 import { useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { FileText, Upload } from 'lucide-react'
-import type { RoomDocDto } from '@zebby/shared'
+import type { RoomDocDto, VectorIndexStatusDto } from '@zebby/shared'
 import { api } from '../../lib/api.js'
 import { Markdown } from '../../components/Markdown.js'
 import { Badge, Button, Modal } from '../../components/ui.js'
@@ -26,6 +26,10 @@ export interface WorkspacePanelProps {
   onDelete: (doc: RoomDocDto) => void
   onView: (doc: RoomDocDto) => void
   onClosePreview: () => void
+  /** 语义索引进度；未配置 embedding 时为 null */
+  vectorIndex?: VectorIndexStatusDto | null
+  onRebuildIndex?: () => void
+  rebuildingIndex?: boolean
   /** 真人指令写作入口：仅会议模式且存在写作席位时传入 */
   onAiWrite?: () => void
 }
@@ -42,6 +46,9 @@ export function WorkspacePanel({
   onDelete,
   onView,
   onClosePreview,
+  vectorIndex,
+  onRebuildIndex,
+  rebuildingIndex,
   onAiWrite,
 }: WorkspacePanelProps) {
   const { t } = useTranslation()
@@ -50,6 +57,41 @@ export function WorkspacePanel({
   return (
     <div className="flex flex-col gap-2">
       <p className="text-[11px] leading-4 text-tertiary">{t('rooms.workspaceHint')}</p>
+
+      {vectorIndex?.modelName ? (
+        <div className="flex flex-col gap-1 rounded-card border border-line bg-surface px-3 py-2 text-[11px] leading-4 text-tertiary">
+          <span className="flex items-center justify-between gap-2">
+            <span className="min-w-0 truncate">
+              {t('rooms.vectorIndexLabel')} · {vectorIndex.modelName}
+            </span>
+            {canManage && onRebuildIndex ? (
+              <Button
+                variant="ghost"
+                className="!px-2 py-0.5 text-[11px]"
+                disabled={rebuildingIndex || vectorIndex.indexing}
+                onClick={onRebuildIndex}
+              >
+                {rebuildingIndex ? t('rooms.vectorIndexRebuilding') : t('rooms.vectorIndexRebuild')}
+              </Button>
+            ) : null}
+          </span>
+          <span>
+            {vectorIndex.indexing
+              ? t('rooms.vectorIndexing')
+              : vectorIndex.queued
+                ? t('rooms.vectorIndexQueued')
+                : t('rooms.vectorIndexProgress', {
+                    indexed: vectorIndex.indexed,
+                    pending: vectorIndex.pending,
+                  })}
+          </span>
+          {vectorIndex.lastError ? (
+            <span className="text-danger">
+              {t('rooms.vectorIndexFailed', { message: vectorIndex.lastError })}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
 
       {canUpload ? (
         <>

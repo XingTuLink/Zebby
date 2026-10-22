@@ -13,6 +13,10 @@ import {
   decisionListResponseSchema,
   decisionObjectionRequestSchema,
   departmentListResponseSchema,
+  embeddingConfigCreateSchema,
+  embeddingConfigPatchSchema,
+  embeddingProbeResultSchema,
+  vectorIndexStatusSchema,
   healthResponseSchema,
   historyQuerySchema,
   abortRequestSchema,
@@ -62,6 +66,7 @@ import {
 } from '@zebby/shared'
 import {
   ForeignKeyViolationError,
+  type EmbeddingConfigPatch,
   type McpServerPatch,
   type McpServerRow,
   type McpToolRow,
@@ -70,7 +75,7 @@ import {
   type RoomDocRow,
   type RoomRow,
 } from '@zebby/db'
-import { probeConnection, type SecretCipher } from '@zebby/model-gateway'
+import { probeConnection, probeEmbedding, type SecretCipher } from '@zebby/model-gateway'
 import {
   AVATAR_MAX_BYTES,
   parseTextDoc,
@@ -124,6 +129,7 @@ import { renderRoomMinutesMarkdown } from './export/markdown.js'
 import {
   toBoardItemDto,
   toDepartmentDto,
+  toEmbeddingConfigDto,
   loadDecisionDto,
   toMessageDto,
   toModelConfigDto,
@@ -146,6 +152,8 @@ import { AiWriteService } from './speech/ai-writer.js'
 import type { SummaryService } from './speech/summarize.js'
 import type { DraftService } from './speech/decision.js'
 import { evaluateCloseCriteria } from './speech/close-criteria.js'
+import type { EmbeddingService } from './domain/embedding.js'
+import type { VectorIndexer } from './domain/vector-index.js'
 
 export interface AppDeps {
   repos: Repositories
@@ -169,6 +177,10 @@ export interface AppDeps {
   aiWriter?: AiWriteService
   /** MCP 连接池；缺失时 MCP 路由与工具调用不可用 */
   mcp?: McpClientManager
+  /** 向量检索配置服务；缺失时向量检索配置路由返回 503，检索退回关键词 */
+  embedding?: EmbeddingService
+  /** 文档向量索引器；缺失时上传/写作后不建向量 */
+  vectorIndexer?: VectorIndexer
 }
 
 export type AppType = Hono<{ Variables: AuthVariables }>
@@ -180,7 +192,7 @@ function isPublicApiPath(path: string): boolean {
   )
 }
 
-export function createApp({ repos, cipher, avatarsDir, manager, kickConnections, invoker, summarizer, drafter, refiner, aiWriter, mcp, roomFilesDir }: AppDeps): AppType {
+export function createApp({ repos, cipher, avatarsDir, manager, kickConnections, invoker, summarizer, drafter, refiner, aiWriter, mcp, roomFilesDir, embedding, vectorIndexer }: AppDeps): AppType {
   const personalityRefiner = refiner ?? new PersonalityRefiner(repos, cipher)
   const aiWriterService = aiWriter ?? new AiWriteService(repos, cipher)
   /** 工作区文档落盘根目录：默认与头像同级的 data/files */
@@ -229,6 +241,8 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
   app.use('/api/profile/*', accountOnly())
   app.use('/api/model-configs', accountOnly())
   app.use('/api/model-configs/*', accountOnly())
+  app.use('/api/embedding-configs', accountOnly())
+  app.use('/api/embedding-configs/*', accountOnly())
   app.use('/api/personas', accountOnly())
   app.use('/api/personas/*', accountOnly())
   app.use('/api/skills', accountOnly())
@@ -408,6 +422,113 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
       numCtx: row.numCtx,
     })
     return c.json(modelProbeResultSchema.parse(result))
+  })
+
+  /* ----------------------------- 向量检索配置 ----------------------------- */
+
+  const requireEmbedding = (): EmbeddingService => {
+    if (!embedding) throw new ResponseError(503, 'embedding_unavailable', 'error.internal')
+    return embedding
+  }
+
+  app.get('/api/embedding-configs', (c) => {
+    return c.json(
+      repos.embeddingConfigs.listByWorkspace(DEFAULT_WORKSPACE_ID).map(toEmbeddingConfigDto),
+    )
+  })
+
+  app.post('/api/embedding-configs', async (c) => {
+    const parsed = embeddingConfigCreateSchema.safeParse(await readJson(c))
+    if (!parsed.success) {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
+    }
+    const d = parsed.data
+    try {
+      // 先以停用状态落库，再走 setEnabled 停用同工作区其余配置，保证「至多一个启用中」
+      const created = repos.embeddingConfigs.create({
+        workspaceId: DEFAULT_WORKSPACE_ID,
+        name: d.name,
+        protocol: d.protocol,
+        baseUrl: d.baseUrl,
+        modelName: d.modelName,
+        apiKeyEncrypted: d.apiKey ? cipher.encrypt(d.apiKey) : null,
+        keyEncVersion: d.apiKey ? cipher.version : 0,
+        dims: 0,
+        enabled: false,
+      })
+      if (d.enabled) {
+        repos.embeddingConfigs.setEnabled(DEFAULT_WORKSPACE_ID, created.id)
+        // 启用后后台补建全部房间的存量文档向量
+        vectorIndexer?.bootstrap(DEFAULT_WORKSPACE_ID)
+      }
+      return c.json(toEmbeddingConfigDto(repos.embeddingConfigs.getSafe(created.id)!), 201)
+    } catch (err) {
+      throw mapConstraint(err)
+    }
+  })
+
+  app.patch('/api/embedding-configs/:id', async (c) => {
+    const parsed = embeddingConfigPatchSchema.safeParse(await readJson(c))
+    if (!parsed.success) {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
+    }
+    const id = c.req.param('id')
+    const row = repos.embeddingConfigs.get(id)
+    if (!row) return errorEnvelope(c, 404, 'not_found', 'error.notFound')
+    const d = parsed.data
+    const patch: EmbeddingConfigPatch = {
+      ...(d.name !== undefined ? { name: d.name } : {}),
+      ...(d.protocol !== undefined ? { protocol: d.protocol } : {}),
+      ...(d.baseUrl !== undefined ? { baseUrl: d.baseUrl } : {}),
+      ...(d.modelName !== undefined ? { modelName: d.modelName } : {}),
+    }
+    // apiKey：缺省=保持；null/空串=清除；非空=更换并重新加密
+    if (d.apiKey !== undefined) {
+      if (d.apiKey) {
+        patch.apiKeyEncrypted = cipher.encrypt(d.apiKey)
+        patch.keyEncVersion = cipher.version
+      } else {
+        patch.apiKeyEncrypted = null
+        patch.keyEncVersion = 0
+      }
+    }
+    // 换了模型/端点后旧向量不再可比，重置维度并触发全工作区补建
+    const modelChanged =
+      (d.protocol !== undefined && d.protocol !== row.protocol) ||
+      (d.baseUrl !== undefined && d.baseUrl !== row.baseUrl) ||
+      (d.modelName !== undefined && d.modelName !== row.modelName)
+    if (modelChanged) patch.dims = 0
+    try {
+      if (Object.keys(patch).length > 0) repos.embeddingConfigs.update(id, patch)
+      if (d.enabled === true) repos.embeddingConfigs.setEnabled(DEFAULT_WORKSPACE_ID, id)
+      else if (d.enabled === false) repos.embeddingConfigs.update(id, { enabled: false })
+      if (modelChanged) vectorIndexer?.bootstrap(DEFAULT_WORKSPACE_ID)
+      return c.json(toEmbeddingConfigDto(repos.embeddingConfigs.getSafe(id)!))
+    } catch (err) {
+      throw mapConstraint(err)
+    }
+  })
+
+  app.delete('/api/embedding-configs/:id', (c) => {
+    try {
+      return c.body(null, repos.embeddingConfigs.delete(c.req.param('id')) ? 204 : 404)
+    } catch (err) {
+      throw mapConstraint(err)
+    }
+  })
+
+  // 连通性探测：发一条短文本确认端点可用，成功后顺手回填维度
+  app.post('/api/embedding-configs/:id/test', async (c) => {
+    const svc = requireEmbedding()
+    const row = repos.embeddingConfigs.get(c.req.param('id'))
+    if (!row) return errorEnvelope(c, 404, 'not_found', 'error.notFound')
+    const conn = svc.resolveConnection(row)
+    if (!conn) return errorEnvelope(c, 500, 'key_unseal_failed', 'model.keyUnsealFailed')
+    const result = await probeEmbedding(conn)
+    if (result.ok && result.dims && result.dims !== row.dims) {
+      repos.embeddingConfigs.update(row.id, { dims: result.dims })
+    }
+    return c.json(embeddingProbeResultSchema.parse(result))
   })
 
   /* --------------------------------- 分身 --------------------------------- */
@@ -1595,7 +1716,10 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
       uploaderId: user.id,
       status,
     })
-    if (status === 'ready') indexRoomDoc(repos, doc)
+    if (status === 'ready') {
+      indexRoomDoc(repos, doc)
+      vectorIndexer?.enqueue(room.id)
+    }
     emitWorkspaceUpdated(room.id)
     return c.json(roomDocUploadResponseSchema.parse({ doc: toRoomDocDto(repos, doc) }), 201)
   })
@@ -1672,6 +1796,28 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     return c.body(null, 204)
   })
 
+  /* ---------------------------- 文档向量索引 ---------------------------- */
+
+  // 索引进度：房间可见范围内均可读
+  app.get('/api/rooms/:id/vector-index', (c) => {
+    const room = requireRoom(c.req.param('id'))
+    if (!vectorIndexer) {
+      return errorEnvelope(c, 503, 'vector_index_unavailable', 'error.internal')
+    }
+    return c.json(vectorIndexStatusSchema.parse(vectorIndexer.status(room.id)))
+  })
+
+  // 重建：仅房主；清空该房间向量后重新入队
+  app.post('/api/rooms/:id/vector-index/rebuild', (c) => {
+    const room = requireRoom(c.req.param('id'))
+    requireRoomHost(repos, room, c)
+    if (!vectorIndexer) {
+      return errorEnvelope(c, 503, 'vector_index_unavailable', 'error.internal')
+    }
+    vectorIndexer.rebuild(room.id)
+    return c.json(vectorIndexStatusSchema.parse(vectorIndexer.status(room.id)))
+  })
+
   /* ------------------------------- AI 写作 ------------------------------- */
 
   const aiWriteFailure = (c: Context, error: AiWriteError) => {
@@ -1731,6 +1877,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
       uploaderId: writer.persona.id,
     })
     if (!result.ok) return aiWriteFailure(c, result.error)
+    vectorIndexer?.enqueue(room.id)
     emitWorkspaceUpdated(room.id)
     return c.json(roomDocUploadResponseSchema.parse({ doc: toRoomDocDto(repos, result.doc) }), 201)
   })
@@ -1759,6 +1906,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
       uploaderId: proposal.personaId,
     })
     if (!result.ok) return aiWriteFailure(c, result.error)
+    vectorIndexer?.enqueue(room.id)
     repos.roomWriteProposals.resolve(proposal.id, {
       status: 'confirmed',
       docId: result.doc.id,

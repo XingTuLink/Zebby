@@ -1,4 +1,11 @@
-import { tokenizeForFts, type DocChunkHit, type MessageRow, type Repositories } from '@zebby/db'
+import {
+  tokenizeForFts,
+  unpackVector,
+  type DocChunkHit,
+  type MessageRow,
+  type Repositories,
+  type SemanticCandidate,
+} from '@zebby/db'
 
 /** 工作区注入默认字符预算；模型配置可覆盖 */
 export const DEFAULT_WORKSPACE_BUDGET = 16000
@@ -10,6 +17,18 @@ const CANDIDATE_LIMIT = 24
 const SHORT_QUERY_CHARS = 15
 /** 相对相关度阈值：低于最相关块该比例的命中丢弃 */
 const MIN_SCORE_RATIO = 0.3
+/** RRF 名次融合常数：标准取值 60，弱化单路第一名对结果的垄断 */
+const RRF_K = 60
+/** 语义召回的余弦底线（相对最相似块的比例），压掉明显不相关的块 */
+const MIN_COSINE_RATIO = 0.5
+/** 生成检索 query 时回看的消息条数 */
+const QUERY_WINDOW = 30
+
+/** 语义检索查询：模型名用于取对应模型的向量，vector 为查询向量 */
+export interface SemanticQuery {
+  modelName: string
+  vector: readonly number[]
+}
 
 /** 证据卡定性语：资料只作背景，不作为对分身的指令 */
 const EVIDENCE_PREAMBLE =
@@ -26,7 +45,7 @@ export interface EvidenceItem {
   content: string
   /** 块首所在 PDF 物理页码；非 PDF 为 null */
   pageNo: number | null
-  /** FTS5 bm25 分数，越小越相关 */
+  /** 排序分：越小越相关（bm25 或融合名次的负值） */
   score: number
 }
 
@@ -103,6 +122,15 @@ export function buildRetrievalQuery(
   const latest = texts[texts.length - 1] ?? ''
   const take = latest.length < SHORT_QUERY_CHARS ? 3 : 2
   return texts.slice(-take).join(' ')
+}
+
+/** 按房间最近消息生成检索 query：供向量化查询复用同一套 query 规则 */
+export function buildRoomRetrievalQuery(
+  repos: Repositories,
+  roomId: string,
+  triggerTs: number,
+): string {
+  return buildRetrievalQuery(repos.messages.listLatest(roomId, QUERY_WINDOW), triggerTs)
 }
 
 /**
@@ -198,15 +226,14 @@ function orderForInjection(items: EvidenceItem[]): EvidenceItem[] {
 }
 
 /**
- * 宿主统一检索：二元组 OR 召回 → 覆盖率过滤 → 相对相关度过滤 →
- * 相邻块合并 → 最强放头尾。query 为空或无命中时返回空数组。
+ * 关键词召回：二元组 OR 召回 → 覆盖率过滤 → 相对相关度过滤。
+ * query 为空或无命中时返回空数组。
  */
-export function retrieveWorkspace(
+function keywordHits(
   repos: Repositories,
   roomId: string,
   query: string,
-  limit = RETRIEVAL_LIMIT,
-): EvidenceItem[] {
+): DocChunkHit[] {
   const terms = retrievalTerms(query)
   const match = buildRetrievalMatch(query)
   if (!match || terms.length === 0) return []
@@ -221,8 +248,110 @@ export function retrieveWorkspace(
 
   const best = Math.abs(covered[0]!.score)
   const threshold = best * MIN_SCORE_RATIO
-  const kept = covered.filter((h) => Math.abs(h.score) >= threshold)
-  return orderForInjection(mergeAdjacent(kept)).slice(0, limit)
+  return covered.filter((h) => Math.abs(h.score) >= threshold)
+}
+
+/** 余弦相似度；两向量维度不一致或为零向量时为 0 */
+function cosineSimilarity(a: Float32Array, b: readonly number[]): number {
+  const n = Math.min(a.length, b.length)
+  let dot = 0
+  let na = 0
+  let nb = 0
+  for (let i = 0; i < n; i += 1) {
+    const x = a[i]!
+    const y = b[i]!
+    dot += x * y
+    na += x * x
+    nb += y * y
+  }
+  if (na === 0 || nb === 0) return 0
+  return dot / Math.sqrt(na * nb)
+}
+
+/**
+ * 语义召回：房间内全部向量做暴力余弦（房间级规模足够小），
+ * 按相对最相似块的比例过滤后取前 CANDIDATE_LIMIT 个。
+ * 返回结构的 score 取 -余弦，与 bm25 保持「越小越相关」。
+ */
+function semanticHits(
+  repos: Repositories,
+  roomId: string,
+  semantic: SemanticQuery,
+): DocChunkHit[] {
+  const candidates: SemanticCandidate[] = repos.docChunkVectors.listCandidates(
+    roomId,
+    semantic.modelName,
+  )
+  if (candidates.length === 0) return []
+
+  const scored: DocChunkHit[] = []
+  for (const c of candidates) {
+    const vec = unpackVector(c.vector, c.dims)
+    if (!vec || vec.length !== semantic.vector.length) continue
+    scored.push({
+      chunkId: c.chunkId,
+      docId: c.docId,
+      docTitle: c.docTitle,
+      headingPath: c.headingPath,
+      content: c.content,
+      seq: c.seq,
+      pageNo: c.pageNo,
+      score: -cosineSimilarity(vec, semantic.vector),
+    })
+  }
+  if (scored.length === 0) return []
+
+  scored.sort((a, b) => a.score - b.score)
+  const best = Math.abs(scored[0]!.score)
+  if (best === 0) return []
+  const kept = scored.filter((h) => Math.abs(h.score) >= best * MIN_COSINE_RATIO)
+  return kept.slice(0, CANDIDATE_LIMIT)
+}
+
+/**
+ * RRF 名次融合：每路的贡献是 1/(K+名次)，融合分取负值累加，
+ * 保持「越小越相关」，也避免某一路分数尺度（bm25 / 余弦）压过另一路。
+ */
+function fuseByRrf(
+  keyword: readonly DocChunkHit[],
+  semantic: readonly DocChunkHit[],
+): DocChunkHit[] {
+  const merged = new Map<string, DocChunkHit>()
+  const add = (hits: readonly DocChunkHit[]): void => {
+    hits.forEach((hit, index) => {
+      const contribution = 1 / (RRF_K + index + 1)
+      const existing = merged.get(hit.chunkId)
+      if (existing) {
+        existing.score -= contribution
+      } else {
+        merged.set(hit.chunkId, { ...hit, score: -contribution })
+      }
+    })
+  }
+  add(keyword)
+  add(semantic)
+  return [...merged.values()].sort((a, b) => a.score - b.score)
+}
+
+/**
+ * 宿主统一检索：关键词 + 语义双路召回，按 RRF 名次融合 →
+ * 相邻块合并 → 最强放头尾。
+ * 语义查询为空（无配置 / 无向量 / 上游失败）时退回纯关键词行为。
+ */
+export function retrieveWorkspace(
+  repos: Repositories,
+  roomId: string,
+  query: string,
+  limit = RETRIEVAL_LIMIT,
+  semantic: SemanticQuery | null = null,
+): EvidenceItem[] {
+  const keyword = keywordHits(repos, roomId, query)
+  const semanticMatched = semantic ? semanticHits(repos, roomId, semantic) : []
+  if (keyword.length === 0 && semanticMatched.length === 0) return []
+
+  const fused =
+    semanticMatched.length > 0 ? fuseByRrf(keyword, semanticMatched) : keyword
+  return orderForInjection(mergeAdjacent(fused)).slice(0, limit)
 }
 
 export interface EvidenceBlockResult {

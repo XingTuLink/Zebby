@@ -12,6 +12,8 @@ import { loadOrCreateCipher } from '@zebby/model-gateway'
 import { createApp } from './app.js'
 import { ensureAuthBootstrap, ensureDefaults, ensureOrgBootstrap } from './domain.js'
 import { ensureDocChunkIndex } from './domain/doc-index.js'
+import { EmbeddingService } from './domain/embedding.js'
+import { VectorIndexer } from './domain/vector-index.js'
 import { RoomHub } from './ws/room-channel.js'
 import { McpClientManager } from './mcp/client-manager.js'
 import { ToolRunner } from './mcp/tool-runner.js'
@@ -19,6 +21,7 @@ import { InvokeService } from './speech/invoke.js'
 import { SummaryService } from './speech/summarize.js'
 import { BoundaryAnnouncer } from './speech/boundary.js'
 import { DraftService } from './speech/decision.js'
+import { AiWriteService } from './speech/ai-writer.js'
 import { RoundCloseTagger } from './speech/close-tag.js'
 
 /** 默认仅 loopback；ZEBBY_HOST=0.0.0.0 显式开放局域网 */
@@ -123,6 +126,11 @@ async function main() {
     )
   }
 
+  // 向量检索：配置了 embedding 时后台补建存量文档向量，不阻塞启动
+  const embeddingService = new EmbeddingService(repos, cipher)
+  const vectorIndexer = new VectorIndexer(repos, embeddingService)
+  for (const workspace of repos.workspaces.list()) vectorIndexer.bootstrap(workspace.id)
+
   const avatarsDir = join(dataDir, 'files', 'avatars')
   // 房间工作区文档字节根目录：按房间分目录落盘
   const roomFilesDir = join(dataDir, 'files')
@@ -136,7 +144,7 @@ async function main() {
   // 会议压缩器：三段式摘要版本、阈值自动压缩、房主编辑生效
   const summarizer = new SummaryService(repos, cipher, hub)
   // 决议起草：客观收尾条件成立后由起草人模型出草案，进入异议窗口
-  const drafter = new DraftService(repos, cipher, hub)
+  const drafter = new DraftService(repos, cipher, hub, undefined, embeddingService)
   // 每轮收口后的"无新论点"便宜模型打标（失败不误触）
   const closeTagger = new RoundCloseTagger(repos, cipher)
   // MCP 连接池：账号级常驻，房间中止只取消当次调用
@@ -151,7 +159,9 @@ async function main() {
     closeTagger,
     drafter,
     new ToolRunner(repos, mcp),
+    embeddingService,
   )
+  const aiWriter = new AiWriteService(repos, cipher, undefined, embeddingService)
   const app = createApp({
     repos,
     cipher,
@@ -162,7 +172,10 @@ async function main() {
     invoker,
     summarizer,
     drafter,
+    aiWriter,
     mcp,
+    embedding: embeddingService,
+    vectorIndexer,
   })
 
   // 退出前关闭 MCP 子进程，避免 stdio server 变成孤儿

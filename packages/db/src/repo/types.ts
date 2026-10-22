@@ -23,6 +23,8 @@ import type {
   mcpServers,
   mcpTools,
   personaMcpTools,
+  embeddingConfigs,
+  docChunkVectors,
 } from '../schema/index.js'
 
 export type WorkspaceRow = typeof workspaces.$inferSelect
@@ -41,6 +43,17 @@ export type ModelConfigPatch = Partial<
 
 /** 对外投影：任何 API 响应都不得携带密钥字段 */
 export type SafeModelConfig = Omit<ModelConfigRow, 'apiKeyEncrypted'>
+
+export type EmbeddingConfigRow = typeof embeddingConfigs.$inferSelect
+export type NewEmbeddingConfig = typeof embeddingConfigs.$inferInsert
+export type EmbeddingConfigPatch = Partial<
+  Omit<NewEmbeddingConfig, 'id' | 'workspaceId' | 'createdAt'>
+>
+/** 对外投影：任何 API 响应都不得携带密钥字段 */
+export type SafeEmbeddingConfig = Omit<EmbeddingConfigRow, 'apiKeyEncrypted'>
+
+export type DocChunkVectorRow = typeof docChunkVectors.$inferSelect
+export type NewDocChunkVector = typeof docChunkVectors.$inferInsert
 
 export type PersonaRow = typeof personas.$inferSelect
 export type NewPersona = Omit<typeof personas.$inferInsert, 'id' | 'createdAt' | 'nameKey'>

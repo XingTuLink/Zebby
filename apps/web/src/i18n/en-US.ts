@@ -447,6 +447,13 @@ export const enUS: TranslationDict = {
     workspaceDelete: 'Delete',
     workspaceDeleteConfirm:
       'Delete "{{title}}"? It will no longer be used as persona background.',
+    vectorIndexLabel: 'Semantic index',
+    vectorIndexProgress: '{{indexed}} built · {{pending}} pending',
+    vectorIndexing: 'Building index…',
+    vectorIndexQueued: 'Queued',
+    vectorIndexRebuild: 'Rebuild',
+    vectorIndexRebuilding: 'Rebuilding…',
+    vectorIndexFailed: 'Last index attempt failed: {{message}}',
   },
   signals: {
     sendFlower: 'Throw a flower: well said',
@@ -695,6 +702,24 @@ export const enUS: TranslationDict = {
     setDefault: 'Make default',
     setDefaultHint:
       'Preselected for new personas and new tables',
+  },
+  embedding: {
+    title: 'Semantic retrieval (document embeddings)',
+    subtitle:
+      'Builds a semantic index for room background files; falls back to keyword search when unconfigured',
+    add: 'Add configuration',
+    new: 'New embedding configuration',
+    edit: 'Edit embedding configuration',
+    empty: 'No embedding configuration yet. Add one to enable semantic recall.',
+    enabledBadge: 'Active',
+    enable: 'Enable this configuration',
+    dims: 'Dimensions',
+    namePlaceholder: 'e.g. local bge-m3',
+    modelNamePlaceholder: 'bge-m3',
+    enabled: 'Enable this configuration',
+    deleteConfirm:
+      'Delete embedding configuration “{{name}}”? Existing vectors are kept but no longer used.',
+    note: 'Only one configuration per workspace can be active. Enabling or switching models rebuilds room vectors in the background; retrieval falls back to keywords meanwhile.',
   },
   personas: {
     title: 'Personas',
