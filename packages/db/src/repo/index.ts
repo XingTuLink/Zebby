@@ -23,6 +23,7 @@ import { DepartmentRepository } from './department.repo.js'
 import { RoleRepository } from './role.repo.js'
 import { SystemSettingRepository } from './system-setting.repo.js'
 import { SkillRepository } from './skill.repo.js'
+import { McpServerRepository } from './mcp-server.repo.js'
 
 export interface Repositories {
   workspaces: WorkspaceRepository
@@ -49,6 +50,7 @@ export interface Repositories {
   roles: RoleRepository
   systemSettings: SystemSettingRepository
   skills: SkillRepository
+  mcpServers: McpServerRepository
 }
 
 export function createRepositories(db: Db): Repositories {
@@ -77,6 +79,7 @@ export function createRepositories(db: Db): Repositories {
     roles: new RoleRepository(db),
     systemSettings: new SystemSettingRepository(db),
     skills: new SkillRepository(db),
+    mcpServers: new McpServerRepository(db),
   }
 }
 
@@ -107,6 +110,8 @@ export { DepartmentRepository } from './department.repo.js'
 export { RoleRepository, parseRolePermissions } from './role.repo.js'
 export { SystemSettingRepository } from './system-setting.repo.js'
 export { SkillRepository } from './skill.repo.js'
+export { McpServerRepository, toSafeMcpServer } from './mcp-server.repo.js'
+export type { McpToolInput, McpServerWithTools } from './mcp-server.repo.js'
 export type {
   MessageReactionCounts,
   PersonaTotals,

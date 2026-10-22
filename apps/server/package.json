@@ -9,6 +9,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.1",
     "@zebby/core": "workspace:*",
     "@zebby/db": "workspace:*",
     "@zebby/model-gateway": "workspace:*",
@@ -20,6 +21,7 @@
   },
   "devDependencies": {
     "@types/bun": "^1.2.0",
-    "typescript": "~5.7.0"
+    "typescript": "~5.7.0",
+    "zod": "3.25.76"
   }
 }

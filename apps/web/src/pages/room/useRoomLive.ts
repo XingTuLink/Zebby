@@ -92,6 +92,10 @@ export function useRoomLive(roomId: string | undefined) {
           }
           break
         }
+        case 'message.updated':
+          // 工具记录消息逐次推进：整行替换为最新快照
+          upsertMessage(event.payload.message)
+          break
         case 'message.delta':
           setMessages((prev) =>
             prev.map((m) => {

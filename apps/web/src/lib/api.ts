@@ -36,6 +36,11 @@ import type {
   JoinInviteRequest,
   JoinInviteResponse,
   LoginRequest,
+  McpProbeResult,
+  McpServerCreate,
+  McpServerDto,
+  McpServerListResponse,
+  McpServerPatchInput,
   MessageDto,
   MessagePage,
   ModelConfig,
@@ -44,6 +49,8 @@ import type {
   ModelProbeResult,
   Persona,
   PersonaCreate,
+  PersonaMcpBindingsResponse,
+  PersonaMcpBinding,
   PersonaPatchInput,
   PersonaRefineRequest,
   PersonaRefineResponse,
@@ -204,6 +211,31 @@ export const api = {
     request<SkillListResponse>(`/api/personas/${id}/skills`, {
       method: 'PUT',
       body: JSON.stringify({ skillIds }),
+    }),
+
+  listMcpServers: () => request<McpServerListResponse>('/api/mcp-servers'),
+  createMcpServer: (input: McpServerCreate) =>
+    request<McpServerDto>('/api/mcp-servers', { method: 'POST', body: JSON.stringify(input) }),
+  patchMcpServer: (id: string, patch: McpServerPatchInput) =>
+    request<McpServerDto>(`/api/mcp-servers/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+  archiveMcpServer: (id: string) =>
+    request<void>(`/api/mcp-servers/${id}`, { method: 'DELETE' }),
+  /** 语义失败同样返回 200，由 ok / errorKey 区分 */
+  testMcpServer: (id: string) =>
+    request<McpProbeResult>(`/api/mcp-servers/${id}/test`, { method: 'POST' }),
+  refreshMcpTools: (id: string) =>
+    request<McpServerDto>(`/api/mcp-servers/${id}/refresh-tools`, { method: 'POST' }),
+
+  listPersonaMcpTools: (id: string) =>
+    request<PersonaMcpBindingsResponse>(`/api/personas/${id}/mcp-tools`),
+  /** 全覆盖式绑定：提交的 (serverId, toolName) 集合即完整授权范围 */
+  bindPersonaMcpTools: (id: string, bindings: PersonaMcpBinding[]) =>
+    request<PersonaMcpBindingsResponse>(`/api/personas/${id}/mcp-tools`, {
+      method: 'PUT',
+      body: JSON.stringify({ bindings }),
     }),
 
   /** 送花/扔番茄：不设数量限制，每次调用都累加一份 */

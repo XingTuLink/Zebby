@@ -25,6 +25,7 @@ import {
 } from '../domain/doc-retrieval.js'
 import { selectTopTags } from '../domain/signal-rules.js'
 import { selectSkills } from '../domain/skill-select.js'
+import { buildToolsBlock } from '../mcp/tool-catalog.js'
 import {
   parseRoomSettingsJson,
   summaryBodyToText,
@@ -157,6 +158,10 @@ export interface BuildContextOptions {
   autoChain?: boolean
   /** 真人在最新消息里显式 @ 了本分身：必须正面回应，禁止静默 */
   mentioned?: boolean
+  /** 工具轮的结果区块：作为不可信资料追加在背景之后 */
+  toolResultsBlock?: string | null
+  /** 本轮工具调用次数已用完：禁止再输出工具块，必须基于已有结果收口 */
+  toolsExhausted?: boolean
   /** 新生成了证据卡：调用方据此广播上墙（同轮并行分身只触发一次） */
   onEvidence?: (row: RoomEvidenceRow) => void
 }
@@ -166,6 +171,14 @@ const MENTION_DIRECTIVE =
   '# 点名规则\n' +
   '真人刚刚在消息里用 @ 点了你的名，这条消息是直接对你说的：你必须正面回应，' +
   '严禁输出静默标记，严禁假装没看见或安排别人代答。直接回答真人的问题或接住他的话题。'
+
+/** 工具额度用尽：强制收口成正面回答，避免只宣布"再查一次"却没有下文 */
+const TOOLS_EXHAUSTED_DIRECTIVE =
+  '# 工具调用已结束\n' +
+  '本次发言可用的工具调用次数已经用完，本轮禁止再输出任何 zebby-tool 动作块。' +
+  '必须直接基于已经拿到的工具结果，用你自己的话给出最终回答；' +
+  '如果现有结果不足以完整回答，就说明已经查到了什么、还缺什么，不要继续检索、' +
+  '也不要只宣布下一步要查什么。'
 
 /**
  * 为单个分身独立构建本次请求请求上下文（双轨）。
@@ -192,6 +205,8 @@ export function buildPersonaContext(
   const workspaceBlock = buildWorkspaceBlock(repos, room, persona, triggerTs, opts.onEvidence)
   // 分身技能：紧跟性格设定注入；常驻技能全量展开，其余按当前话题匹配后展开
   const skillsBlock = buildSkillsBlock(repos, room, persona, buildSkillQuery(repos, room, triggerTs))
+  // 外部工具：与技能同属能力层，紧随其后注入；房间关掉总开关时为空
+  const toolsBlock = buildToolsBlock(repos, room, persona)
   // 在席说话人名集合：用于把"整段只抄了一个名字"的无效发言挡在历史之外
   const speakerNames = roomSpeakerNames(repos, room.id)
 
@@ -201,6 +216,7 @@ export function buildPersonaContext(
       `你叫${persona.name}，正在一个多人在线群聊里和真人以及其他 AI 伙伴聊天。`,
       persona.personality ? `你的性格与表达风格：${persona.personality}` : '',
       skillsBlock ?? '',
+      toolsBlock ?? '',
       '话题完全开放：聊技术、聊日常、开玩笑、玩文字游戏都可以，跟着真人的话题走。' +
         '没有固定议题时就自然闲聊，不要硬找议题、不要强行把话题拉回工作或“评审”，' +
         '也不要编造不存在的方案、背景或事实。',
@@ -211,6 +227,7 @@ export function buildPersonaContext(
     ]
     if (opts.autoChain) systemParts.push(AUTO_CHAIN_DIRECTIVE)
     if (opts.mentioned) systemParts.push(MENTION_DIRECTIVE)
+    if (opts.toolsExhausted) systemParts.push(TOOLS_EXHAUSTED_DIRECTIVE)
     const history = repos.messages
       .listLatest(room.id, HISTORY_WINDOW)
       .filter(
@@ -221,7 +238,12 @@ export function buildPersonaContext(
       )
       .filter((m) => isContentful(m, speakerNames))
       .map((m) => historyMessage(repos, room.id, m, persona, false))
-    const system = [systemParts.filter(Boolean).join('\n'), signalsBlock, workspaceBlock]
+    const system = [
+      systemParts.filter(Boolean).join('\n'),
+      signalsBlock,
+      workspaceBlock,
+      opts.toolResultsBlock ?? '',
+    ]
       .filter(Boolean)
       .join('\n\n')
     return [{ role: 'system', content: system }, ...history]
@@ -232,6 +254,7 @@ export function buildPersonaContext(
     `你叫${persona.name}，正在参与一场多人技术方案评审讨论。`,
     persona.personality ? `你的性格与表达风格：${persona.personality}` : '',
     skillsBlock ?? '',
+    toolsBlock ?? '',
     '只依据你能看到的讨论内容发言，不要替别人编造观点，回答简洁自然。',
     CITATION_RULES,
     ANTI_INJECTION,
@@ -246,6 +269,7 @@ export function buildPersonaContext(
     ...systemParts,
     HUMAN_VERBATIM_RULE,
     ...(opts.mentioned ? [MENTION_DIRECTIVE] : []),
+    ...(opts.toolsExhausted ? [TOOLS_EXHAUSTED_DIRECTIVE] : []),
     ...(functionPrompt ? ['# 你的会议职能\n' + functionPrompt] : []),
     signalsBlock,
   ]
@@ -255,6 +279,7 @@ export function buildPersonaContext(
 
   // 工作区背景独立成块：预算固定，不被下方聊天历史挤占
   if (workspaceBlock) blocks.push({ role: 'system', content: workspaceBlock })
+  if (opts.toolResultsBlock) blocks.push({ role: 'system', content: opts.toolResultsBlock })
 
   const situation = buildSituationBlock(repos, room, opts.currentSpeakOrder ?? [])
   if (situation) blocks.push({ role: 'system', content: situation })

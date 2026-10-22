@@ -18,6 +18,7 @@ import { PersonaProfilePopover } from '../../components/PersonaProfilePopover.js
 import { QuoteCards, type HumanRefMeta } from '../../components/QuoteCard.js'
 import { cn } from '../../components/ui.js'
 import { copyText } from '../../lib/clipboard.js'
+import { ToolCallCard } from './ToolCallCard.js'
 
 export interface MessageBubbleProps {
   message: MessageDto
@@ -47,6 +48,8 @@ export interface MessageBubbleProps {
   isOwn?: boolean
   /** 正文 [n] 引用角标：跳到本轮证据卡对应片段 */
   onCite?: (index: number) => void
+  /** 同一轮工具调用的后续片段（工具记录与续答正文），合并进当前气泡 */
+  chainParts?: MessageDto[]
 }
 
 export function MessageBubble({
@@ -71,6 +74,7 @@ export function MessageBubble({
   onSendReaction,
   isOwn = false,
   onCite,
+  chainParts,
 }: MessageBubbleProps) {
   const { t } = useTranslation()
   const isPersona = message.senderKind === 'persona'
@@ -157,6 +161,20 @@ export function MessageBubble({
       x: Math.max(8, Math.min(ev.clientX, vw - 184)),
       y: Math.max(8, Math.min(ev.clientY, vh - actionItems.length * 36 - 16)),
     })
+  }
+
+  if (message.payload.type === 'tool') {
+    return (
+      <div id={`msg-${message.id}`}>
+        <ToolCallCard
+          calls={message.payload.calls}
+          round={message.payload.round}
+          displayName={displayName}
+          personaLabel={personaLabel}
+          avatarRef={avatarRef}
+        />
+      </div>
+    )
   }
 
   if (isSystem) {
@@ -267,6 +285,39 @@ export function MessageBubble({
               onJump={onJumpRef}
               highlightId={cardHighlightId}
             />
+          ) : null}
+          {chainParts && chainParts.length > 0 ? (
+            <div className="mt-2 flex flex-col gap-2">
+              {chainParts.map((part) => {
+                if (part.payload.type === 'tool') {
+                  return (
+                    <ToolCallCard
+                      key={part.id}
+                      embedded
+                      calls={part.payload.calls}
+                      round={part.payload.round}
+                    />
+                  )
+                }
+                if (part.payload.type !== 'text' && part.payload.type !== 'quote') return null
+                return (
+                  <div key={part.id} className="border-t border-line pt-2">
+                    <Markdown text={part.payload.text} onCite={onCite} />
+                    {part.payload.type === 'quote' && part.payload.refs.length > 0 ? (
+                      <QuoteCards
+                        refs={part.payload.refs}
+                        resolveHuman={resolveRefMeta}
+                        onJump={onJumpRef}
+                        highlightId={cardHighlightId}
+                      />
+                    ) : null}
+                    {part.status === 'streaming' ? (
+                      <span className="animate-pulse text-accent">▍</span>
+                    ) : null}
+                  </div>
+                )
+              })}
+            </div>
           ) : null}
         </div>
         {replyCount > 0 && onOpenThread ? (

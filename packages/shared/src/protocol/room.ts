@@ -50,6 +50,15 @@ export const roomSettingsSchema = z
      * 关闭后只按上传顺序全量注入（预算内截断）。缺省开启。
      */
     autoRetrieval: z.boolean().optional(),
+    /**
+     * 外部工具调用总开关：关闭后本轮不注入工具清单、不执行工具请求。
+     * 缺省开启，由服务器可用性与分身绑定决定实际可调用范围。
+     */
+    toolsEnabled: z.boolean().optional(),
+    /** 单条发言最多执行的工具轮数（缺省 2） */
+    toolMaxRounds: z.number().int().min(1).max(5).optional(),
+    /** 每轮最多发起的工具调用数（缺省 3） */
+    toolCallsPerRound: z.number().int().min(1).max(8).optional(),
   })
   .strict()
 export type RoomSettings = z.infer<typeof roomSettingsSchema>

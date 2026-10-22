@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Cherry, Pencil, Plus, Sparkles, Tags, Trash2, Users } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import type { Persona, SeatRole } from '@zebby/shared'
+import type { Persona, PersonaMcpBinding, SeatRole } from '@zebby/shared'
 import { api, ApiError } from '../lib/api.js'
 import { Avatar, AvatarPicker } from '../components/Avatar.js'
 import { PERSONA_TEMPLATE_IDS } from '../lib/persona-templates.js'
@@ -196,10 +196,16 @@ function PersonaFormModal({
   const modelsQuery = useQuery({ queryKey: ['models'], queryFn: api.listModels })
   const personasQuery = useQuery({ queryKey: ['personas'], queryFn: api.listPersonas })
   const skillsQuery = useQuery({ queryKey: ['skills'], queryFn: api.listSkills })
-  // 编辑已有分身时取回已绑定技能，用于回显勾选态
+  const mcpQuery = useQuery({ queryKey: ['mcp-servers'], queryFn: api.listMcpServers })
+  // 编辑已有分身时取回已绑定技能与工具，用于回显勾选态
   const boundQuery = useQuery({
     queryKey: ['persona-skills', persona?.id],
     queryFn: () => api.listPersonaSkills(persona!.id),
+    enabled: Boolean(persona),
+  })
+  const mcpBoundQuery = useQuery({
+    queryKey: ['persona-mcp-tools', persona?.id],
+    queryFn: () => api.listPersonaMcpTools(persona!.id),
     enabled: Boolean(persona),
   })
 
@@ -213,7 +219,9 @@ function PersonaFormModal({
   })
   const [errorKey, setErrorKey] = useState<string | null>(null)
   const [skillIds, setSkillIds] = useState<string[]>([])
+  const [mcpBindings, setMcpBindings] = useState<PersonaMcpBinding[]>([])
   const skillsLoaded = useRef(false)
+  const mcpLoaded = useRef(false)
 
   // 绑定关系只在首次到达时回填，避免覆盖用户已做的勾选
   useEffect(() => {
@@ -221,6 +229,12 @@ function PersonaFormModal({
     skillsLoaded.current = true
     setSkillIds(boundQuery.data.skills.map((s) => s.id))
   }, [boundQuery.data])
+
+  useEffect(() => {
+    if (mcpLoaded.current || !mcpBoundQuery.data) return
+    mcpLoaded.current = true
+    setMcpBindings(mcpBoundQuery.data.bindings)
+  }, [mcpBoundQuery.data])
 
   useEffect(() => {
     if (!persona && !form.modelConfigId) {
@@ -250,6 +264,7 @@ function PersonaFormModal({
           defaultSeatRole: form.defaultSeatRole,
         })
         await api.bindPersonaSkills(persona.id, skillIds)
+        await api.bindPersonaMcpTools(persona.id, mcpBindings)
       } else {
         const created = await api.createPersona({
           modelConfigId: form.modelConfigId,
@@ -260,6 +275,7 @@ function PersonaFormModal({
           defaultSeatRole: form.defaultSeatRole,
         })
         if (skillIds.length > 0) await api.bindPersonaSkills(created.id, skillIds)
+        if (mcpBindings.length > 0) await api.bindPersonaMcpTools(created.id, mcpBindings)
       }
     },
     onSuccess: () => {
@@ -321,8 +337,8 @@ function PersonaFormModal({
         </>
       }
     >
-      <div className="grid grid-cols-1 gap-5 md:grid-cols-[1fr_220px]">
-        <div className="flex flex-col gap-4">
+      <div className="grid grid-cols-1 gap-5 md:grid-cols-[minmax(0,1fr)_220px]">
+        <div className="flex min-w-0 flex-col gap-4">
           {!persona ? (
             <div className="flex flex-col gap-1.5">
               <span className="text-[13px] font-medium text-secondary">
@@ -443,13 +459,13 @@ function PersonaFormModal({
 
           <Field label={t('personas.skills')} hint={t('personas.skillsHint')}>
             {skillsQuery.data && skillsQuery.data.skills.length > 0 ? (
-              <div className="flex max-h-40 flex-col gap-0.5 overflow-y-auto rounded-card border border-line p-1.5">
+              <div className="flex max-h-40 min-w-0 flex-col gap-0.5 overflow-y-auto rounded-card border border-line p-1.5">
                 {skillsQuery.data.skills.map((s) => {
                   const checked = skillIds.includes(s.id)
                   return (
                     <label
                       key={s.id}
-                      className="flex items-start gap-2 rounded-button px-1.5 py-1.5 transition-colors hover:bg-muted"
+                      className="flex min-w-0 items-start gap-2 rounded-button px-1.5 py-1.5 transition-colors hover:bg-muted"
                     >
                       <input
                         type="checkbox"
@@ -488,6 +504,73 @@ function PersonaFormModal({
             )}
           </Field>
 
+          <Field label={t('personas.tools')} hint={t('personas.toolsHint')}>
+            {mcpQuery.data && mcpQuery.data.servers.some((s) => s.enabled && s.tools.length > 0) ? (
+              <div className="flex max-h-48 min-w-0 flex-col gap-2 overflow-y-auto rounded-card border border-line p-2">
+                {mcpQuery.data.servers
+                  .filter((server) => server.enabled && server.tools.length > 0)
+                  .map((server) => (
+                    <div key={server.id} className="min-w-0">
+                      <div className="px-1 pb-1 break-all text-xs font-medium text-tertiary">
+                        {server.name}
+                      </div>
+                      <div className="flex min-w-0 flex-col gap-0.5">
+                        {server.tools.map((tool) => {
+                          const checked = mcpBindings.some(
+                            (binding) =>
+                              binding.serverId === server.id && binding.toolName === tool.name,
+                          )
+                          return (
+                            <label
+                              key={tool.name}
+                              className="flex min-w-0 items-start gap-2 rounded-button px-1.5 py-1 transition-colors hover:bg-muted"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() =>
+                                  setMcpBindings((prev) =>
+                                    checked
+                                      ? prev.filter(
+                                          (binding) =>
+                                            !(
+                                              binding.serverId === server.id &&
+                                              binding.toolName === tool.name
+                                            ),
+                                        )
+                                      : [
+                                          ...prev,
+                                          { serverId: server.id, toolName: tool.name },
+                                        ],
+                                  )
+                                }
+                                className="mt-0.5 accent-[var(--color-accent)]"
+                              />
+                              <span className="min-w-0 flex-1">
+                                <span className="block break-all text-[13px]">{tool.name}</span>
+                                {tool.description ? (
+                                  <span className="block truncate text-xs text-tertiary">
+                                    {tool.description}
+                                  </span>
+                                ) : null}
+                              </span>
+                            </label>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  ))}
+              </div>
+            ) : (
+              <div className="rounded-card border border-dashed border-line px-3 py-3 text-xs text-tertiary">
+                {t('personas.noTools')}{' '}
+                <Link to="/settings/mcp" className="text-accent hover:underline">
+                  {t('personas.manageTools')}
+                </Link>
+              </div>
+            )}
+          </Field>
+
           {errorKey ? (
             <span className="text-[13px] text-danger">{tt(errorKey)}</span>
           ) : null}
@@ -518,18 +601,18 @@ function PersonaCardPreview({
 }) {
   const { t } = useTranslation()
   return (
-    <div className="flex flex-col">
+    <div className="flex flex-col md:sticky md:top-0 md:self-start">
       <div className="mb-2 text-xs font-medium text-tertiary">
         {t('personas.cardPreview')}
       </div>
-      <div className="zb-card flex flex-1 flex-col items-center gap-3 p-5 text-center">
+      <div className="zb-card flex flex-col items-center gap-3 p-5 text-center">
         <Avatar avatarRef={avatarRef} size={64} />
         <div className="text-[15px] font-semibold">
           {name || '—'}
         </div>
         {modelLabel ? <Badge tone="accent">{modelLabel}</Badge> : null}
         {personality ? (
-          <p className="line-clamp-3 text-xs text-secondary">{personality}</p>
+          <p className="w-full break-words text-xs text-secondary">{personality}</p>
         ) : null}
 
         <div className="mt-auto flex w-full items-center justify-between border-t border-line pt-3 text-xs text-tertiary">

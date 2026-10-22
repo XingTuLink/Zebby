@@ -20,6 +20,9 @@ import type {
   userRoles,
   systemSettings,
   skills,
+  mcpServers,
+  mcpTools,
+  personaMcpTools,
 } from '../schema/index.js'
 
 export type WorkspaceRow = typeof workspaces.$inferSelect
@@ -66,6 +69,17 @@ export type MessagePatch = Partial<
     'type' | 'payloadJson' | 'status' | 'tokensIn' | 'tokensOut' | 'cost' | 'costEstimated'
   >
 >
+
+export type McpServerRow = typeof mcpServers.$inferSelect
+export type NewMcpServer = Omit<typeof mcpServers.$inferInsert, 'id' | 'createdAt' | 'updatedAt'>
+export type McpServerPatch = Partial<
+  Omit<McpServerRow, 'id' | 'workspaceId' | 'createdAt'>
+>
+/** 对外投影：任何 API 响应都不得携带 env / headers 密文 */
+export type SafeMcpServer = Omit<McpServerRow, 'envEncrypted' | 'headersEncrypted'>
+
+export type McpToolRow = typeof mcpTools.$inferSelect
+export type PersonaMcpToolRow = typeof personaMcpTools.$inferSelect
 
 export type EventLogRow = typeof eventLogs.$inferSelect
 export type NewEventLog = typeof eventLogs.$inferInsert

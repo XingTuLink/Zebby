@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   Bot,
@@ -8,6 +8,7 @@ import {
   Reply as ReplyIcon,
   Search,
   SendHorizontal,
+  Wrench,
   X,
 } from 'lucide-react'
 import { Avatar } from '../../components/Avatar.js'
@@ -44,6 +45,14 @@ export interface ComposerProps {
   /** 工作区自动检索开关（房主可切换，缺省开启） */
   autoRetrieval: boolean
   onAutoRetrievalChange: () => void
+  /** 外部工具总开关（房主可切换，缺省开启） */
+  showToolsSwitch: boolean
+  toolsEnabled: boolean
+  onToolsEnabledChange: () => void
+  /** 单条发言的工具轮数上限与每轮调用数上限（房间设置） */
+  toolMaxRounds: number
+  toolCallsPerRound: number
+  onToolLimitChange: (patch: { maxRounds?: number; calls?: number }) => void
   /** @ 弹窗候选（在席分身） */
   mentionables: Mentionable[]
   chip: ComposerChip | null
@@ -66,6 +75,12 @@ export function Composer({
   onReplyModeChange,
   autoRetrieval,
   onAutoRetrievalChange,
+  showToolsSwitch,
+  toolsEnabled,
+  onToolsEnabledChange,
+  toolMaxRounds,
+  toolCallsPerRound,
+  onToolLimitChange,
   mentionables,
   chip,
   onCancelChip,
@@ -77,6 +92,19 @@ export function Composer({
   const pickedMentions = useRef<Map<string, string>>(new Map())
   const [mentionQuery, setMentionQuery] = useState<string | null>(null)
   const [activeIndex, setActiveIndex] = useState(0)
+  // 工具额度就地编辑：失焦时提交，避免每敲一个数字都发一次 PATCH
+  const [roundsDraft, setRoundsDraft] = useState(String(toolMaxRounds))
+  const [callsDraft, setCallsDraft] = useState(String(toolCallsPerRound))
+  useEffect(() => setRoundsDraft(String(toolMaxRounds)), [toolMaxRounds])
+  useEffect(() => setCallsDraft(String(toolCallsPerRound)), [toolCallsPerRound])
+
+  function commitLimit(kind: 'maxRounds' | 'calls', raw: string, max: number, current: number) {
+    const parsed = Number.parseInt(raw, 10)
+    const value = Number.isFinite(parsed) ? Math.min(max, Math.max(1, parsed)) : current
+    if (kind === 'maxRounds') setRoundsDraft(String(value))
+    else setCallsDraft(String(value))
+    if (value !== current) onToolLimitChange({ [kind]: value })
+  }
 
   const mentionCandidates = useMemo(() => {
     if (mentionQuery === null) return []
@@ -276,30 +304,79 @@ export function Composer({
             </Button>
           </div>
         </div>
-        {showModeSwitch ? (
-          <div className="mx-auto mt-2 flex max-w-3xl items-center gap-1.5">
-            <ModeButton
-              active={replyMode === 'round'}
-              onClick={() => onReplyModeChange(replyMode === 'round' ? 'off' : 'round')}
-              icon={<Bot size={14} strokeWidth={1.5} />}
-              label={t('rooms.autoReply')}
-              title={t('rooms.autoReplyHint')}
-            />
-            <ModeButton
-              active={replyMode === 'parallel'}
-              onClick={() => onReplyModeChange(replyMode === 'parallel' ? 'off' : 'parallel')}
-              icon={<MessagesSquare size={14} strokeWidth={1.5} />}
-              label={t('rooms.invokeAll')}
-              title={t('rooms.replyModeHint')}
-            />
-            <span className="text-xs text-tertiary">{t('rooms.replyModeHint')}</span>
-            <ModeButton
-              active={autoRetrieval}
-              onClick={onAutoRetrievalChange}
-              icon={<Search size={14} strokeWidth={1.5} />}
-              label={t('rooms.autoRetrieval')}
-              title={t('rooms.autoRetrievalHint')}
-            />
+        {showModeSwitch || showToolsSwitch ? (
+          <div className="mx-auto mt-2 flex max-w-3xl flex-wrap items-center gap-1.5">
+            {showModeSwitch ? (
+              <>
+                <ModeButton
+                  active={replyMode === 'round'}
+                  onClick={() => onReplyModeChange(replyMode === 'round' ? 'off' : 'round')}
+                  icon={<Bot size={14} strokeWidth={1.5} />}
+                  label={t('rooms.autoReply')}
+                  title={t('rooms.autoReplyHint')}
+                />
+                <ModeButton
+                  active={replyMode === 'parallel'}
+                  onClick={() => onReplyModeChange(replyMode === 'parallel' ? 'off' : 'parallel')}
+                  icon={<MessagesSquare size={14} strokeWidth={1.5} />}
+                  label={t('rooms.invokeAll')}
+                  title={t('rooms.replyModeHint')}
+                />
+                <span className="text-xs text-tertiary">{t('rooms.replyModeHint')}</span>
+                <ModeButton
+                  active={autoRetrieval}
+                  onClick={onAutoRetrievalChange}
+                  icon={<Search size={14} strokeWidth={1.5} />}
+                  label={t('rooms.autoRetrieval')}
+                  title={t('rooms.autoRetrievalHint')}
+                />
+              </>
+            ) : null}
+            {showToolsSwitch ? (
+              <>
+                <ModeButton
+                  active={toolsEnabled}
+                  onClick={onToolsEnabledChange}
+                  icon={<Wrench size={14} strokeWidth={1.5} />}
+                  label={t('rooms.toolsEnabled')}
+                  title={t('rooms.toolsEnabledHint')}
+                />
+                {toolsEnabled ? (
+                  <div className="flex items-center gap-1 pl-1 text-xs text-tertiary">
+                    <label className="flex items-center gap-1" title={t('rooms.toolRoundsHint')}>
+                      {t('rooms.toolRounds')}
+                      <input
+                        type="number"
+                        min={1}
+                        max={5}
+                        value={roundsDraft}
+                        onChange={(e) => setRoundsDraft(e.target.value)}
+                        onBlur={() => commitLimit('maxRounds', roundsDraft, 5, toolMaxRounds)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
+                        }}
+                        className="h-6 w-14 rounded-button border border-line bg-surface px-1 text-center text-xs text-primary outline-none focus:border-accent"
+                      />
+                    </label>
+                    <label className="flex items-center gap-1" title={t('rooms.toolCallsHint')}>
+                      {t('rooms.toolCalls')}
+                      <input
+                        type="number"
+                        min={1}
+                        max={8}
+                        value={callsDraft}
+                        onChange={(e) => setCallsDraft(e.target.value)}
+                        onBlur={() => commitLimit('calls', callsDraft, 8, toolCallsPerRound)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
+                        }}
+                        className="h-6 w-14 rounded-button border border-line bg-surface px-1 text-center text-xs text-primary outline-none focus:border-accent"
+                      />
+                    </label>
+                  </div>
+                ) : null}
+              </>
+            ) : null}
           </div>
         ) : null}
       </div>

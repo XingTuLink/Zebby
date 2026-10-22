@@ -111,6 +111,15 @@ export class RoomSession {
     return this.active.get(invokeId)
   }
 
+  /**
+   * 同一 invoke 的后续轮次消息登记到同一句柄：
+   * 中止时上层据此把未收口的多轮消息一并置为 aborted。
+   */
+  appendInvokeMessage(invokeId: string, messageId: string): void {
+    const item = this.active.get(invokeId)
+    if (item && !item.messageIds.includes(messageId)) item.messageIds.push(messageId)
+  }
+
   /** invoke 终了（done/failed/aborted 已处理后）摘除句柄 */
   unregisterInvoke(invokeId: string): void {
     if (this.active.delete(invokeId)) this.onInvokeSettled()

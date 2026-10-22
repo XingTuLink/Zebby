@@ -280,6 +280,51 @@ export function RoomPage() {
   const timelineRef = useRef<HTMLDivElement>(null)
   const threadScrollRef = useRef<HTMLDivElement>(null)
   const timeline = useMemo(() => messages.filter((m) => !m.threadRootId), [messages])
+  /**
+   * 工具调用链：以发起调用的分身正文为根，把工具记录消息与续答正文归到同一条链，
+   * 时间线上只保留根气泡，链内片段嵌入气泡展示。
+   */
+  const messageChains = useMemo(() => {
+    const byId = new Map(timeline.map((m) => [m.id, m]))
+    const chainOf = new Map<string, { root: MessageDto; parts: MessageDto[] }>()
+    /** 分身 id → 等待续答的链（工具刚执行完） */
+    const pending = new Map<string, { root: MessageDto; parts: MessageDto[] }>()
+    for (const m of timeline) {
+      if (m.type === 'tool' && m.payload.type === 'tool') {
+        const parent = byId.get(m.payload.parentMessageId)
+        // 只有挂在可见分身正文下的工具记录才并入气泡；父消息被静默隐藏时单独展示
+        const parentVisible =
+          parent !== undefined &&
+          parent.senderKind === 'persona' &&
+          parent.type !== 'tool' &&
+          parent.type !== 'status' &&
+          (parent.payload.type === 'text' || parent.payload.type === 'quote')
+        let chain = parentVisible ? chainOf.get(parent.id) : undefined
+        if (!chain && parentVisible && parent) {
+          chain = { root: parent, parts: [] }
+          chainOf.set(parent.id, chain)
+        }
+        if (chain) {
+          chain.parts.push(m)
+          chainOf.set(m.id, chain)
+          if (m.personaId) pending.set(m.personaId, chain)
+        }
+        continue
+      }
+      // 真人插话打断本轮，后续分身消息不再并入旧链
+      if (m.senderKind === 'human') {
+        pending.clear()
+        continue
+      }
+      if (m.payload.type !== 'text' && m.payload.type !== 'quote') continue
+      const chain = m.personaId ? pending.get(m.personaId) : undefined
+      if (!chain) continue
+      chain.parts.push(m)
+      chainOf.set(m.id, chain)
+      if (m.personaId) pending.delete(m.personaId)
+    }
+    return chainOf
+  }, [timeline])
   const lastTimeline = timeline[timeline.length - 1]
   /** 证据卡默认收起；点正文角标时自动展开并定位 */
   const [expandedEvidences, setExpandedEvidences] = useState<Set<string>>(new Set())
@@ -307,7 +352,13 @@ export function RoomPage() {
   /** 根消息、进出贴条与证据卡按时间交错；证据卡紧随触发它的真人消息 */
   const timelineItems = useMemo(() => {
     const items: Array<{ at: number; key: string; node: TimelineNode }> = [
-      ...timeline.map((m) => ({ at: m.createdAt, key: `m-${m.id}`, node: { kind: 'msg' as const, msg: m } })),
+      // 链内片段（工具记录、续答）不单独上时间线，随根气泡一起渲染
+      ...timeline
+        .filter((m) => {
+          const chain = messageChains.get(m.id)
+          return !chain || chain.root.id === m.id
+        })
+        .map((m) => ({ at: m.createdAt, key: `m-${m.id}`, node: { kind: 'msg' as const, msg: m } })),
       ...notices.map((n) => ({ at: n.at, key: `n-${n.key}`, node: { kind: 'notice' as const, notice: n } })),
       ...evidences.map((e) => ({
         at: (messageById.get(e.triggerMessageId)?.createdAt ?? e.createdAt) + 1,
@@ -316,7 +367,7 @@ export function RoomPage() {
       })),
     ]
     return items.sort((a, b) => a.at - b.at || (a.key < b.key ? -1 : 1))
-  }, [timeline, notices, evidences, messageById])
+  }, [timeline, notices, evidences, messageById, messageChains])
 
   /** 一条分身发言对应的证据卡：触发消息不晚于该发言的最近一张 */
   const evidenceForMessage = useCallback(
@@ -504,6 +555,35 @@ export function RoomPage() {
     try {
       const detail = await api.patchRoom(roomId, {
         settings: { autoRetrieval: room.settings.autoRetrieval === false },
+      })
+      setRoom(detail.room)
+    } catch (err) {
+      flashError(err instanceof ApiError ? err.messageKey : 'error.generic')
+    }
+  }
+
+  // 外部工具总开关：关闭后提示词不再注入工具清单，模型也不会发起调用
+  async function handleToolsEnabledChange() {
+    if (!roomId || !room) return
+    try {
+      const detail = await api.patchRoom(roomId, {
+        settings: { toolsEnabled: room.settings.toolsEnabled === false },
+      })
+      setRoom(detail.room)
+    } catch (err) {
+      flashError(err instanceof ApiError ? err.messageKey : 'error.generic')
+    }
+  }
+
+  // 工具额度：单条发言最多几轮、每轮最多几个调用；缺省值由服务端补齐
+  async function handleToolLimitChange(patch: { maxRounds?: number; calls?: number }) {
+    if (!roomId || !room) return
+    try {
+      const detail = await api.patchRoom(roomId, {
+        settings: {
+          ...(patch.maxRounds !== undefined ? { toolMaxRounds: patch.maxRounds } : {}),
+          ...(patch.calls !== undefined ? { toolCallsPerRound: patch.calls } : {}),
+        },
       })
       setRoom(detail.room)
     } catch (err) {
@@ -1054,6 +1134,7 @@ export function RoomPage() {
                   )
                 }
                 const m: MessageDto = item.node.msg
+                const chain = messageChains.get(m.id)
                 // 只有分身已完成的发言才挂角标，真人原话保持原样
                 const citedEvidence =
                   m.senderKind === 'persona' && m.status === 'done'
@@ -1063,6 +1144,7 @@ export function RoomPage() {
                   <MessageBubble
                     key={item.key}
                     message={m}
+                    chainParts={chain?.parts}
                     displayName={resolveName(m, members, personaById)}
                     avatarRef={resolveAvatar(m, personaById, profileQuery.data?.avatarRef ?? null)}
                     personaLabel={personaSeatLabel(m.personaId)}
@@ -1125,6 +1207,12 @@ export function RoomPage() {
           onReplyModeChange={(mode) => void handleReplyModeChange(mode)}
           autoRetrieval={room.settings.autoRetrieval !== false}
           onAutoRetrievalChange={() => void handleAutoRetrievalChange()}
+          showToolsSwitch={isHost && !isClosed}
+          toolsEnabled={room.settings.toolsEnabled !== false}
+          onToolsEnabledChange={() => void handleToolsEnabledChange()}
+          toolMaxRounds={room.settings.toolMaxRounds ?? 2}
+          toolCallsPerRound={room.settings.toolCallsPerRound ?? 3}
+          onToolLimitChange={(patch) => void handleToolLimitChange(patch)}
           mentionables={mentionables}
           chip={composerChip}
           onCancelChip={() => {

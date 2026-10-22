@@ -88,6 +88,8 @@ const snapshotPayloadSchema = z
 const broadcastEventSchema = z.discriminatedUnion('event', [
   envelope('room.updated', z.object({ room: roomDtoSchema }).strict()),
   envelope('message.created', z.object({ message: messageDtoSchema }).strict()),
+  // 已有消息的整行更新（工具调用记录由 running 推进到终态）
+  envelope('message.updated', z.object({ message: messageDtoSchema }).strict()),
   envelope(
     'message.delta',
     z.object({ messageId: z.string(), textDelta: z.string() }).strict(),

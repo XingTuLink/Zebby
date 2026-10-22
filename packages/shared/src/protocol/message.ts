@@ -47,6 +47,37 @@ export type MessageRef = z.infer<typeof messageRefSchema>
 /** 真人发消息时提交的人言引用（只需 id，摘录一律由服务端截取） */
 export const humanRefInputSchema = z.object({ messageId: z.string().min(1) }).strict()
 
+/** 外部工具调用的执行状态；record 随工具消息一起广播 */
+export const toolCallStatusSchema = z.enum([
+  'running',
+  'ok',
+  'error',
+  'timeout',
+  'denied',
+  'aborted',
+  'skipped',
+])
+export type ToolCallStatus = z.infer<typeof toolCallStatusSchema>
+
+export const toolCallRecordSchema = z
+  .object({
+    callId: z.string(),
+    serverId: z.string(),
+    serverName: z.string(),
+    toolName: z.string(),
+    /** 已按敏感键名脱敏的参数，仅用于展示 */
+    arguments: z.record(z.unknown()),
+    status: toolCallStatusSchema,
+    /** 结果摘要（短），用于折叠态展示 */
+    resultSummary: z.string().optional(),
+    /** 结果全文（截断后），展开时展示 */
+    resultText: z.string().optional(),
+    errorKey: z.string().optional(),
+    durationMs: z.number().int().optional(),
+  })
+  .strict()
+export type ToolCallRecord = z.infer<typeof toolCallRecordSchema>
+
 /**
  * 载荷形状随 type 判别，渲染管线据此分发。
  * reasoning 为推理模型的思考过程全文（可空）；只用于展示，不进入模型上下文。
@@ -68,6 +99,17 @@ export const messagePayloadSchema = z.discriminatedUnion('type', [
     .strict(),
   z
     .object({ type: z.literal('status'), text: z.string(), kind: z.string().max(80).optional() })
+    .strict(),
+  z
+    .object({
+      type: z.literal('tool'),
+      /** 第几轮工具调用（从 1 开始） */
+      round: z.number().int().nonnegative(),
+      invokeId: z.string(),
+      /** 发起该轮工具请求的分身消息 */
+      parentMessageId: z.string(),
+      calls: z.array(toolCallRecordSchema),
+    })
     .strict(),
 ])
 export type MessagePayload = z.infer<typeof messagePayloadSchema>

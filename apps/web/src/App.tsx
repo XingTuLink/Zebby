@@ -13,6 +13,7 @@ import {
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
+  Plug,
   ShieldCheck,
   Sun,
   UserRound,
@@ -43,6 +44,7 @@ const NAV: NavItem[] = [
   { to: '/settings/models', icon: Cpu, key: 'nav.models', end: false },
   { to: '/settings/personas', icon: Users, key: 'nav.personas', end: false },
   { to: '/settings/skills', icon: Lightbulb, key: 'nav.skills', end: false },
+  { to: '/settings/mcp', icon: Plug, key: 'nav.mcp', end: false },
   {
     to: '/admin',
     icon: ShieldCheck,

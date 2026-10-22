@@ -13,6 +13,8 @@ import { createApp } from './app.js'
 import { ensureAuthBootstrap, ensureDefaults, ensureOrgBootstrap } from './domain.js'
 import { ensureDocChunkIndex } from './domain/doc-index.js'
 import { RoomHub } from './ws/room-channel.js'
+import { McpClientManager } from './mcp/client-manager.js'
+import { ToolRunner } from './mcp/tool-runner.js'
 import { InvokeService } from './speech/invoke.js'
 import { SummaryService } from './speech/summarize.js'
 import { BoundaryAnnouncer } from './speech/boundary.js'
@@ -137,8 +139,19 @@ async function main() {
   const drafter = new DraftService(repos, cipher, hub)
   // 每轮收口后的"无新论点"便宜模型打标（失败不误触）
   const closeTagger = new RoundCloseTagger(repos, cipher)
+  // MCP 连接池：账号级常驻，房间中止只取消当次调用
+  const mcp = new McpClientManager(repos, cipher)
   // 发言主链路：分身流式作答、真中止、用量记账、轮次跟踪、客观收尾闸门
-  const invoker = new InvokeService(repos, cipher, hub, undefined, summarizer, closeTagger, drafter)
+  const invoker = new InvokeService(
+    repos,
+    cipher,
+    hub,
+    undefined,
+    summarizer,
+    closeTagger,
+    drafter,
+    new ToolRunner(repos, mcp),
+  )
   const app = createApp({
     repos,
     cipher,
@@ -149,7 +162,15 @@ async function main() {
     invoker,
     summarizer,
     drafter,
+    mcp,
   })
+
+  // 退出前关闭 MCP 子进程，避免 stdio server 变成孤儿
+  const shutdownMcp = () => {
+    void mcp.closeAll().finally(() => process.exit(0))
+  }
+  process.once('SIGINT', shutdownMcp)
+  process.once('SIGTERM', shutdownMcp)
 
   // web 构建产物存在时托管入口页、/assets 与前端路由回退
   if (existsSync(webDist)) {

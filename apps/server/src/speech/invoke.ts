@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { CHAIN_SILENCE_VARIANTS } from '@zebby/prompts'
+import type { ToolCallRecord } from '@zebby/shared'
 import type {
   Repositories,
   MessagePatch,
+  MessageRow,
   ModelConfigRow,
   PersonaRow,
   RoomRow,
@@ -15,7 +17,7 @@ import {
   type FetchLike,
   type SecretCipher,
 } from '@zebby/model-gateway'
-import { toEvidenceDto, toMessageDto } from '../serializers.js'
+import { parseRoomSettingsJson, toEvidenceDto, toMessageDto } from '../serializers.js'
 import type { RoomHub } from '../ws/room-channel.js'
 import { buildPersonaContext } from './context.js'
 import { MeetingActionService } from './meeting-actions.js'
@@ -30,6 +32,12 @@ import {
   type BudgetLimitKind,
 } from './budget-guard.js'
 import type { DraftService } from './decision.js'
+import { MAX_TOOL_ROUNDS, type ToolExecutor } from '../mcp/tool-runner.js'
+import {
+  TOOL_REQUESTS_PER_ROUND,
+  extractToolRequests,
+  type ToolRequest,
+} from '../mcp/tool-block.js'
 
 /** 半截正文落盘节流间隔：断线重连最多看到 250ms 前的内容 */
 const PERSIST_INTERVAL_MS = 250
@@ -46,6 +54,19 @@ const EXCERPT_MAX = 500
 export interface InvokeTarget {
   persona: PersonaRow
   config: ModelConfigRow
+}
+
+/** 一次受理在多轮工具调用间共享的状态 */
+interface InvokeRunState {
+  invokeId: string
+  /** 同一 invoke 的全部轮次消息（首轮 + 续答轮） */
+  messageIds: string[]
+  /** 已执行的工具轮数 */
+  toolRound: number
+  /** 本次受理生效的工具轮数上限（房间设置覆盖缺省值） */
+  maxToolRounds: number
+  /** 每轮最多调用数（房间设置覆盖缺省值） */
+  maxToolCalls: number
 }
 
 /** 触发来源：人工批次计轮；主持人点名产生的批次不计轮 */
@@ -183,6 +204,20 @@ export function hasSpokenSubstance(text: string): boolean {
   return SUBSTANCE_RE.test(text)
 }
 
+/**
+ * 截掉正文里的工具围栏（含正在逐字拼出的围栏开头）。
+ * 流式阶段若把工具块原文推上墙，终审剥离后正文会变短，违反"只增不减"。
+ */
+function cutToolFence(text: string): string {
+  const full = /```[ \t]*zebby[-\u2010-\u2015\u2212\uFF0D]?tool/i
+  const at = text.search(full)
+  if (at >= 0) return text.slice(0, at)
+  const partial =
+    /```[ \t]*z?(?:e(?:b(?:b(?:y(?:[-\u2010-\u2015\u2212\uFF0D]?(?:t(?:o(?:o(?:l)?)?)?)?)?)?)?)?)?$/i
+  const match = partial.exec(text)
+  return match ? text.slice(0, match.index) : text
+}
+
 interface RunningUsage {
   tokensIn: number
   tokensOut: number
@@ -215,7 +250,10 @@ export class InvokeService {
     private readonly closeTagger?: RoundCloseTagger,
     /** 客观收尾条件成立后供主持人动作自动起草 */
     private readonly drafter?: DraftService,
+    /** 外部工具执行入口；未接入 MCP 时为空，工具块只剥离不执行 */
+    toolExecutor?: ToolExecutor,
   ) {
+    this.toolRunner = toolExecutor ?? null
     // T-04：职能动作提议经白名单校验后才由代码执行；点名动作回到本受理链路
     this.meetingActions = new MeetingActionService(
       repos,
@@ -226,6 +264,8 @@ export class InvokeService {
   }
 
   private readonly meetingActions: MeetingActionService
+  /** 工具执行器：只在 MCP 接入后存在 */
+  private readonly toolRunner: ToolExecutor | null
 
   /** 进行中的自动接龙房间（每房至多一条链，AI 消息不再触发链，天然一轮即停） */
   private readonly activeChainRooms = new Set<string>()
@@ -280,11 +320,12 @@ export class InvokeService {
         status: 'streaming',
         payloadJson: JSON.stringify({ type: 'text', text: '' }),
       })
+      const messageIds = [message.id]
       const ok = session.registerInvoke({
         invokeId,
         personaId: target.persona.id,
         controller,
-        messageIds: [message.id],
+        messageIds,
       })
       if (!ok) {
         // 竞态：登记瞬间房间被关闭。消息按 aborted 收口，不启动生成。
@@ -293,9 +334,16 @@ export class InvokeService {
       }
       accepted.push({ personaId: target.persona.id, invokeId })
       batchMessageIds.push(message.id)
-      const settled = this.runOne(room, target, message.id, controller, triggerTs, false, {
-        mentioned: options.mentioned,
-      })
+      const settled = this.runOne(
+        room,
+        target,
+        message.id,
+        controller,
+        triggerTs,
+        false,
+        { mentioned: options.mentioned },
+        this.newRunState(room, invokeId, messageIds),
+      )
         .finally(() => session.unregisterInvoke(invokeId))
         // 发言收口后按 token 阈值尝试自动压缩（内部判定模式/阈值/在途锁）
         .then(() => this.summarizer?.maybeAutoCompress(room))
@@ -383,11 +431,12 @@ export class InvokeService {
         status: 'streaming',
         payloadJson: JSON.stringify({ type: 'text', text: '' }),
       })
+      const messageIds = [message.id]
       const ok = session.registerInvoke({
         invokeId,
         personaId: target.persona.id,
         controller,
-        messageIds: [message.id],
+        messageIds,
       })
       if (!ok) return
 
@@ -396,11 +445,31 @@ export class InvokeService {
 
       // 必须在上一位落库之后取触发时间，后发言者的上下文窗口才能看到前面的接龙
       const triggerTs = Date.now()
-      const outcome = await this.runOne(room, target, message.id, controller, triggerTs, true, {})
-        .finally(() => session.unregisterInvoke(invokeId))
+      const outcome = await this.runOne(
+        room,
+        target,
+        message.id,
+        controller,
+        triggerTs,
+        true,
+        {},
+        this.newRunState(room, invokeId, messageIds),
+      ).finally(() => session.unregisterInvoke(invokeId))
 
       if (outcome === 'aborted' || isStopped()) return
       // 'failed' 不阻断后续分身；预算触顶由下一轮循环开头的 precheck 拦下
+    }
+  }
+
+  /** 一次受理的工具额度：房间设置优先，未配置时用缺省上限 */
+  private newRunState(room: RoomRow, invokeId: string, messageIds: string[]): InvokeRunState {
+    const settings = parseRoomSettingsJson(room.settingsJson)
+    return {
+      invokeId,
+      messageIds,
+      toolRound: 0,
+      maxToolRounds: settings.toolMaxRounds ?? MAX_TOOL_ROUNDS,
+      maxToolCalls: settings.toolCallsPerRound ?? TOOL_REQUESTS_PER_ROUND,
     }
   }
 
@@ -424,7 +493,12 @@ export class InvokeService {
     triggerTs: number,
     /** 自动接龙链内为 true：仅决定是否注入轮流发言规则；收口策略按房间模式走 */
     autoChain = false,
-    invokeOptions: { mentioned?: boolean } = {},
+    invokeOptions: {
+      mentioned?: boolean
+      toolResultsBlock?: string | null
+      toolsExhausted?: boolean
+    } = {},
+    runState: InvokeRunState,
   ): Promise<RunOutcome> {
     const sink = this.hub.sinkFor(room.id)
     const freeMode = room.mode === 'free'
@@ -467,7 +541,7 @@ export class InvokeService {
      */
     const freeRobustText = (raw: string): string | null => {
       const s = sanitizeStream!(raw)
-      let candidate = s.text
+      let candidate = cutToolFence(s.text).trimEnd()
       const tailMatch = /\s+(\S*)$/u.exec(candidate)
       const tail = tailMatch?.[1] ?? ''
       if (tail.length > 0 && speakerNameList.some((n) => n.startsWith(tail))) {
@@ -542,6 +616,8 @@ export class InvokeService {
       currentSpeakOrder,
       autoChain,
       mentioned: invokeOptions.mentioned,
+      toolResultsBlock: invokeOptions.toolResultsBlock ?? null,
+      toolsExhausted: invokeOptions.toolsExhausted ?? false,
       // 检索结果上墙：证据卡与消息同频道广播，其他分身直接复用，不重复检索
       onEvidence: (row) => sink.emit('evidence.created', { evidence: toEvidenceDto(row) }),
     })
@@ -648,8 +724,9 @@ export class InvokeService {
       return 'aborted'
     }
 
-    // 终态：会议模式先剥离/执行职能动作块（T-04 白名单），再解析引用块，顺序互不影响
-    let finalizedText = text
+    // 终态：先从正文末尾剥离工具请求，再处理会议职能动作块与引用块，顺序互不影响
+    const toolExtraction = extractToolRequests(text, runState.maxToolCalls)
+    let finalizedText = toolExtraction.text
     if (room.mode === 'meeting') {
       const seat = this.repos.roomMembers
         .listByRoom(room.id)
@@ -681,7 +758,23 @@ export class InvokeService {
         createdEmitted && displayedText.length > 0 ? displayedText : null
       if (isChainSilence(finalizedText)) {
         const keep = keepDisplayed()
-        if (keep === null) return this.settleSilence(room, messageId, target, usage)
+        if (keep === null) {
+          // 正文全被工具块占满：隐藏本条但工具照常执行，由结果驱动续答
+          if (toolExtraction.requests.length > 0) {
+            return this.continueToolsWithoutProse(
+              room,
+              target,
+              messageId,
+              controller,
+              autoChain,
+              invokeOptions,
+              runState,
+              usage,
+              toolExtraction.requests,
+            )
+          }
+          return this.settleSilence(room, messageId, target, usage)
+        }
         finalizedText = keep
       } else {
         const sanitized = sanitizePersonaOutput(finalizedText, {
@@ -696,7 +789,23 @@ export class InvokeService {
           sanitized.text === latestHuman
         if (!hasSpokenSubstance(sanitized.text) || onlyEchoedHuman) {
           const keep = keepDisplayed()
-          if (keep === null) return this.settleSilence(room, messageId, target, usage)
+          if (keep === null) {
+            // 正文全被工具块占满：隐藏本条但工具照常执行，由结果驱动续答
+            if (toolExtraction.requests.length > 0) {
+              return this.continueToolsWithoutProse(
+                room,
+                target,
+                messageId,
+                controller,
+                autoChain,
+                invokeOptions,
+                runState,
+                usage,
+                toolExtraction.requests,
+              )
+            }
+            return this.settleSilence(room, messageId, target, usage)
+          }
           finalizedText = keep
         } else {
           finalizedText = sanitized.text
@@ -715,6 +824,10 @@ export class InvokeService {
       !finalizedText.startsWith(displayedText)
     ) {
       finalizedText = displayedText
+    }
+    // 流式期可能已露出围栏开头（裸 ``` 或 ```z…）：本轮有工具请求时终审去掉残片
+    if (toolExtraction.requests.length > 0) {
+      finalizedText = cutToolFence(finalizedText).trimEnd()
     }
     const { text: canonicalText, refs } = this.resolveRefs(room.id, finalizedText)
     // 会议轨走到这里通常流式期已 created；自由轨若 created 过则无需补，
@@ -771,8 +884,190 @@ export class InvokeService {
     // 厂商 usage 落账后的最终裁定（T-05）：粗估没拦住但实际冲顶，同样广播+审计
     const settled = readBudget(this.repos, room)
     const settledHit = budgetAlreadyExceeded(settled)
-    if (settledHit) this.reportBudgetHit(room.id, settled, settledHit, 'final_settle')
-    return 'spoken'
+    if (settledHit) {
+      this.reportBudgetHit(room.id, settled, settledHit, 'final_settle')
+      // 预算已触顶：工具不执行，只落一条 skipped 记录供追溯
+      if (toolExtraction.requests.length > 0) {
+        this.recordSkippedTools(room, target, messageId, runState, toolExtraction.requests)
+      }
+      return 'spoken'
+    }
+    // 第一轮正文已上墙后再执行工具，结果作为不可信资料驱动续答
+    return this.continueWithTools(room, target, messageId, controller, autoChain, invokeOptions, runState, toolExtraction.requests)
+  }
+
+  /**
+   * 执行本轮工具请求并驱动续答：
+   * 第一轮正文已 done → 工具记录消息上墙（running→终态）→ 结果注入 → 第二轮新消息。
+   * 中止、超过轮数上限、没有任何结果时不续跑。
+   */
+  private async continueWithTools(
+    room: RoomRow,
+    target: InvokeTarget,
+    parentMessageId: string,
+    controller: AbortController,
+    autoChain: boolean,
+    invokeOptions: {
+      mentioned?: boolean
+      toolResultsBlock?: string | null
+      toolsExhausted?: boolean
+    },
+    runState: InvokeRunState,
+    requests: ToolRequest[],
+  ): Promise<RunOutcome> {
+    if (!this.toolRunner || requests.length === 0) return 'spoken'
+    // 房间总开关关闭：即便模型回显了动作块也不触达外部工具
+    if (parseRoomSettingsJson(room.settingsJson).toolsEnabled === false) return 'spoken'
+    if (controller.signal.aborted) return 'spoken'
+    if (runState.toolRound >= runState.maxToolRounds) return 'spoken'
+
+    const sink = this.hub.sinkFor(room.id)
+    const round = runState.toolRound + 1
+    const prepared = this.toolRunner.prepare(target.persona, requests)
+    const message = this.createToolMessage(
+      room,
+      target,
+      parentMessageId,
+      runState.invokeId,
+      round,
+      prepared.map((item) => item.record),
+      'streaming',
+    )
+    sink.emit('message.created', { message: toMessageDto(message) })
+
+    const result = await this.toolRunner.execute(prepared, controller.signal, (calls) => {
+      const updated = this.repos.messages.finish(message.id, {
+        status: 'streaming',
+        payloadJson: toolPayloadJson(round, runState.invokeId, parentMessageId, calls),
+      })
+      if (updated) sink.emit('message.updated', { message: toMessageDto(updated) })
+    })
+
+    // 成功、失败、中止都在这里收口；进程重启由启动复位兜底
+    const finished = this.repos.messages.finish(message.id, {
+      status: 'done',
+      payloadJson: toolPayloadJson(round, runState.invokeId, parentMessageId, result.records),
+    })
+    if (finished) sink.emit('message.updated', { message: toMessageDto(finished) })
+
+    runState.toolRound = round
+    if (controller.signal.aborted) return 'spoken'
+    if (!result.injection) return 'spoken'
+
+    // 续答：新一轮独立消息；工具结果只作为本轮不可信资料，不写入历史
+    const next = this.repos.messages.create({
+      roomId: room.id,
+      senderKind: 'persona',
+      senderId: target.persona.id,
+      personaId: target.persona.id,
+      modelConfigId: target.config.id,
+      type: 'text',
+      status: 'streaming',
+      payloadJson: JSON.stringify({ type: 'text', text: '' }),
+    })
+    runState.messageIds.push(next.id)
+    return this.runOne(
+      room,
+      target,
+      next.id,
+      controller,
+      Date.now(),
+      autoChain,
+      {
+        mentioned: invokeOptions.mentioned,
+        toolResultsBlock: result.injection,
+        // 下一轮额度已用尽：强制收口，禁止再调工具
+        toolsExhausted: runState.toolRound >= runState.maxToolRounds,
+      },
+      runState,
+    )
+  }
+
+  /**
+   * 本轮正文没有可上墙内容、只剩工具请求时：
+   * 先按静默记账隐藏本条，再继续执行工具，避免"调了工具却没有下文"。
+   */
+  private async continueToolsWithoutProse(
+    room: RoomRow,
+    target: InvokeTarget,
+    messageId: string,
+    controller: AbortController,
+    autoChain: boolean,
+    invokeOptions: {
+      mentioned?: boolean
+      toolResultsBlock?: string | null
+      toolsExhausted?: boolean
+    },
+    runState: InvokeRunState,
+    usage: RunningUsage | null,
+    requests: ToolRequest[],
+  ): Promise<RunOutcome> {
+    this.settleSilence(room, messageId, target, usage)
+    const settled = readBudget(this.repos, room)
+    const settledHit = budgetAlreadyExceeded(settled)
+    if (settledHit) {
+      this.recordSkippedTools(room, target, messageId, runState, requests)
+      return 'silenced'
+    }
+    // 工具记录挂到本轮上一条可见消息，保持整条调用链在同一个气泡里
+    const parentId = runState.messageIds[runState.messageIds.length - 2] ?? messageId
+    return this.continueWithTools(
+      room,
+      target,
+      parentId,
+      controller,
+      autoChain,
+      invokeOptions,
+      runState,
+      requests,
+    )
+  }
+
+  /** 预算已触顶：工具不执行，只落一条跳过记录供追溯 */
+  private recordSkippedTools(
+    room: RoomRow,
+    target: InvokeTarget,
+    parentMessageId: string,
+    runState: InvokeRunState,
+    requests: ToolRequest[],
+  ): void {
+    if (!this.toolRunner || requests.length === 0) return
+    if (runState.toolRound >= runState.maxToolRounds) return
+    const round = runState.toolRound + 1
+    const prepared = this.toolRunner.prepare(target.persona, requests, 'skipped')
+    const message = this.createToolMessage(
+      room,
+      target,
+      parentMessageId,
+      runState.invokeId,
+      round,
+      prepared.map((item) => item.record),
+      'done',
+    )
+    this.hub.sinkFor(room.id).emit('message.created', { message: toMessageDto(message) })
+  }
+
+  /** 工具记录消息：挂在发起它的分身名下，但不计入后续对话历史 */
+  private createToolMessage(
+    room: RoomRow,
+    target: InvokeTarget,
+    parentMessageId: string,
+    invokeId: string,
+    round: number,
+    calls: ToolCallRecord[],
+    status: 'streaming' | 'done',
+  ): MessageRow {
+    return this.repos.messages.create({
+      roomId: room.id,
+      senderKind: 'system',
+      senderId: null,
+      personaId: target.persona.id,
+      modelConfigId: null,
+      type: 'tool',
+      status,
+      payloadJson: toolPayloadJson(round, invokeId, parentMessageId, calls),
+      searchText: null,
+    })
   }
 
   /**
@@ -961,6 +1256,16 @@ function payloadPlainText(payloadJson: string): string {
     // 落库载荷始终合法，坏数据按空串
   }
   return ''
+}
+
+/** 工具记录消息载荷；calls 为当前全量快照 */
+function toolPayloadJson(
+  round: number,
+  invokeId: string,
+  parentMessageId: string,
+  calls: ToolCallRecord[],
+): string {
+  return JSON.stringify({ type: 'tool', round, invokeId, parentMessageId, calls })
 }
 
 /** 思考过程为空时不写 reasoning 字段，保持载荷简洁 */

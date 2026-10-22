@@ -1,0 +1,454 @@
+import { describe, expect, test, afterEach } from 'bun:test'
+import { rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import type { ToolCallRecord } from '@zebby/shared'
+import { createCipher, type FetchLike } from '@zebby/model-gateway'
+import {
+  createRepositories,
+  openDatabase,
+  type OpenedDatabase,
+  type Repositories,
+} from '@zebby/db'
+import { createApp } from '../src/app.js'
+import { ensureDefaults } from '../src/domain.js'
+import { RoomHub } from '../src/ws/room-channel.js'
+import { InvokeService } from '../src/speech/invoke.js'
+import type {
+  PreparedToolCall,
+  ToolExecutor,
+  ToolInitStatus,
+  ToolRunOutcome,
+} from '../src/mcp/tool-runner.js'
+import type { ToolRequest } from '../src/mcp/tool-block.js'
+import { asAuthedApp, seedAccountSession } from './helpers/auth.js'
+
+/* ------------------------------- 模型端 mock ------------------------------ */
+
+/** 按全局调用次序返回正文：第 N 次调用取 replies[N] */
+function sequencedFetch(replies: string[], captured: string[]): FetchLike {
+  let calls = 0
+  return (_input, init) => {
+    captured.push(String(init?.body ?? ''))
+    const content = replies[Math.min(calls, replies.length - 1)] ?? '默认回复'
+    calls += 1
+    const encoder = new TextEncoder()
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode(
+            `data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n`,
+          ),
+        )
+        controller.enqueue(
+          encoder.encode(
+            `data: ${JSON.stringify({ usage: { prompt_tokens: 10, completion_tokens: 4 } })}\n\n`,
+          ),
+        )
+        controller.enqueue(encoder.encode('data: [DONE]\n\n'))
+        controller.close()
+      },
+    })
+    return Promise.resolve(
+      new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+    )
+  }
+}
+
+/* ------------------------------- 工具执行替身 ----------------------------- */
+
+interface FakeOptions {
+  /** 注入下一轮的结果区块 */
+  injection?: string | null
+  /** execute 挂起直到收到中止信号 */
+  hangUntilAbort?: boolean
+}
+
+class FakeToolExecutor implements ToolExecutor {
+  executeCalls = 0
+  constructor(private readonly opts: FakeOptions = {}) {}
+
+  prepare(
+    _persona: unknown,
+    requests: ToolRequest[],
+    status: ToolInitStatus = 'running',
+  ): PreparedToolCall[] {
+    return requests.map((request) => ({
+      record: {
+        callId: randomUUID(),
+        serverId: 'server-1',
+        serverName: request.server,
+        toolName: request.tool,
+        arguments: request.arguments,
+        status,
+      },
+      rawArguments: request.arguments,
+    }))
+  }
+
+  async execute(
+    prepared: PreparedToolCall[],
+    signal: AbortSignal,
+    onUpdate?: (records: ToolCallRecord[]) => void,
+  ): Promise<ToolRunOutcome> {
+    this.executeCalls += 1
+    if (this.opts.hangUntilAbort) {
+      await new Promise<void>((resolve) => {
+        if (signal.aborted) resolve()
+        else signal.addEventListener('abort', () => resolve(), { once: true })
+      })
+      const records: ToolCallRecord[] = prepared.map((item) => ({
+        ...item.record,
+        status: 'aborted',
+        errorKey: 'mcp.callAborted',
+      }))
+      onUpdate?.(records.map((record) => ({ ...record })))
+      return { records, injection: null }
+    }
+    const records: ToolCallRecord[] = prepared.map((item) => ({
+      ...item.record,
+      status: 'ok',
+      resultText: 'Zebby 是一个多模型讨论室',
+      resultSummary: 'Zebby 是一个多模型讨论室',
+      durationMs: 5,
+    }))
+    onUpdate?.(records.map((record) => ({ ...record })))
+    return {
+      records,
+      injection:
+        this.opts.injection ??
+        '【外部工具结果】\n\n## 1. 搜索服务器 / search\nZebby 是一个多模型讨论室',
+    }
+  }
+}
+
+/* -------------------------------- 夹具 -------------------------------- */
+
+interface Harness {
+  app: ReturnType<typeof createApp>
+  hub: RoomHub
+  repos: Repositories
+  roomId: string
+  personaId: string
+  captured: string[]
+  executor: FakeToolExecutor
+}
+
+let opened: OpenedDatabase | null = null
+let dbPath = ''
+let live: { stop: (c?: boolean) => void } | null = null
+
+const TOOL_BLOCK =
+  '\n```zebby-tool\n' +
+  JSON.stringify({
+    server: '搜索服务器',
+    tool: 'search',
+    arguments: { query: 'Zebby 是什么' },
+  }) +
+  '\n```'
+
+async function setup(
+  replies: string[],
+  options: FakeOptions = {},
+  mode: 'meeting' | 'free' = 'meeting',
+): Promise<Harness> {
+  dbPath = join(tmpdir(), `zebby-mcp-invoke-${randomUUID()}.db`)
+  opened = openDatabase({ path: dbPath })
+  const repos = createRepositories(opened.db)
+  const cipher = createCipher(Buffer.from('k'.repeat(32)))
+  const hub = new RoomHub(repos)
+  const captured: string[] = []
+  const executor = new FakeToolExecutor(options)
+  const invoker = new InvokeService(
+    repos,
+    cipher,
+    hub,
+    sequencedFetch(replies, captured),
+    undefined,
+    undefined,
+    undefined,
+    executor,
+  )
+  const app = createApp({ repos, cipher, avatarsDir: tmpdir(), manager: hub.manager, invoker })
+  ensureDefaults(repos)
+  const token = seedAccountSession(repos)
+  live = Bun.serve({
+    port: 0,
+    fetch(req, srv) {
+      const url = new URL(req.url)
+      if (url.pathname.startsWith('/ws/room/')) {
+        const id = decodeURIComponent(url.pathname.slice('/ws/room/'.length).split('/')[0] ?? '')
+        const up = hub.handleUpgrade(req, srv, id)
+        return up === undefined ? undefined : up
+      }
+      return app.fetch(req)
+    },
+    websocket: hub.handler,
+  })
+  const authed = asAuthedApp(app, token)
+
+  const cfgRes = await authed.request('/api/model-configs', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      name: `cfg-${randomUUID().slice(0, 6)}`,
+      protocol: 'openai_compatible',
+      baseUrl: 'http://mock.local/v1',
+      modelName: 'mock',
+    }),
+  })
+  if (!cfgRes.ok) throw new Error(`create config ${cfgRes.status} ${await cfgRes.text()}`)
+  const cfg = (await cfgRes.json()) as any
+  const pRes = await authed.request('/api/personas', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ modelConfigId: cfg.id, name: '调研分身' }),
+  })
+  if (!pRes.ok) throw new Error(`create persona ${pRes.status} ${await pRes.text()}`)
+  const persona = (await pRes.json()) as any
+  // 议事房：无职能席位时不自动接龙，只有被 @ 的分身响应
+  const roomRes = await authed.request('/api/rooms', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ title: '工具房', mode, personaIds: [persona.id] }),
+  })
+  if (!roomRes.ok) throw new Error(`create room ${roomRes.status} ${await roomRes.text()}`)
+  const room = ((await roomRes.json()) as any).room
+
+  return {
+    app: authed,
+    hub,
+    repos,
+    roomId: room.id,
+    personaId: persona.id,
+    captured,
+    executor,
+  }
+}
+
+async function postHuman(app: ReturnType<typeof createApp>, roomId: string, personaId: string) {
+  const res = await app.request(`/api/rooms/${roomId}/messages`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ text: '帮我查一下 Zebby 是什么？', mentionPersonaIds: [personaId] }),
+  })
+  expect(res.status).toBe(201)
+}
+
+interface TimelineMessage {
+  id: string
+  senderKind: string
+  type: string
+  status: string
+  payload: any
+}
+
+async function listMessages(
+  app: ReturnType<typeof createApp>,
+  roomId: string,
+): Promise<TimelineMessage[]> {
+  const res = await app.request(`/api/rooms/${roomId}/messages?limit=100`)
+  return ((await res.json()) as any).messages
+}
+
+async function waitFor<T>(
+  fn: () => T | null | undefined | Promise<T | null | undefined>,
+  timeoutMs = 4000,
+): Promise<T> {
+  const start = Date.now()
+  for (;;) {
+    const value = await fn()
+    if (value) return value
+    if (Date.now() - start > timeoutMs) throw new Error('waitFor timeout')
+    await new Promise((r) => setTimeout(r, 25))
+  }
+}
+
+afterEach(() => {
+  live?.stop(true)
+  live = null
+  if (dbPath) {
+    try {
+      rmSync(dbPath, { force: true })
+    } catch {
+      // Windows 偶发占用：临时文件可留
+    }
+  }
+  opened = null
+})
+
+/* -------------------------------- 用例 -------------------------------- */
+
+describe('工具调用多轮链路', () => {
+  test('正文先 done，再执行工具并续答，工具记录不进入下一轮上下文', async () => {
+    const h = await setup(['让我查一下。' + TOOL_BLOCK, '查到了，Zebby 是一个多模型讨论室。'])
+    await postHuman(h.app, h.roomId, h.personaId)
+
+    const timeline = await waitFor<TimelineMessage[]>(async () => {
+      const messages = await listMessages(h.app, h.roomId)
+      const personaMessages = messages.filter((m) => m.type !== 'tool' && m.senderKind === 'persona')
+      return personaMessages.length >= 2 &&
+        messages.every((m) => m.status !== 'streaming')
+        ? messages
+        : null
+    })
+
+    const types = timeline.map((m) => m.type)
+    expect(types).toEqual(['text', 'text', 'tool', 'text'])
+    expect(timeline[1]!.payload.text).toBe('让我查一下。')
+    expect(timeline[3]!.payload.text).toContain('Zebby 是一个多模型讨论室')
+
+    const tool = timeline[2]!
+    expect(tool.senderKind).toBe('system')
+    expect(tool.payload.round).toBe(1)
+    expect(tool.payload.parentMessageId).toBe(timeline[1]!.id)
+    expect(tool.payload.calls).toHaveLength(1)
+    expect(tool.payload.calls[0].status).toBe('ok')
+    expect(tool.payload.calls[0].toolName).toBe('search')
+
+    expect(h.captured).toHaveLength(2)
+    // 续答轮能看到第一轮正文与工具结果，但看不到工具记录消息本身
+    expect(h.captured[1]).toContain('让我查一下。')
+    expect(h.captured[1]).toContain('外部工具结果')
+    expect(h.captured[1]).not.toContain(tool.id)
+    // 第一轮请求里没有工具结果区块
+    expect(h.captured[0]).not.toContain('外部工具结果')
+  }, 10000)
+
+  test('房间关闭外部工具：模型回显动作块也不触达工具', async () => {
+    const h = await setup(['让我查一下。' + TOOL_BLOCK, '不应出现的续答'])
+    h.repos.rooms.patch(h.roomId, { settingsJson: JSON.stringify({ toolsEnabled: false }) })
+    await postHuman(h.app, h.roomId, h.personaId)
+
+    const timeline = await waitFor<TimelineMessage[]>(async () => {
+      const messages = await listMessages(h.app, h.roomId)
+      return messages.some((m) => m.senderKind === 'persona' && m.status === 'done')
+        ? messages
+        : null
+    })
+    expect(timeline.some((m) => m.type === 'tool')).toBe(false)
+    expect(h.captured).toHaveLength(1)
+    const persona = timeline.find((m) => m.senderKind === 'persona')!
+    expect(persona.payload.text).toBe('让我查一下。')
+  }, 10000)
+
+  test('工具执行中被中止：不产生续答轮，记录收口为 aborted', async () => {
+    const h = await setup(['让我查一下。' + TOOL_BLOCK], { hangUntilAbort: true })
+    await postHuman(h.app, h.roomId, h.personaId)
+
+    await waitFor(async () => {
+      const messages = await listMessages(h.app, h.roomId)
+      return messages.some((m) => m.type === 'tool')
+    })
+    h.hub.manager.get(h.roomId)?.abortAll()
+
+    const timeline = await waitFor<TimelineMessage[]>(async () => {
+      const messages = await listMessages(h.app, h.roomId)
+      return messages.some((m) => m.type === 'tool' && m.status === 'done') ? messages : null
+    })
+    expect(h.captured).toHaveLength(1)
+    expect(timeline.filter((m) => m.senderKind === 'persona')).toHaveLength(1)
+    const tool = timeline.find((m) => m.type === 'tool')!
+    expect(tool.payload.calls[0].status).toBe('aborted')
+  }, 10000)
+
+  test('首轮正文全是工具块：仍然执行工具并由结果续答', async () => {
+    const h = await setup([TOOL_BLOCK, '查到了，Zebby 是一个多模型讨论室。'], {}, 'free')
+    await postHuman(h.app, h.roomId, h.personaId)
+
+    const timeline = await waitFor<TimelineMessage[]>(async () => {
+      const messages = await listMessages(h.app, h.roomId)
+      const done = messages.filter((m) => m.status === 'done')
+      return done.some((m) => m.type === 'tool') &&
+        done.some((m) => m.type === 'text' && m.senderKind === 'persona') &&
+        messages.every((m) => m.status !== 'streaming')
+        ? messages
+        : null
+    })
+
+    expect(h.executor.executeCalls).toBe(1)
+    const tool = timeline.find((m) => m.type === 'tool')!
+    expect(tool.payload.calls[0].status).toBe('ok')
+    const answer = timeline.find((m) => m.type === 'text' && m.senderKind === 'persona')!
+    expect(answer.payload.text).toContain('Zebby 是一个多模型讨论室')
+    expect(h.captured).toHaveLength(2)
+    expect(h.captured[1]).toContain('外部工具结果')
+  }, 10000)
+
+  test('房间设置覆盖工具额度：每轮调用数按房间上限截断', async () => {
+    const twoCalls =
+      '\n```zebby-tool\n' +
+      JSON.stringify({ server: '搜索服务器', tool: 'search', arguments: { query: 'a' } }) +
+      '\n```\n```zebby-tool\n' +
+      JSON.stringify({ server: '搜索服务器', tool: 'search', arguments: { query: 'b' } }) +
+      '\n```'
+    const h = await setup(['让我查一下。' + twoCalls, '结论：Zebby 是一个多模型讨论室。'], {}, 'free')
+    const patch = await h.app.request(`/api/rooms/${h.roomId}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ settings: { toolCallsPerRound: 1 } }),
+    })
+    expect(patch.status).toBe(200)
+    await postHuman(h.app, h.roomId, h.personaId)
+
+    const timeline = await waitFor<TimelineMessage[]>(async () => {
+      const messages = await listMessages(h.app, h.roomId)
+      return messages.some((m) => m.type === 'tool' && m.status === 'done') &&
+        messages.every((m) => m.status !== 'streaming')
+        ? messages
+        : null
+    })
+    const tool = timeline.find((m) => m.type === 'tool')!
+    expect(tool.payload.calls).toHaveLength(1)
+    expect(h.executor.executeCalls).toBe(1)
+    const answer = timeline
+      .filter((m) => m.type === 'text' && m.senderKind === 'persona')
+      .pop()!
+    expect(answer.payload.text).toContain('Zebby 是一个多模型讨论室')
+  }, 10000)
+
+  test('续答轮只回工具块：继续执行第二轮工具，额度用尽后强制收口不调工具', async () => {
+    const secondBlock =
+      '\n```zebby-tool\n' +
+      JSON.stringify({ server: '搜索服务器', tool: 'search', arguments: { query: 'Zebby 官网' } }) +
+      '\n```'
+    const thirdBlock =
+      '\n```zebby-tool\n' +
+      JSON.stringify({ server: '搜索服务器', tool: 'search', arguments: { query: '星图邻 公众号' } }) +
+      '\n```'
+    const h = await setup(
+      [
+        '让我查一下。' + TOOL_BLOCK,
+        secondBlock,
+        '我建议直接看官网。' + thirdBlock,
+      ],
+      {},
+      'free',
+    )
+    await postHuman(h.app, h.roomId, h.personaId)
+
+    const timeline = await waitFor<TimelineMessage[]>(async () => {
+      const messages = await listMessages(h.app, h.roomId)
+      const tools = messages.filter((m) => m.type === 'tool' && m.status === 'done')
+      return tools.length >= 2 && messages.every((m) => m.status !== 'streaming')
+        ? messages
+        : null
+    })
+
+    expect(h.executor.executeCalls).toBe(2)
+    const root = timeline.find((m) => m.type === 'text' && m.senderKind === 'persona')!
+    expect(root.payload.text).toBe('让我查一下。')
+    const tools = timeline.filter((m) => m.type === 'tool')
+    expect(tools.map((m) => m.payload.round)).toEqual([1, 2])
+    // 第二轮工具挂在首条可见正文下，整条调用链仍归同一个气泡
+    expect(tools[1]!.payload.parentMessageId).toBe(root.id)
+    const answer = timeline
+      .filter((m) => m.type === 'text' && m.senderKind === 'persona' && m.id !== root.id)
+      .pop()!
+    expect(answer.payload.text).toBe('我建议直接看官网。')
+    expect(h.captured).toHaveLength(3)
+    expect(h.captured[2]).toContain('外部工具结果')
+    expect(h.captured[2]).toContain('工具调用已结束')
+  }, 10000)
+})

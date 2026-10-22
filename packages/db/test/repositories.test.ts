@@ -21,7 +21,7 @@ afterEach(() => {
 })
 
 describe('迁移与连接惯例', () => {
-  test('WAL 与外键 pragma 生效，32 张业务表就位（不含 FTS 虚表与影子表）', () => {
+  test('WAL 与外键 pragma 生效，35 张业务表就位（不含 FTS 虚表与影子表）', () => {
     const mode = handle.raw.query('PRAGMA journal_mode').get() as { journal_mode: string }
     expect(mode.journal_mode.toLowerCase()).toBe('wal')
     const fk = handle.raw.query('PRAGMA foreign_keys').get() as { foreign_keys: number }
@@ -32,7 +32,7 @@ describe('迁移与连接惯例', () => {
         "SELECT count(*) AS c FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '__drizzle%' AND name NOT LIKE 'messages_fts%' AND name NOT LIKE 'doc_chunks_fts%'",
       )
       .get() as { c: number }
-    expect(tables.c).toBe(32)
+    expect(tables.c).toBe(35)
 
     const fts = handle.raw
       .query("SELECT count(*) AS c FROM sqlite_master WHERE type='table' AND name = 'messages_fts'")

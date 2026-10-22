@@ -446,7 +446,7 @@ export function Modal({
             <X size={18} strokeWidth={1.5} />
           </button>
         </div>
-        <div className="overflow-y-auto px-5 py-4">{children}</div>
+        <div className="overflow-x-hidden overflow-y-auto px-5 py-4">{children}</div>
         {footer ? (
           <div className="flex justify-end gap-2 border-t border-line px-5 py-3.5">
             {footer}

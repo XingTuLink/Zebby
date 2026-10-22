@@ -19,6 +19,14 @@ import {
   invokeRequestSchema,
   messageCreateSchema,
   messagePinRequestSchema,
+  MCP_SERVERS_MAX,
+  mcpServerSchema,
+  mcpServerCreateSchema,
+  mcpServerListResponseSchema,
+  mcpServerPatchSchema,
+  mcpProbeResultSchema,
+  personaMcpBindRequestSchema,
+  personaMcpBindingsResponseSchema,
   modelConfigCreateSchema,
   modelConfigPatchSchema,
   modelProbeResultSchema,
@@ -53,6 +61,9 @@ import {
 } from '@zebby/shared'
 import {
   ForeignKeyViolationError,
+  type McpServerPatch,
+  type McpServerRow,
+  type McpToolRow,
   type ModelConfigPatch,
   type Repositories,
   type RoomDocRow,
@@ -126,6 +137,8 @@ import {
   parseRoomSettingsJson,
 } from './serializers.js'
 import type { RoomSessionManager } from './session/room-session.js'
+import { McpRuntimeError, type McpClientManager } from './mcp/client-manager.js'
+import { parseArgs, sealSecrets, secretKeys } from './mcp/secrets.js'
 import type { InvokeService, InvokeTarget } from './speech/invoke.js'
 import { PersonalityRefiner, RefinerError } from './speech/refine-personality.js'
 import { AiWriteService } from './speech/ai-writer.js'
@@ -153,6 +166,8 @@ export interface AppDeps {
   refiner?: PersonalityRefiner
   /** AI 写作生成服务；缺省时内部用默认 fetch 构造 */
   aiWriter?: AiWriteService
+  /** MCP 连接池；缺失时 MCP 路由与工具调用不可用 */
+  mcp?: McpClientManager
 }
 
 export type AppType = Hono<{ Variables: AuthVariables }>
@@ -164,7 +179,7 @@ function isPublicApiPath(path: string): boolean {
   )
 }
 
-export function createApp({ repos, cipher, avatarsDir, manager, kickConnections, invoker, summarizer, drafter, refiner, aiWriter, roomFilesDir }: AppDeps): AppType {
+export function createApp({ repos, cipher, avatarsDir, manager, kickConnections, invoker, summarizer, drafter, refiner, aiWriter, mcp, roomFilesDir }: AppDeps): AppType {
   const personalityRefiner = refiner ?? new PersonalityRefiner(repos, cipher)
   const aiWriterService = aiWriter ?? new AiWriteService(repos, cipher)
   /** 工作区文档落盘根目录：默认与头像同级的 data/files */
@@ -217,6 +232,8 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
   app.use('/api/personas/*', accountOnly())
   app.use('/api/skills', accountOnly())
   app.use('/api/skills/*', accountOnly())
+  app.use('/api/mcp-servers', accountOnly())
+  app.use('/api/mcp-servers/*', accountOnly())
   // 部门简表仅供账号会话（建房归属选择等）
   app.use('/api/departments', accountOnly())
   // 访客会话只能访问自己绑定的房间
@@ -697,6 +714,220 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     }
     repos.skills.setForPersona(personaId, skillIds)
     return c.json(boundSkillsPayload(personaId))
+  })
+
+  /* --------------------------------- 外部工具 -------------------------------- */
+
+  /** 工具缓存行 → DTO；时间统一转毫秒 */
+  const mcpToolDto = (tool: McpToolRow) => ({
+    name: tool.name,
+    description: tool.description,
+    inputSchemaJson: tool.inputSchemaJson,
+    fetchedAt: tool.fetchedAt.getTime(),
+  })
+
+  /** 服务器投影：只给 env / headers 的键名，明文与密文都不出服务端 */
+  const mcpServerDto = (server: McpServerRow) =>
+    mcpServerSchema.parse({
+      id: server.id,
+      workspaceId: server.workspaceId,
+      name: server.name,
+      transport: server.transport,
+      command: server.command,
+      args: parseArgs(server.argsJson),
+      cwd: server.cwd,
+      url: server.url,
+      envKeys: secretKeys(cipher, server.envEncrypted),
+      headerNames: secretKeys(cipher, server.headersEncrypted),
+      enabled: server.enabled,
+      connectTimeoutMs: server.connectTimeoutMs,
+      callTimeoutMs: server.callTimeoutMs,
+      lastProbeAt: server.lastProbeAt ? server.lastProbeAt.getTime() : null,
+      lastProbeOk: server.lastProbeOk,
+      lastProbeErrorKey: server.lastProbeErrorKey,
+      tools: repos.mcpServers.listTools(server.id).map(mcpToolDto),
+      createdAt: server.createdAt.getTime(),
+      updatedAt: server.updatedAt.getTime(),
+      archivedAt: server.archivedAt ? server.archivedAt.getTime() : null,
+    })
+
+  const boundMcpToolsPayload = (personaId: string) =>
+    personaMcpBindingsResponseSchema.parse({
+      bindings: repos.mcpServers.listBindings(personaId).map((binding) => ({
+        serverId: binding.serverId,
+        toolName: binding.toolName,
+      })),
+    })
+
+  app.get('/api/mcp-servers', (c) =>
+    c.json(
+      mcpServerListResponseSchema.parse({
+        servers: repos.mcpServers.listByWorkspace(DEFAULT_WORKSPACE_ID).map(mcpServerDto),
+      }),
+    ),
+  )
+
+  app.post('/api/mcp-servers', async (c) => {
+    const parsed = mcpServerCreateSchema.safeParse(await readJson(c))
+    if (!parsed.success) {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
+    }
+    if (repos.mcpServers.countActive(DEFAULT_WORKSPACE_ID) >= MCP_SERVERS_MAX) {
+      return errorEnvelope(c, 409, 'mcp_server_limit', 'mcp.serverLimit')
+    }
+    const d = parsed.data
+    try {
+      const row = repos.mcpServers.create({
+        workspaceId: DEFAULT_WORKSPACE_ID,
+        name: d.name,
+        nameKey: d.name.trim(),
+        transport: d.transport,
+        command: d.command ?? null,
+        argsJson: JSON.stringify(d.args ?? []),
+        cwd: d.cwd ?? null,
+        envEncrypted: sealSecrets(cipher, d.env),
+        url: d.url ?? null,
+        headersEncrypted: sealSecrets(cipher, d.headers),
+        enabled: d.enabled ?? true,
+        connectTimeoutMs: d.connectTimeoutMs,
+        callTimeoutMs: d.callTimeoutMs,
+      })
+      return c.json(mcpServerDto(row), 201)
+    } catch (err) {
+      throw mapConstraint(err)
+    }
+  })
+
+  app.patch('/api/mcp-servers/:id', async (c) => {
+    const parsed = mcpServerPatchSchema.safeParse(await readJson(c))
+    if (!parsed.success) {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
+    }
+    const current = repos.mcpServers.get(c.req.param('id'))
+    if (!current || current.archivedAt) {
+      return errorEnvelope(c, 404, 'not_found', 'error.notFound')
+    }
+    const d = parsed.data
+    // 空更新体不写库，直接回当前行
+    if (Object.keys(d).length === 0) return c.json(mcpServerDto(current))
+
+    // 合并后的必填字段仍要满足对应传输方式，避免改出半截配置
+    const merged = mcpServerCreateSchema.safeParse({
+      name: d.name ?? current.name,
+      transport: d.transport ?? current.transport,
+      command: d.command !== undefined ? d.command : current.command,
+      url: d.url !== undefined ? d.url : current.url,
+    })
+    if (!merged.success) {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', merged.error.issues)
+    }
+
+    const patch: McpServerPatch = {}
+    if (d.name !== undefined) {
+      patch.name = d.name
+      patch.nameKey = d.name.trim()
+    }
+    if (d.transport !== undefined) patch.transport = d.transport
+    if (d.command !== undefined) patch.command = d.command
+    if (d.args !== undefined) patch.argsJson = JSON.stringify(d.args)
+    if (d.cwd !== undefined) patch.cwd = d.cwd
+    if (d.env !== undefined) patch.envEncrypted = sealSecrets(cipher, d.env)
+    if (d.url !== undefined) patch.url = d.url
+    if (d.headers !== undefined) patch.headersEncrypted = sealSecrets(cipher, d.headers)
+    if (d.enabled !== undefined) patch.enabled = d.enabled
+    if (d.connectTimeoutMs !== undefined) patch.connectTimeoutMs = d.connectTimeoutMs
+    if (d.callTimeoutMs !== undefined) patch.callTimeoutMs = d.callTimeoutMs
+    try {
+      const row = repos.mcpServers.update(current.id, patch)
+      // 配置变更后旧连接立即失效，下次调用按新配置重新握手
+      await mcp?.invalidate(current.id)
+      return c.json(mcpServerDto(row!))
+    } catch (err) {
+      throw mapConstraint(err)
+    }
+  })
+
+  app.delete('/api/mcp-servers/:id', async (c) => {
+    const row = repos.mcpServers.get(c.req.param('id'))
+    if (!row) return errorEnvelope(c, 404, 'not_found', 'error.notFound')
+    if (!row.archivedAt) repos.mcpServers.archive(row.id)
+    await mcp?.invalidate(row.id)
+    return c.body(null, 204)
+  })
+
+  // 测试连接：语义失败也返回 200，由 ok / errorKey 区分
+  app.post('/api/mcp-servers/:id/test', async (c) => {
+    const row = repos.mcpServers.get(c.req.param('id'))
+    if (!row || row.archivedAt) return errorEnvelope(c, 404, 'not_found', 'error.notFound')
+    if (!mcp) return errorEnvelope(c, 503, 'mcp_unavailable', 'mcp.unavailable')
+    const outcome = await mcp.probe(row.id)
+    repos.mcpServers.update(row.id, {
+      lastProbeAt: new Date(),
+      lastProbeOk: outcome.ok,
+      lastProbeErrorKey: outcome.errorKey,
+    })
+    const now = Date.now()
+    return c.json(
+      mcpProbeResultSchema.parse({
+        ok: outcome.ok,
+        errorKey: outcome.errorKey,
+        latencyMs: outcome.latencyMs,
+        toolCount: outcome.tools.length,
+        ...(outcome.stderrTail ? { stderrTail: outcome.stderrTail } : {}),
+        tools: outcome.tools.map((tool) => ({ ...tool, fetchedAt: now })),
+      }),
+    )
+  })
+
+  // 刷新工具缓存：重新握手拉取 tools/list 后整组替换
+  app.post('/api/mcp-servers/:id/refresh-tools', async (c) => {
+    const row = repos.mcpServers.get(c.req.param('id'))
+    if (!row || row.archivedAt) return errorEnvelope(c, 404, 'not_found', 'error.notFound')
+    if (!mcp) return errorEnvelope(c, 503, 'mcp_unavailable', 'mcp.unavailable')
+    try {
+      await mcp.invalidate(row.id)
+      const tools = await mcp.listTools(row.id)
+      repos.mcpServers.replaceTools(row.id, tools)
+      return c.json(mcpServerDto(repos.mcpServers.get(row.id)!))
+    } catch (err) {
+      if (err instanceof McpRuntimeError) {
+        return errorEnvelope(c, 502, 'mcp_unreachable', err.errorKey)
+      }
+      throw err
+    }
+  })
+
+  app.get('/api/personas/:id/mcp-tools', (c) => {
+    if (!repos.personas.get(c.req.param('id'))) {
+      return errorEnvelope(c, 404, 'not_found', 'error.notFound')
+    }
+    return c.json(boundMcpToolsPayload(c.req.param('id')))
+  })
+
+  // 全覆盖式绑定：请求体即该分身的完整工具集合，空数组解除全部
+  app.put('/api/personas/:id/mcp-tools', async (c) => {
+    const personaId = c.req.param('id')
+    if (!repos.personas.get(personaId)) {
+      return errorEnvelope(c, 404, 'not_found', 'error.notFound')
+    }
+    const parsed = personaMcpBindRequestSchema.safeParse(await readJson(c))
+    if (!parsed.success) {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
+    }
+    // 只允许绑定未归档且缓存中确实存在的工具
+    const available = new Map(
+      repos.mcpServers
+        .listActiveWithTools(DEFAULT_WORKSPACE_ID)
+        .map(({ server, tools }) => [server.id, new Set(tools.map((tool) => tool.name))]),
+    )
+    const invalid = parsed.data.bindings.some(
+      (binding) => !available.get(binding.serverId)?.has(binding.toolName),
+    )
+    if (invalid) {
+      return errorEnvelope(c, 400, 'mcp_tool_unavailable', 'mcp.toolUnavailable')
+    }
+    repos.mcpServers.setBindings(personaId, parsed.data.bindings)
+    return c.json(boundMcpToolsPayload(personaId))
   })
 
   /* --------------------------------- 部门 --------------------------------- */

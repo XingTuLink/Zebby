@@ -14,7 +14,7 @@ export const messages = sqliteTable(
       .$type<SenderKind>()
       .notNull(),
     senderId: text('sender_id'),
-    type: text('type', { enum: ['text', 'quote', 'system', 'status'] })
+    type: text('type', { enum: ['text', 'quote', 'system', 'status', 'tool'] })
       .$type<MessageType>()
       .notNull(),
     /** 形状由 type 决定，入站时经 zod 校验后序列化 */
