@@ -17,6 +17,7 @@ import type {
 } from '@zebby/shared'
 import { api, ApiError } from '../lib/api.js'
 import { hasPermission, useAuthStatus, AUTH_QUERY_KEY } from '../lib/auth.js'
+import { playNotificationSound, unlockNotificationSound } from '../lib/notify-sound.js'
 import type { HumanRefMeta } from '../components/QuoteCard.js'
 import { InviteLinksDialog } from '../components/InviteLinksDialog.js'
 import { Button, EmptyState, Modal } from '../components/ui.js'
@@ -55,7 +56,31 @@ export function RoomPage() {
   // 访客只有本房访问权，账号级资源（分身/资料）不可读
   const isVisitor = auth?.sessionKind === 'visitor'
   // 消息左右归属：账号比 user id，访客比席位 id
-  const selfIdentity = { userId: auth?.user?.id ?? null, memberId: auth?.memberId ?? null }
+  const selfIdentity = useMemo(
+    () => ({ userId: auth?.user?.id ?? null, memberId: auth?.memberId ?? null }),
+    [auth?.user?.id, auth?.memberId],
+  )
+
+  // 新消息提示音：他人正常发言上墙时响一声；工具/状态消息与自己的发言不响
+  const onMessageCreated = useCallback(
+    (message: MessageDto) => {
+      if (message.payload.type !== 'text' && message.payload.type !== 'quote') return
+      if (isOwnMessage(message, selfIdentity)) return
+      playNotificationSound()
+    },
+    [selfIdentity],
+  )
+
+  // 浏览器要求在用户交互后才能播放音频：首次点击/按键时静音解锁
+  useEffect(() => {
+    const unlock = () => unlockNotificationSound()
+    window.addEventListener('pointerdown', unlock, { once: true })
+    window.addEventListener('keydown', unlock, { once: true })
+    return () => {
+      window.removeEventListener('pointerdown', unlock)
+      window.removeEventListener('keydown', unlock)
+    }
+  }, [])
 
   // 房间详情：入口口令未通过时不建实时通道，避免对拦截态反复握手
   const detailQuery = useQuery({
@@ -92,7 +117,7 @@ export function RoomPage() {
     summaryError,
     clearSummaryError,
     kicked,
-  } = useRoomLive(passwordRequired ? undefined : roomId)
+  } = useRoomLive(passwordRequired ? undefined : roomId, { onMessageCreated })
 
   // 仅属于页面交互的本地态
   const [boardDraft, setBoardDraft] = useState('')

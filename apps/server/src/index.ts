@@ -191,6 +191,8 @@ async function main() {
     app.use('/assets/*', serveStatic({ root: webDist }))
     // public/ 下以固定 URL 访问的根级文件（favicon、站点图标等）
     app.get('/favicon.png', serveStatic({ root: webDist, path: 'favicon.png' }))
+    // 提示音等根级音频；Hono 的扩展名映射不含 wav，需补一条类型映射
+    app.use('/sounds/*', serveStatic({ root: webDist, mimes: { wav: 'audio/wav' } }))
     app.all('/api/*', (c) =>
       c.json(
         { error: { code: 'not_found', messageKey: 'error.notFound' } },

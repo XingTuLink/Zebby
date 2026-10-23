@@ -26,7 +26,11 @@ export interface BudgetHit {
  * 房间实时态：WS snapshot/broadcast 驱动的集合全部收敛在这里，
  * 页面只负责 REST 查询、动作回调与组件编排。
  */
-export function useRoomLive(roomId: string | undefined) {
+export function useRoomLive(
+  roomId: string | undefined,
+  opts: { onMessageCreated?: (message: MessageDto) => void } = {},
+) {
+  const { onMessageCreated } = opts
   const queryClient = useQueryClient()
   const [room, setRoom] = useState<RoomDto | null>(null)
   const [members, setMembers] = useState<RoomMemberDto[]>([])
@@ -85,6 +89,7 @@ export function useRoomLive(roomId: string | undefined) {
           break
         case 'message.created': {
           upsertMessage(event.payload.message)
+          onMessageCreated?.(event.payload.message)
           // 该分身正文开始上墙：三点指示让位给真实气泡
           if (event.payload.message.personaId === chainTypingPersonaIdRef.current) {
             chainTypingPersonaIdRef.current = null
@@ -284,7 +289,7 @@ export function useRoomLive(roomId: string | undefined) {
           break
       }
     },
-    [queryClient, roomId, upsertMessage, setChainTypingPersonaId],
+    [queryClient, roomId, upsertMessage, setChainTypingPersonaId, onMessageCreated],
   )
 
   const { connected, send } = useRoomChannel(roomId, {
