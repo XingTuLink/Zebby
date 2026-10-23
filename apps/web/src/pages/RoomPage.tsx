@@ -22,7 +22,13 @@ import { InviteLinksDialog } from '../components/InviteLinksDialog.js'
 import { Button, EmptyState, Modal } from '../components/ui.js'
 import { BoardPanel } from './room/BoardPanel.js'
 import { AiWriteDialog, WriteProposalDialog } from './room/AiWriteDialog.js'
-import { Composer, type ComposerChip, type Mentionable, type ReplyMode } from './room/Composer.js'
+import {
+  Composer,
+  type ComposerAttachment,
+  type ComposerChip,
+  type Mentionable,
+  type ReplyMode,
+} from './room/Composer.js'
 import { DecisionsPanel } from './room/DecisionsPanel.js'
 import { EvidenceCard } from './room/EvidenceCard.js'
 import { MembersPanel } from './room/MembersPanel.js'
@@ -118,6 +124,9 @@ export function RoomPage() {
   const [pwManageBusy, setPwManageBusy] = useState(false)
   const [pwManageError, setPwManageError] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
+  /** 本条消息附件：上传后即落进工作区，发送时只带文档 id */
+  const [attachments, setAttachments] = useState<ComposerAttachment[]>([])
+  const [attachUploading, setAttachUploading] = useState(false)
   const [quoteTargetId, setQuoteTargetId] = useState<string | null>(null)
   const [replyTargetId, setReplyTargetId] = useState<string | null>(null)
   const [threadRootOpen, setThreadRootOpen] = useState<string | null>(null)
@@ -485,13 +494,21 @@ export function RoomPage() {
 
   async function submitMessage(
     text: string,
-    opts: { refs?: string[]; replyToId?: string | null; mentionPersonaIds?: string[] } = {},
+    opts: {
+      refs?: string[]
+      attachmentDocIds?: string[]
+      replyToId?: string | null
+      mentionPersonaIds?: string[]
+    } = {},
   ): Promise<boolean> {
     if (!roomId || isClosed) return false
     try {
       const saved = await api.postMessage(roomId, {
         text,
         ...(opts.refs?.length ? { refs: opts.refs } : {}),
+        ...(opts.attachmentDocIds?.length
+          ? { attachmentDocIds: opts.attachmentDocIds }
+          : {}),
         ...(opts.replyToId ? { replyToId: opts.replyToId } : {}),
         ...(opts.mentionPersonaIds?.length
           ? { mentionPersonaIds: opts.mentionPersonaIds }
@@ -511,12 +528,14 @@ export function RoomPage() {
     setDraft('')
     const ok = await submitMessage(text, {
       refs: quoteTargetId ? [quoteTargetId] : undefined,
+      attachmentDocIds: attachments.map((a) => a.docId),
       replyToId: replyTargetId,
       mentionPersonaIds: mentionIds,
     })
     if (ok) {
       setQuoteTargetId(null)
       setReplyTargetId(null)
+      setAttachments([])
     } else {
       setDraft(text)
     }
@@ -636,6 +655,32 @@ export function RoomPage() {
       flashError(err instanceof ApiError ? err.messageKey : 'error.generic')
     } finally {
       setDocUploading(false)
+    }
+  }
+
+  /** 发言附件：先落进房间工作区，成功后挂到待发送消息上 */
+  async function handleAttachFiles(files: File[]) {
+    if (!roomId) return
+    setAttachUploading(true)
+    try {
+      for (const file of files) {
+        const { doc } = await api.uploadRoomDoc(roomId, file)
+        if (doc.status === 'failed') {
+          flashError('rooms.workspaceScanned')
+          continue
+        }
+        setAttachments((prev) =>
+          prev.some((a) => a.docId === doc.id)
+            ? prev
+            : [...prev, { docId: doc.id, title: doc.title }],
+        )
+      }
+      await queryClient.invalidateQueries({ queryKey: ['room-docs', roomId] })
+      await queryClient.invalidateQueries({ queryKey: ['vector-index', roomId] })
+    } catch (err) {
+      flashError(err instanceof ApiError ? err.messageKey : 'error.generic')
+    } finally {
+      setAttachUploading(false)
     }
   }
 
@@ -1289,6 +1334,13 @@ export function RoomPage() {
             setQuoteTargetId(null)
             setReplyTargetId(null)
           }}
+          attachments={attachments}
+          canAttach={!isVisitor}
+          attaching={attachUploading}
+          onAttachFiles={(files) => void handleAttachFiles(files)}
+          onRemoveAttachment={(docId) =>
+            setAttachments((prev) => prev.filter((a) => a.docId !== docId))
+          }
         />
       </main>
 

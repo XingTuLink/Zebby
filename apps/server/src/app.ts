@@ -1950,14 +1950,33 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     }
     const d = parsed.data
 
-    // 引用必须归属同一房间；摘录一律由服务端从原文截取，防伪造
+    // 引用必须归属同一房间：消息引用的摘录由服务端截取防伪造；
+    // 文件引用只接受本房间已解析完成的工作区文档（发言附件复用同一条文档链路）
     const refs: MessageRef[] = []
-    for (const refId of dedupe((d.refs ?? []).map((r) => r.messageId))) {
-      const source = repos.messages.get(refId)
-      if (!source || source.roomId !== room.id) {
+    const seenHuman = new Set<string>()
+    const seenDoc = new Set<string>()
+    for (const input of d.refs ?? []) {
+      if ('messageId' in input) {
+        if (seenHuman.has(input.messageId)) continue
+        seenHuman.add(input.messageId)
+        const source = repos.messages.get(input.messageId)
+        if (!source || source.roomId !== room.id) {
+          throw new ResponseError(400, 'ref_invalid', 'room.refInvalid')
+        }
+        refs.push({
+          kind: 'human',
+          messageId: source.id,
+          excerpt: extractExcerpt(source.payloadJson),
+        })
+        continue
+      }
+      if (seenDoc.has(input.docId)) continue
+      seenDoc.add(input.docId)
+      const doc = repos.roomDocs.get(input.docId)
+      if (!doc || doc.roomId !== room.id || doc.status !== 'ready') {
         throw new ResponseError(400, 'ref_invalid', 'room.refInvalid')
       }
-      refs.push({ kind: 'human', messageId: source.id, excerpt: extractExcerpt(source.payloadJson) })
+      refs.push({ kind: 'kb', fileId: doc.id, fileName: doc.title })
     }
 
     // 线程根推导：回复某消息时根 = 父消息的根（无则父自身）；

@@ -455,6 +455,8 @@ export const api = {
     input: {
       text: string
       refs?: string[]
+      /** 本条消息附带的工作区文档 id，服务端会补成资料引用 */
+      attachmentDocIds?: string[]
       threadRootId?: string | null
       replyToId?: string | null
       mentionPersonaIds?: string[]
@@ -464,7 +466,14 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({
         text: input.text,
-        ...(input.refs ? { refs: input.refs.map((messageId) => ({ messageId })) } : {}),
+        ...(input.refs?.length || input.attachmentDocIds?.length
+          ? {
+              refs: [
+                ...(input.refs ?? []).map((messageId) => ({ messageId })),
+                ...(input.attachmentDocIds ?? []).map((docId) => ({ docId })),
+              ],
+            }
+          : {}),
         ...(input.threadRootId !== undefined ? { threadRootId: input.threadRootId } : {}),
         ...(input.replyToId !== undefined ? { replyToId: input.replyToId } : {}),
         ...(input.mentionPersonaIds?.length

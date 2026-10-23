@@ -410,6 +410,8 @@ export const enUS: TranslationDict = {
     quoteChip: 'Quoting {{name}}',
     replyChip: 'Replying to {{name}}',
     chipCancel: 'Cancel',
+    attachFile: 'Attach file',
+    removeAttachment: 'Remove attachment',
     repliesCount: '{{count}} replies',
     kbTag: 'Knowledge base',
     threadTitle: 'Thread',

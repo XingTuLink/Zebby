@@ -1,7 +1,10 @@
 import { useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
+  FileText,
   Hand,
+  Loader2,
+  Paperclip,
   Quote as QuoteIcon,
   Reply as ReplyIcon,
   SendHorizontal,
@@ -13,6 +16,12 @@ import { Button, TextArea, cn } from '../../components/ui.js'
 export interface ComposerChip {
   kind: 'quote' | 'reply'
   name: string
+}
+
+/** 本条消息附带的工作区文档 */
+export interface ComposerAttachment {
+  docId: string
+  title: string
 }
 
 /** @ 候选分身 */
@@ -38,6 +47,13 @@ export interface ComposerProps {
   mentionables: Mentionable[]
   chip: ComposerChip | null
   onCancelChip: () => void
+  /** 本条消息附件（工作区文档） */
+  attachments: ComposerAttachment[]
+  /** 访客与已散房间不可添加附件 */
+  canAttach: boolean
+  attaching: boolean
+  onAttachFiles: (files: File[]) => void
+  onRemoveAttachment: (docId: string) => void
 }
 
 /** 光标前正在输入的 @ 查询：@ 前须是行首/空白/标点，查询中不含空白 */
@@ -54,10 +70,16 @@ export function Composer({
   mentionables,
   chip,
   onCancelChip,
+  attachments,
+  canAttach,
+  attaching,
+  onAttachFiles,
+  onRemoveAttachment,
 }: ComposerProps) {
   const { t } = useTranslation()
   const typingSent = useRef(false)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
   /** 已从弹窗确认插入的 @ 项；发送时按正文是否仍含 token 过滤 */
   const pickedMentions = useRef<Map<string, string>>(new Map())
   const [mentionQuery, setMentionQuery] = useState<string | null>(null)
@@ -204,7 +226,57 @@ export function Composer({
               </ul>
             </div>
           ) : null}
+          {attachments.length > 0 ? (
+            <div className="mb-2 flex flex-wrap gap-1.5">
+              {attachments.map((item) => (
+                <span
+                  key={item.docId}
+                  className="flex items-center gap-1.5 rounded-tag bg-muted px-2.5 py-1 text-xs text-secondary"
+                >
+                  <FileText size={13} strokeWidth={1.6} className="shrink-0 text-accent" />
+                  <span className="max-w-48 truncate">{item.title}</span>
+                  <button
+                    type="button"
+                    onClick={() => onRemoveAttachment(item.docId)}
+                    aria-label={t('rooms.removeAttachment')}
+                    className="rounded-pill p-0.5 text-tertiary transition-colors hover:text-content"
+                  >
+                    <X size={12} strokeWidth={1.6} />
+                  </button>
+                </span>
+              ))}
+            </div>
+          ) : null}
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".txt,.md,.pdf,.docx"
+            multiple
+            className="hidden"
+            onChange={(e) => {
+              const files = Array.from(e.target.files ?? [])
+              // 允许重复选择同一文件：清空值后再触发
+              e.target.value = ''
+              if (files.length > 0) onAttachFiles(files)
+            }}
+          />
           <div className="flex items-end gap-2">
+            {canAttach && !isClosed ? (
+              <Button
+                variant="secondary"
+                disabled={attaching}
+                onClick={() => fileInputRef.current?.click()}
+                title={t('rooms.attachFile')}
+                aria-label={t('rooms.attachFile')}
+                className="h-10 w-10 shrink-0 !px-0 sm:h-[38px] sm:w-[38px]"
+              >
+                {attaching ? (
+                  <Loader2 size={16} strokeWidth={1.6} className="animate-spin" />
+                ) : (
+                  <Paperclip size={16} strokeWidth={1.6} />
+                )}
+              </Button>
+            ) : null}
             <TextArea
               ref={textareaRef}
               value={draft}

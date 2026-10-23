@@ -520,6 +520,8 @@ export const zhCN = {
     quoteChip: '引用 {{name}}',
     replyChip: '回复 {{name}}',
     chipCancel: '取消',
+    attachFile: '添加附件',
+    removeAttachment: '移除附件',
     repliesCount: '{{count}} 条回复',
     kbTag: '知识库',
     threadTitle: '线程',

@@ -418,6 +418,73 @@ describe('房间工作区 · 权限', () => {
   })
 })
 
+const postMessage = (app: AppType, roomId: string, cookie: string, body: unknown) =>
+  app.request(`/api/rooms/${roomId}/messages`, {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+
+describe('房间工作区 · 发言附件', () => {
+  test('附带工作区文档落成资料引用；跨房间 / 未解析文档一律 400', async () => {
+    const { app, repos } = setup()
+    seedUser(repos, 'host')
+    const cookie = issueAccountCookie(repos, 'host')
+    seedSharedRoom(repos, 'room-a', 'host')
+    seedSharedRoom(repos, 'room-b', 'host')
+
+    const created: any = await (
+      await uploadDoc(app, 'room-a', cookie, 'brief.md', '# 背景\n甲方案优先')
+    ).json()
+
+    const ok = await postMessage(app, 'room-a', cookie, {
+      text: '看下这个附件',
+      refs: [{ docId: created.doc.id }],
+    })
+    expect(ok.status).toBe(201)
+    const msg: any = await ok.json()
+    expect(msg.type).toBe('quote')
+    expect(msg.payload.refs).toEqual([
+      { kind: 'kb', fileId: created.doc.id, fileName: 'brief.md' },
+    ])
+
+    // 同一文档重复引用去重
+    const dup = await postMessage(app, 'room-a', cookie, {
+      text: '再看一次',
+      refs: [{ docId: created.doc.id }, { docId: created.doc.id }],
+    })
+    expect(dup.status).toBe(201)
+    expect(((await dup.json()) as any).payload.refs).toHaveLength(1)
+
+    const other: any = await (
+      await uploadDoc(app, 'room-b', cookie, 'other.md', '别屋资料')
+    ).json()
+    const cross = await postMessage(app, 'room-a', cookie, {
+      text: '跨房',
+      refs: [{ docId: other.doc.id }],
+    })
+    expect(cross.status).toBe(400)
+    expect(((await cross.json()) as any).error.messageKey).toBe('room.refInvalid')
+
+    const missing = await postMessage(app, 'room-a', cookie, {
+      text: '不存在',
+      refs: [{ docId: 'nope' }],
+    })
+    expect(missing.status).toBe(400)
+
+    const scan: any = await (
+      await uploadDoc(app, 'room-a', cookie, 'scan.pdf', buildScannedPdf())
+    ).json()
+    expect(scan.doc.status).toBe('failed')
+    const failed = await postMessage(app, 'room-a', cookie, {
+      text: '扫描件',
+      refs: [{ docId: scan.doc.id }],
+    })
+    expect(failed.status).toBe(400)
+    expect(((await failed.json()) as any).error.messageKey).toBe('room.refInvalid')
+  })
+})
+
 describe('房间工作区 · 背景注入', () => {
   /** 在既有仓储上建一套最小可注入的房间（自由/会议）+ 分身 */
   function seedRoom(
@@ -558,5 +625,47 @@ describe('房间工作区 · 背景注入', () => {
       .map((m) => m.content)
       .join('\n')
     expect(text).toContain('甲方案优先')
+  })
+
+  test('触发消息的附件优先注入，其余资料只用剩余预算', () => {
+    const { repos } = setup()
+    const { room, persona, humanSeat } = seedRoom(repos, 'free', { contextBudget: 400 })
+    const attach = repos.roomDocs.create({
+      roomId: room.id,
+      title: '附件A',
+      mime: 'text/markdown',
+      text: '附件正文：预算表',
+      uploaderId: 'local',
+    })
+    repos.roomDocs.create({
+      roomId: room.id,
+      title: '大文件',
+      mime: 'text/plain',
+      text: '普'.repeat(6000),
+      uploaderId: 'local',
+    })
+    repos.messages.create({
+      roomId: room.id,
+      senderKind: 'human',
+      senderId: humanSeat.id,
+      personaId: null,
+      type: 'quote',
+      payloadJson: JSON.stringify({
+        type: 'quote',
+        text: '看下这个附件',
+        refs: [{ kind: 'kb', fileId: attach.id, fileName: attach.title }],
+      }),
+      status: 'done',
+      searchText: '看下这个附件',
+    })
+
+    const text = buildPersonaContext(repos, room, persona, Date.now())
+      .map((m) => m.content)
+      .join('\n')
+    expect(text).toContain('【本条消息附件】')
+    expect(text).toContain('附件正文：预算表')
+    // 附件先占预算，普通工作区资料排在后面且超出部分被标注
+    expect(text.indexOf('附件正文：预算表')).toBeLessThan(text.indexOf('【房间工作区资料】'))
+    expect(text).toContain('已省略')
   })
 })

@@ -161,10 +161,11 @@ test('引用双 kind：资料引用形状可解析，未知 kind 被拒', () => 
   ).toBe(false)
 })
 
-test('真人入站引用只收 messageId，excerpt/kind 一律拒绝', () => {
+test('真人入站引用只收 messageId 与 docId，excerpt/kind 一律拒绝', () => {
   expect(messageCreateSchema.safeParse({ text: 'x', refs: [{ messageId: 'm0' }] }).success).toBe(
     true,
   )
+  expect(messageCreateSchema.safeParse({ text: 'x', refs: [{ docId: 'd1' }] }).success).toBe(true)
   expect(
     messageCreateSchema.safeParse({ text: 'x', refs: [{ kind: 'human', messageId: 'm0' }] })
       .success,

@@ -47,6 +47,13 @@ export type MessageRef = z.infer<typeof messageRefSchema>
 /** 真人发消息时提交的人言引用（只需 id，摘录一律由服务端截取） */
 export const humanRefInputSchema = z.object({ messageId: z.string().min(1) }).strict()
 
+/** 真人发消息时附带的资料引用：只需工作区文档 id，文件名由服务端按库内标题补齐 */
+export const docRefInputSchema = z.object({ docId: z.string().min(1) }).strict()
+
+/** 真人入站引用：引用一条消息，或附带一份工作区文档 */
+export const messageRefInputSchema = z.union([humanRefInputSchema, docRefInputSchema])
+export type MessageRefInput = z.infer<typeof messageRefInputSchema>
+
 /** 外部工具调用的执行状态；record 随工具消息一起广播 */
 export const toolCallStatusSchema = z.enum([
   'running',
@@ -154,7 +161,7 @@ export type MessageDto = z.infer<typeof messageDtoSchema>
 export const messageCreateSchema = z
   .object({
     text: z.string().trim().min(1).max(MESSAGE_TEXT_MAX),
-    refs: z.array(humanRefInputSchema).max(20).optional(),
+    refs: z.array(messageRefInputSchema).max(20).optional(),
     threadRootId: z.string().min(1).nullable().optional(),
     replyToId: z.string().min(1).nullable().optional(),
     /** 消息内 @ 的分身 id；空/缺省=不触发，'all' 语义走 invoke 接口 */
