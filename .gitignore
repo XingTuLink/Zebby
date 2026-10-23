@@ -1,5 +1,6 @@
 # 内部文档（规划、业务设计等）一律不上传
 doc/
+specs/
 
 # 依赖
 node_modules/
