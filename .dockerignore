@@ -1,0 +1,27 @@
+node_modules
+**/node_modules
+
+# 构建产物与本地运行数据
+**/dist
+release
+data
+backups
+
+# 内部文档与工具目录
+doc
+.trae
+.vscode
+.idea
+
+# 版本库与本地环境
+.git
+.gitignore
+.env
+.env.*
+*.log
+
+# 桌面壳产物（构建镜像不需要）
+apps/desktop/src-tauri/target
+apps/desktop/src-tauri/binaries
+apps/desktop/src-tauri/gen
+apps/desktop/.cargo

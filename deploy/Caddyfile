@@ -1,0 +1,17 @@
+# 有公网域名并已解析到本机：Caddy 自动申请并续期 Let's Encrypt 证书。
+# 域名从 .env 的 ZEBBY_DOMAIN 注入。
+{$ZEBBY_DOMAIN} {
+	# 与房间文档上传上限对齐，留出 multipart 开销
+	request_body {
+		max_size 25MB
+	}
+
+	# Caddy 自动识别并透传 WebSocket Upgrade
+	reverse_proxy zebby:5180
+}
+
+# 无域名、仅局域网使用 HTTPS 时，把上面整段换成下面这行（浏览器需信任 Caddy 自签根证书）：
+# https://zebby.local {
+# 	tls internal
+# 	reverse_proxy zebby:5180
+# }

@@ -1,0 +1,37 @@
+# 可选覆盖：在 Compose 前面加一层 Caddy，由它终止 HTTPS 并转发到 Zebby。
+# 用法：docker compose -f docker-compose.yml -f deploy/docker-compose.https.yml up -d
+# 同时把 .env 里的 ZEBBY_COOKIE_SECURE 改为 1（Caddy 内部转发到 zebby 仍是明文，属同一宿主内网）。
+
+services:
+  zebby:
+    # 覆盖基础文件里的 0.0.0.0 映射，只允许 Caddy 经宿主机回环访问
+    ports: !override
+      - "127.0.0.1:${ZEBBY_HOST_PORT:-5180}:5180"
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: zebby-caddy
+    init: true
+    restart: unless-stopped
+    depends_on:
+      - zebby
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      ZEBBY_DOMAIN: ${ZEBBY_DOMAIN:-zebby.example.com}
+      TZ: ${TZ:-Asia/Shanghai}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  caddy-data:
+  caddy-config:

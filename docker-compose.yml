@@ -1,0 +1,26 @@
+services:
+  zebby:
+    build: .
+    image: zebby:${ZEBBY_VERSION:-0.6.0}
+    container_name: zebby
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+    ports:
+      # 默认绑定全部网卡，局域网可直接访问；只允许本机访问时把 ZEBBY_BIND 改成 127.0.0.1
+      - "${ZEBBY_BIND:-0.0.0.0}:${ZEBBY_HOST_PORT:-5180}:5180"
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      # HTTPS 反代部署时改为 1，登录 cookie 追加 Secure 标记
+      ZEBBY_COOKIE_SECURE: "${ZEBBY_COOKIE_SECURE:-0}"
+    volumes:
+      # 数据库、主密钥、上传文件全部落在命名卷，容器可随删随建
+      - zebby-data:/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  zebby-data:

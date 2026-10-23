@@ -41,13 +41,18 @@ export function resolveSession(
   return row
 }
 
+/** HTTPS 反代部署时置 1：cookie 追加 Secure，禁止浏览器经明文连接回传 */
+function secureSuffix(): string {
+  return process.env.ZEBBY_COOKIE_SECURE === '1' ? '; Secure' : ''
+}
+
 export function sessionCookie(token: string, maxAgeSeconds = SESSION_TTL_MS / 1000): string {
-  return `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}`
+  return `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}${secureSuffix()}`
 }
 
 /** 登出响应头：立即失效客户端 cookie */
 export function clearedSessionCookie(): string {
-  return `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`
+  return `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secureSuffix()}`
 }
 
 /** 账号会话有效期：按系统配置 session.accountTtlDays 换算，缺键时回落默认值 */
