@@ -10,6 +10,9 @@ import {
   boardCreateRequestSchema,
   boardPatchRequestSchema,
   closeCriteriaStateSchema,
+  ROOM_USAGE_WINDOW_DEFAULT,
+  roomUsageQuerySchema,
+  roomUsageResponseSchema,
   decisionListResponseSchema,
   decisionObjectionRequestSchema,
   departmentListResponseSchema,
@@ -30,6 +33,8 @@ import {
   mcpServerListResponseSchema,
   mcpServerPatchSchema,
   mcpProbeResultSchema,
+  MESSAGE_SEARCH_LIMIT_DEFAULT,
+  messageSearchQuerySchema,
   personaMcpBindRequestSchema,
   personaMcpBindingsResponseSchema,
   modelConfigCreateSchema,
@@ -132,6 +137,7 @@ import {
   toDepartmentDto,
   toEmbeddingConfigDto,
   loadDecisionDto,
+  messageSearchSnippet,
   toMessageDto,
   toModelConfigDto,
   toPersonaDto,
@@ -1372,6 +1378,33 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     })
   })
 
+  // 房间内全文检索：按 FTS rank 排序，命中条数有上限
+  app.get('/api/rooms/:id/search', (c) => {
+    const room = requireRoom(c.req.param('id'))
+    const parsed = messageSearchQuerySchema.safeParse(c.req.query())
+    if (!parsed.success) {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
+    }
+    const limit = parsed.data.limit ?? MESSAGE_SEARCH_LIMIT_DEFAULT
+    const hits = repos.messages.search(room.id, parsed.data.q, limit).map((row) => {
+      const message = toMessageDto(row)
+      return { message, snippet: messageSearchSnippet(message, parsed.data.q) }
+    })
+    return c.json({ hits })
+  })
+
+  // 命中消息的上下文窗口：前端未加载该消息时用于补齐时间线
+  app.get('/api/rooms/:id/messages/:messageId/context', (c) => {
+    const room = requireRoom(c.req.param('id'))
+    const target = repos.messages.get(c.req.param('messageId'))
+    if (!target || target.roomId !== room.id) {
+      throw new ResponseError(404, 'not_found', 'error.notFound')
+    }
+    return c.json({
+      messages: repos.messages.listAround(room.id, target.id).map(toMessageDto),
+    })
+  })
+
   // 线程浮层：根消息 + 全部回复（独立于最近消息窗口，完整历史不压缩）
   app.get('/api/rooms/:id/threads/:rootId', (c) => {
     const room = requireRoom(c.req.param('id'))
@@ -1541,6 +1574,40 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
   app.get('/api/rooms/:id/close-criteria', (c) => {
     const room = requireRoom(c.req.param('id'))
     return c.json(closeCriteriaStateSchema.parse(evaluateCloseCriteria(repos, room)))
+  })
+
+  // 房间成本看板：全房累计 + 时间窗内的分身/模型/按天聚合 + 预算余量
+  app.get('/api/rooms/:id/usage', (c) => {
+    const room = requireRoom(c.req.param('id'))
+    const parsed = roomUsageQuerySchema.safeParse(c.req.query())
+    if (!parsed.success) {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
+    }
+    const days = parsed.data.days ?? ROOM_USAGE_WINDOW_DEFAULT
+    const anchor = new Date()
+    anchor.setHours(0, 0, 0, 0)
+    const from = anchor.getTime() - (days - 1) * 86_400_000
+    const overall = repos.messages.usageTotals(room.id)
+    const usedTokens = overall.tokensIn + overall.tokensOut
+    return c.json(
+      roomUsageResponseSchema.parse({
+        windowDays: days,
+        range: { from, to: Date.now() },
+        overall,
+        window: repos.messages.usageTotals(room.id, from),
+        budget: {
+          budgetTokens: room.budgetTokens,
+          budgetCost: room.budgetCost,
+          tokensRemaining:
+            room.budgetTokens === null ? null : Math.max(0, room.budgetTokens - usedTokens),
+          costRemaining:
+            room.budgetCost === null ? null : Math.max(0, room.budgetCost - overall.cost),
+        },
+        byPersona: repos.messages.usageByPersona(room.id, from),
+        byModel: repos.messages.usageByModel(room.id, from),
+        byDay: repos.messages.usageByDay(room.id, from),
+      }),
+    )
   })
 
   // 房主确认起草：调起草人模型产出草案，进入异议窗口（草案同时上墙）

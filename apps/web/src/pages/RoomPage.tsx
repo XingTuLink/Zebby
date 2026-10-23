@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { FileSignature, FolderOpen, ListTodo, MessageSquarePlus, MessagesSquare, ScrollText, SlidersHorizontal, UserCog, Users } from 'lucide-react'
+import { ChartNoAxesColumn, FileSignature, FolderOpen, ListTodo, MessageSquarePlus, MessagesSquare, ScrollText, SlidersHorizontal, UserCog, Users } from 'lucide-react'
 import type {
   BoardItemDto,
   DecisionDto,
@@ -41,6 +41,8 @@ import { RightRail } from './room/RightRail.js'
 import { RoomConfigPanel } from './room/RoomConfigPanel.js'
 import { RoomPasswordModal } from './room/RoomPasswordModal.js'
 import { RoomPasswordGate } from './room/RoomPasswordGate.js'
+import { RoomUsagePanel } from './room/RoomUsagePanel.js'
+import { SearchPanel } from './room/SearchPanel.js'
 import { SeatsPanel } from './room/SeatsPanel.js'
 import { SummaryPanel, type SummaryDraft } from './room/SummaryPanel.js'
 import { ThreadPopover } from './room/ThreadPopover.js'
@@ -164,6 +166,8 @@ export function RoomPage() {
   const [threadRootOpen, setThreadRootOpen] = useState<string | null>(null)
   const [popoverReplyId, setPopoverReplyId] = useState<string | null>(null)
   const [highlightId, setHighlightId] = useState<string | null>(null)
+  /** 房间内消息搜索弹窗 */
+  const [searchOpen, setSearchOpen] = useState(false)
   /**
    * 花/茄在途队列：同一 msg+kind 串行落账，连点时回包不会乱序覆盖计数；
    * 乐观 +1 立即反馈，失败回滚，成功以回包做权威对齐。
@@ -519,6 +523,48 @@ export function RoomPage() {
       )
     },
     [messageById, openThread, scrollMessageIntoView],
+  )
+
+  /** 搜索结果发送者展示：优先复用消息解析，缺失时按成员/分身档案兜底 */
+  const resolveSearchSender = useCallback(
+    (m: MessageDto) => {
+      const meta = resolveMeta(m.id)
+      if (meta?.name) return { name: meta.name, avatarRef: meta.avatarRef }
+      return {
+        name: resolveName(m, members, personaById),
+        avatarRef: resolveAvatar(m, members, personaById, profileQuery.data?.avatarRef ?? null),
+      }
+    },
+    [resolveMeta, members, personaById, profileQuery.data?.avatarRef],
+  )
+
+  /**
+   * 点击搜索命中：已加载直接高亮定位；未加载先补上下文，
+   * 线程回复走线程浮层（浮层会自行加载根与回复）。
+   */
+  const jumpToSearchHit = useCallback(
+    async (target: MessageDto) => {
+      if (messageById.has(target.id)) {
+        jumpToMessage(target.id)
+        return
+      }
+      if (target.threadRootId) {
+        setHighlightId(target.id)
+        void openThread(target.threadRootId, target.id)
+      } else {
+        try {
+          const data = await api.getMessageContext(target.roomId, target.id)
+          for (const m of data.messages) upsertMessage(m)
+        } catch {
+          flashError('rooms.searchJumpFailed')
+          return
+        }
+        setHighlightId(target.id)
+        scrollMessageIntoView(target.id, false)
+      }
+      window.setTimeout(() => setHighlightId((cur) => (cur === target.id ? null : cur)), 2000)
+    },
+    [messageById, jumpToMessage, openThread, upsertMessage, flashError, scrollMessageIntoView],
   )
 
   // Esc 关闭线程浮层
@@ -1088,6 +1134,8 @@ export function RoomPage() {
   const railTabs: RailTab[] = [
     { key: 'workspace', icon: FolderOpen, label: t('rooms.workspace'), badge: roomDocs.length },
     { key: 'members', icon: Users, label: t('rooms.members') },
+    // 成本看板对房内所有可见角色开放（与预算用量接口的可见性一致）
+    { key: 'usage', icon: ChartNoAxesColumn, label: t('rooms.usage') },
     // 旁观批注仅议事模式开放；在席访客同样可见可写
     ...(isMeetingRoom
       ? [
@@ -1259,6 +1307,7 @@ export function RoomPage() {
             setPwManageError(null)
             setPwManageOpen(true)
           }}
+          onSearch={() => setSearchOpen(true)}
           onInvokePersona={(id) => void handleInvoke(id)}
           onAbort={() => void handleAbort()}
           onClose={() => void handleClose()}
@@ -1484,6 +1533,7 @@ export function RoomPage() {
               />
             ),
             comments: <CommentPanel comments={comments} />,
+            usage: <RoomUsagePanel roomId={roomId} open={rightTab === 'usage'} />,
             seats: (
               <SeatsPanel
                 members={personaMembers}
@@ -1583,6 +1633,15 @@ export function RoomPage() {
           onClose={() => setInviteOpen(false)}
         />
       ) : null}
+
+      {/* 房间内消息全文搜索 */}
+      <SearchPanel
+        roomId={room.id}
+        open={searchOpen}
+        onClose={() => setSearchOpen(false)}
+        resolveSender={resolveSearchSender}
+        onJump={(message) => void jumpToSearchHit(message)}
+      />
 
       {/* 房主设置/更换/清除房间入口口令 */}
       {isHost ? (

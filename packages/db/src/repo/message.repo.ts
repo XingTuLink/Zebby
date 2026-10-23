@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { and, asc, eq, inArray, ne, sql, type SQL } from 'drizzle-orm'
+import { MESSAGE_CONTEXT_RADIUS, MESSAGE_SEARCH_LIMIT_DEFAULT } from '@zebby/shared'
 import type { Db } from '../client.js'
-import { messages, messageRefs } from '../schema/index.js'
+import { messages, messageRefs, modelConfigs, personas } from '../schema/index.js'
 import type { MessagePatch, MessageRow, NewMessage } from './types.js'
-import { tokenizeForFts } from '../search.js'
+import { buildFtsMatch, tokenizeForFts } from '../search.js'
 import { rethrowConstraintError } from './errors.js'
 
 export interface NewMessageInput extends Omit<NewMessage, 'id' | 'createdAt'> {
@@ -16,8 +17,52 @@ export interface NewMessageInput extends Omit<NewMessage, 'id' | 'createdAt'> {
   searchText?: string | null
 }
 
+/** 房间用量总计（看板） */
+export interface UsageTotalsRow {
+  tokensIn: number
+  tokensOut: number
+  cost: number
+  /** 计入统计的发言条数 */
+  messages: number
+  estimatedMessages: number
+}
+
+/** 用量分组行（按分身/模型配置） */
+export interface UsageGroupRow {
+  key: string | null
+  name: string | null
+  tokensIn: number
+  tokensOut: number
+  cost: number
+  messages: number
+}
+
+/** 用量按天分组行 */
+export interface UsageDayRow {
+  /** 本地时区 YYYY-MM-DD */
+  date: string
+  tokensIn: number
+  tokensOut: number
+  cost: number
+  messages: number
+}
+
 /** 可执行参数化 SQL 的最小形状（库连接与事务对象均满足） */
 type SqlRunner = { run: (query: SQL) => unknown }
+
+/**
+ * 看板用量范围：已落账发言（done/aborted）中实际产生用量的条目；
+ * 真人/系统发言用量为 0，不进统计。
+ */
+function usageScope(roomId: string, sinceMs?: number): SQL | undefined {
+  return and(
+    eq(messages.roomId, roomId),
+    inArray(messages.status, ['done', 'aborted']),
+    // OR 必须整体加括号：and() 不会为内层 OR 自动补括号
+    sql`((${messages.tokensIn} + ${messages.tokensOut}) > 0 or ${messages.cost} > 0)`,
+    sinceMs !== undefined ? sql`${messages.createdAt} >= ${sinceMs}` : undefined,
+  )
+}
 
 /** FTS 先删后插；调用方必须已处于事务中 */
 function syncFts(
@@ -115,6 +160,91 @@ export class MessageRepository {
   }
 
   /**
+   * 房间内全文检索：FTS 按 rank 取命中 id，再取整行并还原相关度顺序。
+   * 与时间线读取面一致，status / comment 不进入结果。
+   */
+  search(roomId: string, query: string, limit = MESSAGE_SEARCH_LIMIT_DEFAULT): MessageRow[] {
+    const match = buildFtsMatch(query)
+    if (!match) return []
+    const ids = this.db.$client
+      .query(
+        `SELECT message_id AS messageId
+         FROM messages_fts
+         WHERE messages_fts MATCH ?1 AND room_id = ?2
+         ORDER BY rank
+         LIMIT ?3`,
+      )
+      .all(match, roomId, limit) as Array<{ messageId: string }>
+    if (ids.length === 0) return []
+    const rows = this.db
+      .select()
+      .from(messages)
+      .where(
+        and(
+          eq(messages.roomId, roomId),
+          inArray(
+            messages.id,
+            ids.map((row) => row.messageId),
+          ),
+          ne(messages.type, 'status'),
+          ne(messages.type, 'comment'),
+        ),
+      )
+      .all()
+    const byId = new Map(rows.map((row) => [row.id, row]))
+    return ids
+      .map((row) => byId.get(row.messageId))
+      .filter((row): row is MessageRow => row !== undefined)
+  }
+
+  /**
+   * 单条消息的上下文窗口：旧侧含目标消息共 radius + 1 条，新侧 radius 条，
+   * 按插入序正序返回；status / comment 不进入窗口。
+   */
+  listAround(
+    roomId: string,
+    messageId: string,
+    radius = MESSAGE_CONTEXT_RADIUS,
+  ): MessageRow[] {
+    const cursor = this.db
+      .select({ rowid: sql<number>`rowid` })
+      .from(messages)
+      .where(eq(messages.id, messageId))
+      .get()
+    if (!cursor) return []
+    const older = this.db
+      .select()
+      .from(messages)
+      .where(
+        and(
+          eq(messages.roomId, roomId),
+          ne(messages.type, 'status'),
+          ne(messages.type, 'comment'),
+          sql`rowid <= ${cursor.rowid}`,
+        ),
+      )
+      .orderBy(sql`rowid DESC`)
+      .limit(radius + 1)
+      .all()
+      .reverse()
+    const newer = this.db
+      .select()
+      .from(messages)
+      .where(
+        and(
+          eq(messages.roomId, roomId),
+          ne(messages.type, 'status'),
+          ne(messages.type, 'comment'),
+          sql`rowid > ${cursor.rowid}`,
+        ),
+      )
+      .orderBy(sql`rowid ASC`)
+      .limit(radius)
+      .all()
+    return [...older, ...newer]
+  }
+
+  /**
    * 房间已落账发言的 token/费用累计（streaming/failed 不计；真人发言用量为 0）。
    * aborted 计入：预算触顶中止的半截发言已被上游实际计费，硬顶必须把它算进去。
    */
@@ -129,6 +259,88 @@ export class MessageRepository {
       .where(and(eq(messages.roomId, roomId), inArray(messages.status, ['done', 'aborted'])))
       .get()
     return { tokensIn: row?.tokensIn ?? 0, tokensOut: row?.tokensOut ?? 0, cost: row?.cost ?? 0 }
+  }
+
+  /** 房间用量总计；sinceMs 缺省=全房累计，传入则只算该时刻之后 */
+  usageTotals(roomId: string, sinceMs?: number): UsageTotalsRow {
+    const row = this.db
+      .select({
+        tokensIn: sql<number>`coalesce(sum(${messages.tokensIn}), 0)`,
+        tokensOut: sql<number>`coalesce(sum(${messages.tokensOut}), 0)`,
+        cost: sql<number>`coalesce(sum(${messages.cost}), 0)`,
+        messages: sql<number>`count(*)`,
+        estimatedMessages: sql<number>`coalesce(sum(${messages.costEstimated}), 0)`,
+      })
+      .from(messages)
+      .where(usageScope(roomId, sinceMs))
+      .get()
+    return {
+      tokensIn: row?.tokensIn ?? 0,
+      tokensOut: row?.tokensOut ?? 0,
+      cost: row?.cost ?? 0,
+      messages: row?.messages ?? 0,
+      estimatedMessages: row?.estimatedMessages ?? 0,
+    }
+  }
+
+  /** 按分身聚合用量，费用降序；分身已删除时 name 为 null */
+  usageByPersona(roomId: string, sinceMs?: number): UsageGroupRow[] {
+    return this.db
+      .select({
+        key: messages.personaId,
+        name: personas.name,
+        tokensIn: sql<number>`coalesce(sum(${messages.tokensIn}), 0)`,
+        tokensOut: sql<number>`coalesce(sum(${messages.tokensOut}), 0)`,
+        cost: sql<number>`coalesce(sum(${messages.cost}), 0)`,
+        messages: sql<number>`count(*)`,
+      })
+      .from(messages)
+      .leftJoin(personas, eq(messages.personaId, personas.id))
+      .where(usageScope(roomId, sinceMs))
+      .groupBy(messages.personaId, personas.name)
+      .orderBy(
+        sql`sum(${messages.cost}) desc, sum(${messages.tokensIn} + ${messages.tokensOut}) desc`,
+      )
+      .all()
+  }
+
+  /** 按模型配置聚合用量，费用降序；配置已删除时 name 为 null */
+  usageByModel(roomId: string, sinceMs?: number): UsageGroupRow[] {
+    return this.db
+      .select({
+        key: messages.modelConfigId,
+        name: modelConfigs.name,
+        tokensIn: sql<number>`coalesce(sum(${messages.tokensIn}), 0)`,
+        tokensOut: sql<number>`coalesce(sum(${messages.tokensOut}), 0)`,
+        cost: sql<number>`coalesce(sum(${messages.cost}), 0)`,
+        messages: sql<number>`count(*)`,
+      })
+      .from(messages)
+      .leftJoin(modelConfigs, eq(messages.modelConfigId, modelConfigs.id))
+      .where(usageScope(roomId, sinceMs))
+      .groupBy(messages.modelConfigId, modelConfigs.name)
+      .orderBy(
+        sql`sum(${messages.cost}) desc, sum(${messages.tokensIn} + ${messages.tokensOut}) desc`,
+      )
+      .all()
+  }
+
+  /** 按本地日期聚合用量，日期升序；只返回有计费用的日期 */
+  usageByDay(roomId: string, sinceMs?: number): UsageDayRow[] {
+    const day = sql<string>`strftime('%Y-%m-%d', ${messages.createdAt} / 1000, 'unixepoch', 'localtime')`
+    return this.db
+      .select({
+        date: day,
+        tokensIn: sql<number>`coalesce(sum(${messages.tokensIn}), 0)`,
+        tokensOut: sql<number>`coalesce(sum(${messages.tokensOut}), 0)`,
+        cost: sql<number>`coalesce(sum(${messages.cost}), 0)`,
+        messages: sql<number>`count(*)`,
+      })
+      .from(messages)
+      .where(usageScope(roomId, sinceMs))
+      .groupBy(day)
+      .orderBy(day)
+      .all()
   }
 
   /** 线程全部回复（按插入序）；上限内一次取齐 */

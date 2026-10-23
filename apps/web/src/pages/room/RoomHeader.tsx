@@ -1,6 +1,6 @@
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { ArrowLeft, Building2, CircleStop, Hand, Lock, UserPlus, Users } from 'lucide-react'
+import { ArrowLeft, Building2, CircleStop, Hand, Lock, Search, UserPlus, Users } from 'lucide-react'
 import type { Persona, RoomMemberDto } from '@zebby/shared'
 import { Avatar } from '../../components/Avatar.js'
 import { MinutesExportLinks } from '../../components/MinutesExport.js'
@@ -49,6 +49,8 @@ export interface RoomHeaderProps {
   onAbort: () => void
   onClose: () => void
   onManagePassword: () => void
+  /** 打开房间内消息搜索 */
+  onSearch: () => void
 }
 
 export function RoomHeader({
@@ -72,6 +74,7 @@ export function RoomHeader({
   onAbort,
   onClose,
   onManagePassword,
+  onSearch,
 }: RoomHeaderProps) {
   const { t } = useTranslation()
 
@@ -155,6 +158,10 @@ export function RoomHeader({
         </div>
         {/* 窄屏：操作按钮整行横向滚动，避免把标题区挤扁 */}
         <div className="flex w-full items-center gap-1.5 overflow-x-auto pb-0.5 sm:w-auto sm:overflow-visible [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        <Button variant="ghost" onClick={onSearch} className="shrink-0">
+          <Search size={15} strokeWidth={1.5} />
+          {t('rooms.searchOpen')}
+        </Button>
         {canExport ? (
           <span className="shrink-0">
             <MinutesExportLinks roomId={roomId} compact />

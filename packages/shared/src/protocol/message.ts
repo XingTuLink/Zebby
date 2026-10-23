@@ -210,6 +210,46 @@ export const messagePageSchema = z.object({
 })
 export type MessagePage = z.infer<typeof messagePageSchema>
 
+/* ------------------------------- 全文搜索 ------------------------------- */
+
+/** 搜索关键词上限（字符） */
+export const MESSAGE_SEARCH_QUERY_MAX = 200
+/** 搜索命中条数默认值 */
+export const MESSAGE_SEARCH_LIMIT_DEFAULT = 30
+/** 搜索命中条数上限 */
+export const MESSAGE_SEARCH_LIMIT_MAX = 50
+/** 上下文窗口：命中消息前后各取多少条 */
+export const MESSAGE_CONTEXT_RADIUS = 20
+
+/** GET /api/rooms/:id/search 查询参数 */
+export const messageSearchQuerySchema = z
+  .object({
+    q: z.string().trim().min(1).max(MESSAGE_SEARCH_QUERY_MAX),
+    limit: z.coerce.number().int().min(1).max(MESSAGE_SEARCH_LIMIT_MAX).optional(),
+  })
+  .strict()
+export type MessageSearchQuery = z.infer<typeof messageSearchQuerySchema>
+
+/** 单条命中：消息本体 + 服务端截取的纯文本片段 */
+export const messageSearchHitSchema = z
+  .object({
+    message: messageDtoSchema,
+    snippet: z.string(),
+  })
+  .strict()
+export type MessageSearchHitDto = z.infer<typeof messageSearchHitSchema>
+
+export const messageSearchResponseSchema = z
+  .object({ hits: z.array(messageSearchHitSchema) })
+  .strict()
+export type MessageSearchResponse = z.infer<typeof messageSearchResponseSchema>
+
+/** 命中消息的上下文窗口（按插入序正序） */
+export const messageContextResponseSchema = z
+  .object({ messages: z.array(messageDtoSchema) })
+  .strict()
+export type MessageContextResponse = z.infer<typeof messageContextResponseSchema>
+
 /* --------------------------------- 线程 --------------------------------- */
 
 /** 线程浮层数据：根消息 + 全部回复（按插入序） */

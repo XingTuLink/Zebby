@@ -42,7 +42,9 @@ import type {
   McpServerListResponse,
   McpServerPatchInput,
   MessageDto,
+  MessageContextResponse,
   MessagePage,
+  MessageSearchResponse,
   ModelConfig,
   ModelConfigCreate,
   ModelConfigPatch,
@@ -66,6 +68,7 @@ import type {
   RoomDocUploadResponse,
   RoomMemberDto,
   RoomList,
+  RoomUsageResponse,
   EmbeddingConfig,
   EmbeddingConfigCreate,
   EmbeddingConfigPatchInput,
@@ -424,6 +427,11 @@ export const api = {
     }),
   getCloseCriteria: (roomId: string) =>
     request<CloseCriteriaState>(`/api/rooms/${roomId}/close-criteria`),
+  /** 房间成本看板：全房累计 + 时间窗聚合 + 预算余量 */
+  getRoomUsage: (roomId: string, days?: number) =>
+    request<RoomUsageResponse>(
+      `/api/rooms/${roomId}/usage${days ? `?days=${days}` : ''}`,
+    ),
 
   listInviteLinks: (roomId: string) =>
     request<InviteLinkList>(`/api/rooms/${roomId}/invite-links`),
@@ -449,6 +457,16 @@ export const api = {
   listMessages: (roomId: string, before?: string) =>
     request<MessagePage>(
       `/api/rooms/${roomId}/messages${before ? `?before=${encodeURIComponent(before)}` : ''}`,
+    ),
+  /** 房间内全文搜索：结果按相关度排序 */
+  searchMessages: (roomId: string, q: string, limit?: number) =>
+    request<MessageSearchResponse>(
+      `/api/rooms/${roomId}/search?q=${encodeURIComponent(q)}${limit ? `&limit=${limit}` : ''}`,
+    ),
+  /** 命中消息的上下文窗口，用于补齐时间线 */
+  getMessageContext: (roomId: string, messageId: string) =>
+    request<MessageContextResponse>(
+      `/api/rooms/${roomId}/messages/${messageId}/context`,
     ),
   postMessage: (
     roomId: string,

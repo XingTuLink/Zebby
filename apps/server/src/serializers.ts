@@ -418,6 +418,42 @@ export function toMessageDto(row: MessageRow): MessageDto {
   }
 }
 
+/** 载荷中的正文：工具记录、纯状态行没有可展示文本 */
+function payloadTextOf(payload: MessagePayload): string | null {
+  return 'text' in payload ? payload.text : null
+}
+
+/**
+ * 搜索命中片段：空白折叠后围绕首个命中词截取，越界补省略号。
+ * 仅输出纯文本，不插入任何高亮标记。
+ */
+export function messageSearchSnippet(
+  message: MessageDto,
+  query: string,
+  radius = 40,
+): string {
+  const raw = payloadTextOf(message.payload)
+  if (!raw) return ''
+  const text = raw.replace(/\s+/g, ' ').trim()
+  if (!text) return ''
+  const lower = text.toLowerCase()
+  let at = -1
+  let termLength = 0
+  for (const term of query.trim().split(/\s+/).filter(Boolean)) {
+    const idx = lower.indexOf(term.toLowerCase())
+    if (idx !== -1 && (at === -1 || idx < at)) {
+      at = idx
+      termLength = term.length
+    }
+  }
+  if (at === -1) {
+    return text.length <= radius * 2 ? text : `${text.slice(0, radius * 2)}…`
+  }
+  const start = Math.max(0, at - radius)
+  const end = Math.min(text.length, at + termLength + radius)
+  return `${start > 0 ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}`
+}
+
 /* -------------------------------- 邀请链接 -------------------------------- */
 
 /** 链接状态：撤销 > 已用 > 过期 > 生效（按此优先级判定） */

@@ -19,7 +19,11 @@ import { asAuthedApp, seedAccountSession } from './helpers/auth.js'
 let opened: OpenedDatabase | null = null
 let dbPath = ''
 
-function setup(): { app: ReturnType<typeof createApp>; raw: OpenedDatabase['raw'] } {
+function setup(): {
+  app: ReturnType<typeof createApp>
+  raw: OpenedDatabase['raw']
+  repos: ReturnType<typeof createRepositories>
+} {
   dbPath = join(tmpdir(), `zebby-rooms-${randomUUID()}.db`)
   opened = openDatabase({ path: dbPath })
   const repos = createRepositories(opened.db)
@@ -34,7 +38,7 @@ function setup(): { app: ReturnType<typeof createApp>; raw: OpenedDatabase['raw'
     summarizer,
   })
   ensureDefaults(repos)
-  return { app: asAuthedApp(app, seedAccountSession(repos)), raw: opened.raw }
+  return { app: asAuthedApp(app, seedAccountSession(repos)), raw: opened.raw, repos }
 }
 
 afterEach(() => {
@@ -71,6 +75,45 @@ async function createPersona(
   })
   const persona: any = await pRes.json()
   return { personaId: persona.id as string }
+}
+
+interface SeedUsageOptions {
+  createdAt: number
+  tokensIn: number
+  tokensOut: number
+  cost: number
+  /** null = 停在 streaming，不落账 */
+  status?: 'done' | 'aborted' | null
+  estimated?: boolean
+}
+
+/** 直接落一条带用量的分身发言，供成本看板断言使用 */
+function seedUsage(
+  repos: ReturnType<typeof createRepositories>,
+  roomId: string,
+  personaId: string,
+  modelConfigId: string,
+  opts: SeedUsageOptions,
+) {
+  const row = repos.messages.create({
+    roomId,
+    senderKind: 'persona',
+    senderId: personaId,
+    personaId,
+    modelConfigId,
+    type: 'text',
+    payloadJson: JSON.stringify({ type: 'text', text: 'usage' }),
+    status: 'streaming',
+    createdAt: new Date(opts.createdAt),
+  })
+  if (opts.status === null) return row
+  return repos.messages.finish(row.id, {
+    status: opts.status ?? 'done',
+    tokensIn: opts.tokensIn,
+    tokensOut: opts.tokensOut,
+    cost: opts.cost,
+    ...(opts.estimated ? { costEstimated: true } : {}),
+  })
 }
 
 describe('房间 REST', () => {
@@ -379,6 +422,247 @@ describe('房间消息 REST', () => {
     const roomId = await createRoom(app, '校验')
     expect((await postMessage(app, roomId, '   ')).status).toBe(400)
     expect((await postMessage(app, roomId, 'x'.repeat(20_001))).status).toBe(400)
+  })
+})
+
+describe('房间消息搜索 REST', () => {
+  test('中文关键词命中并返回含关键词的片段', async () => {
+    const { app } = setup()
+    const roomId = await createRoom(app, '搜索室')
+    const hit: any = await (await postMessage(app, roomId, '这个方案的延迟需要再评审一次')).json()
+    await postMessage(app, roomId, '部署流程与回滚策略')
+
+    const res = await app.request(`/api/rooms/${roomId}/search?q=${encodeURIComponent('评审')}`)
+    expect(res.status).toBe(200)
+    const body: any = await res.json()
+    expect(body.hits).toHaveLength(1)
+    expect(body.hits[0].message.id).toBe(hit.id)
+    expect(body.hits[0].message.payload.text).toContain('评审')
+    expect(body.hits[0].snippet).toContain('评审')
+  })
+
+  test('仅返回本房间命中', async () => {
+    const { app } = setup()
+    const roomA = await createRoom(app, 'A 室')
+    const roomB = await createRoom(app, 'B 室')
+    const inA: any = await (await postMessage(app, roomA, 'A 室的珊瑚话题')).json()
+    await postMessage(app, roomB, 'B 室的珊瑚话题')
+
+    const body: any = await (
+      await app.request(`/api/rooms/${roomA}/search?q=${encodeURIComponent('珊瑚')}`)
+    ).json()
+    expect(body.hits).toHaveLength(1)
+    expect(body.hits[0].message.id).toBe(inA.id)
+  })
+
+  test('空/超长/越界参数 → 400；未知房间 → 404', async () => {
+    const { app } = setup()
+    const roomId = await createRoom(app, '搜索校验')
+    const base = `/api/rooms/${roomId}/search`
+    expect((await app.request(base)).status).toBe(400)
+    expect((await app.request(`${base}?q=%20%20`)).status).toBe(400)
+    expect((await app.request(`${base}?q=${'x'.repeat(201)}`)).status).toBe(400)
+    expect((await app.request(`${base}?q=ok&limit=0`)).status).toBe(400)
+    expect((await app.request('/api/rooms/nope/search?q=ok')).status).toBe(404)
+  })
+
+  test('上下文窗口包含目标消息并按插入序正序返回', async () => {
+    const { app } = setup()
+    const roomId = await createRoom(app, '上下文室')
+    const ids: string[] = []
+    for (const text of ['第一句', '第二句', '第三句', '第四句', '第五句']) {
+      const row: any = await (await postMessage(app, roomId, text)).json()
+      ids.push(row.id)
+    }
+
+    const res = await app.request(`/api/rooms/${roomId}/messages/${ids[2]}/context`)
+    expect(res.status).toBe(200)
+    const body: any = await res.json()
+    expect(body.messages.map((m: any) => m.id)).toEqual(ids)
+
+    const roomB = await createRoom(app, '别室')
+    expect(
+      (await app.request(`/api/rooms/${roomB}/messages/${ids[2]}/context`)).status,
+    ).toBe(404)
+    expect((await app.request(`/api/rooms/${roomId}/messages/nope/context`)).status).toBe(404)
+  })
+})
+
+describe('房间成本看板 REST', () => {
+  test('空房间：零用量、未设预算', async () => {
+    const { app } = setup()
+    const roomId = await createRoom(app, '空看板')
+
+    const body: any = await (await app.request(`/api/rooms/${roomId}/usage`)).json()
+    expect(body.windowDays).toBe(30)
+    expect(body.overall).toEqual({
+      tokensIn: 0,
+      tokensOut: 0,
+      cost: 0,
+      messages: 0,
+      estimatedMessages: 0,
+    })
+    expect(body.window.messages).toBe(0)
+    expect(body.byPersona).toEqual([])
+    expect(body.byModel).toEqual([])
+    expect(body.byDay).toEqual([])
+    expect(body.budget).toEqual({
+      budgetTokens: null,
+      budgetCost: null,
+      tokensRemaining: null,
+      costRemaining: null,
+    })
+
+    await patchRoom(app, roomId, { budgetTokens: 1000, budgetCost: 1 })
+    const funded: any = await (await app.request(`/api/rooms/${roomId}/usage`)).json()
+    expect(funded.budget.tokensRemaining).toBe(1000)
+    expect(funded.budget.costRemaining).toBe(1)
+  })
+
+  test('只算 done/aborted 的计费发言，按分身/模型/天分组', async () => {
+    const { app, repos } = setup()
+    const roomId = await createRoom(app, '看板聚合')
+    const a = await createPersona(app, '甲')
+    const b = await createPersona(app, '乙')
+    const pa = repos.personas.get(a.personaId)!
+    const pb = repos.personas.get(b.personaId)!
+    const now = Date.now()
+
+    seedUsage(repos, roomId, pa.id, pa.modelConfigId, {
+      createdAt: now,
+      tokensIn: 50,
+      tokensOut: 20,
+      cost: 0.004,
+    })
+    seedUsage(repos, roomId, pa.id, pa.modelConfigId, {
+      createdAt: now,
+      tokensIn: 10,
+      tokensOut: 10,
+      cost: 0.001,
+    })
+    seedUsage(repos, roomId, pb.id, pb.modelConfigId, {
+      createdAt: now - 86_400_000,
+      tokensIn: 20,
+      tokensOut: 20,
+      cost: 0.008,
+      status: 'aborted',
+    })
+    // 流式未落账：不应进入任何统计
+    seedUsage(repos, roomId, pb.id, pb.modelConfigId, {
+      createdAt: now,
+      tokensIn: 999,
+      tokensOut: 999,
+      cost: 9,
+      status: null,
+    })
+
+    const res = await app.request(`/api/rooms/${roomId}/usage`)
+    expect(res.status).toBe(200)
+    const body: any = await res.json()
+    expect(body.windowDays).toBe(30)
+    expect(body.overall.tokensIn).toBe(80)
+    expect(body.overall.tokensOut).toBe(50)
+    expect(body.overall.cost).toBeCloseTo(0.013)
+    expect(body.overall.messages).toBe(3)
+    expect(body.window).toEqual(body.overall)
+
+    expect(body.byPersona).toHaveLength(2)
+    expect(body.byPersona[0]).toMatchObject({
+      key: pb.id,
+      name: '乙',
+      tokensIn: 20,
+      tokensOut: 20,
+      cost: 0.008,
+      messages: 1,
+    })
+    expect(body.byPersona[1]).toMatchObject({ key: pa.id, name: '甲', tokensIn: 60, messages: 2 })
+    expect(body.byPersona[1].cost).toBeCloseTo(0.005)
+
+    expect(body.byModel).toHaveLength(2)
+    expect(body.byModel[0].key).toBe(pb.modelConfigId)
+
+    expect(body.byDay).toHaveLength(2)
+    const dayTotals = body.byDay.reduce(
+      (acc: { tokensIn: number; cost: number }, day: any) => ({
+        tokensIn: acc.tokensIn + day.tokensIn,
+        cost: acc.cost + day.cost,
+      }),
+      { tokensIn: 0, cost: 0 },
+    )
+    expect(dayTotals.tokensIn).toBe(80)
+    expect(dayTotals.cost).toBeCloseTo(0.013)
+    expect(body.byDay[0].date < body.byDay[1].date).toBe(true)
+
+    const explicit: any = await (await app.request(`/api/rooms/${roomId}/usage?days=30`)).json()
+    expect(explicit.window).toEqual(body.window)
+  })
+
+  test('时间窗只影响 window 与分组，不影响全房累计', async () => {
+    const { app, repos } = setup()
+    const roomId = await createRoom(app, '看板窗口')
+    const p = await createPersona(app, '窗')
+    const persona = repos.personas.get(p.personaId)!
+    seedUsage(repos, roomId, persona.id, persona.modelConfigId, {
+      createdAt: Date.now() - 40 * 86_400_000,
+      tokensIn: 5,
+      tokensOut: 5,
+      cost: 0.01,
+    })
+
+    const week: any = await (await app.request(`/api/rooms/${roomId}/usage?days=7`)).json()
+    expect(week.overall.messages).toBe(1)
+    expect(week.window.messages).toBe(0)
+    expect(week.byPersona).toEqual([])
+
+    const quarter: any = await (await app.request(`/api/rooms/${roomId}/usage?days=90`)).json()
+    expect(quarter.window.messages).toBe(1)
+    expect(quarter.byPersona).toHaveLength(1)
+  })
+
+  test('预算触顶：余量取 0 不为负', async () => {
+    const { app, repos } = setup()
+    const roomId = await createRoom(app, '看板预算')
+    const p = await createPersona(app, '顶')
+    const persona = repos.personas.get(p.personaId)!
+    await patchRoom(app, roomId, { budgetTokens: 10, budgetCost: 0.001 })
+    seedUsage(repos, roomId, persona.id, persona.modelConfigId, {
+      createdAt: Date.now(),
+      tokensIn: 20,
+      tokensOut: 20,
+      cost: 0.01,
+    })
+
+    const body: any = await (await app.request(`/api/rooms/${roomId}/usage`)).json()
+    expect(body.budget.tokensRemaining).toBe(0)
+    expect(body.budget.costRemaining).toBe(0)
+  })
+
+  test('非法时间窗 → 400；未知房间 → 404', async () => {
+    const { app } = setup()
+    const roomId = await createRoom(app, '看板校验')
+    const base = `/api/rooms/${roomId}/usage`
+    expect((await app.request(`${base}?days=0`)).status).toBe(400)
+    expect((await app.request(`${base}?days=366`)).status).toBe(400)
+    expect((await app.request(`${base}?days=abc`)).status).toBe(400)
+    expect((await app.request('/api/rooms/nope/usage')).status).toBe(404)
+  })
+
+  test('预估费用条数单独披露', async () => {
+    const { app, repos } = setup()
+    const roomId = await createRoom(app, '看板估算')
+    const p = await createPersona(app, '估')
+    const persona = repos.personas.get(p.personaId)!
+    seedUsage(repos, roomId, persona.id, persona.modelConfigId, {
+      createdAt: Date.now(),
+      tokensIn: 3,
+      tokensOut: 2,
+      cost: 0.0001,
+      estimated: true,
+    })
+
+    const body: any = await (await app.request(`/api/rooms/${roomId}/usage`)).json()
+    expect(body.overall.messages).toBe(1)
+    expect(body.overall.estimatedMessages).toBe(1)
   })
 })
 
