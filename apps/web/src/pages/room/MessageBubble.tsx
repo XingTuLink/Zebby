@@ -85,6 +85,8 @@ export function MessageBubble({
   const [profileAnchor, setProfileAnchor] = useState<HTMLButtonElement | null>(null)
   /** 右键菜单光标位置；非空时开窗 */
   const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null)
+  /** 超长正文折叠状态；流式输出期间不折叠 */
+  const [bodyExpanded, setBodyExpanded] = useState(false)
   const quotable =
     canAct &&
     onQuote &&
@@ -95,6 +97,8 @@ export function MessageBubble({
   const copyText =
     message.payload.type === 'text' || message.payload.type === 'quote' ? message.payload.text : null
   const { copied, copy } = useCopyAction(copyText)
+  const bodyCollapsible =
+    copyText !== null && message.status !== 'streaming' && copyText.length > 600
 
   /** 点击即播放花/茄动效并送出（连点连送，无数量限制） */
   const handleReactionClick = (kind: ReactionKind) => (ev: ReactMouseEvent<HTMLButtonElement>) => {
@@ -276,7 +280,23 @@ export function MessageBubble({
             />
           ) : null}
           {message.payload.type === 'text' || message.payload.type === 'quote' ? (
-            <Markdown text={message.payload.text} onCite={onCite} />
+            <div className={cn(bodyCollapsible && !bodyExpanded && 'max-h-60 overflow-hidden')}>
+              <Markdown text={message.payload.text} onCite={onCite} />
+            </div>
+          ) : null}
+          {bodyCollapsible ? (
+            <button
+              type="button"
+              onClick={() => setBodyExpanded((v) => !v)}
+              className="mt-1 flex items-center gap-0.5 text-[11px] text-accent transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              <ChevronDown
+                size={11}
+                strokeWidth={1.8}
+                className={cn('transition-transform', bodyExpanded && 'rotate-180')}
+              />
+              {bodyExpanded ? t('rooms.collapseText') : t('rooms.expandText')}
+            </button>
           ) : null}
           {message.payload.type === 'quote' && message.payload.refs.length > 0 ? (
             <QuoteCards

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { ChartNoAxesColumn, FileSignature, FolderOpen, ListTodo, MessageSquarePlus, MessagesSquare, ScrollText, SlidersHorizontal, UserCog, Users } from 'lucide-react'
+import { ChartNoAxesColumn, ChevronDown, FileSignature, Filter, FolderOpen, ListTodo, MessageSquarePlus, MessagesSquare, ScrollText, SlidersHorizontal, UserCog, Users } from 'lucide-react'
 import type {
   BoardItemDto,
   DecisionDto,
@@ -20,7 +20,7 @@ import { hasPermission, useAuthStatus, AUTH_QUERY_KEY } from '../lib/auth.js'
 import { playNotificationSound, unlockNotificationSound } from '../lib/notify-sound.js'
 import type { HumanRefMeta } from '../components/QuoteCard.js'
 import { InviteLinksDialog } from '../components/InviteLinksDialog.js'
-import { Button, EmptyState, Modal } from '../components/ui.js'
+import { Button, EmptyState, Modal, Select } from '../components/ui.js'
 import { BoardPanel } from './room/BoardPanel.js'
 import { CommentDialog } from './room/CommentDialog.js'
 import { CommentPanel } from './room/CommentPanel.js'
@@ -354,16 +354,32 @@ export function RoomPage() {
   const timelineRef = useRef<HTMLDivElement>(null)
   const threadScrollRef = useRef<HTMLDivElement>(null)
   const timeline = useMemo(() => messages.filter((m) => !m.threadRootId), [messages])
+  /** 时间线发送者筛选：all=全部，personas=全部分身，humans=真人，其余值=分身 id */
+  const [senderFilter, setSenderFilter] = useState<string>('all')
+  /** 用户向上翻历史时新到达的消息数；贴底时为 0 */
+  const [unseenCount, setUnseenCount] = useState(0)
+  /** 是否贴底：贴底才自动跟随新内容，翻历史时不打扰 */
+  const atBottomRef = useRef(true)
+  const filteringTimeline = senderFilter !== 'all'
+  const filteredTimeline = useMemo(() => {
+    if (!filteringTimeline) return timeline
+    return timeline.filter((m) => {
+      if (m.senderKind === 'system') return false
+      if (senderFilter === 'personas') return m.senderKind === 'persona'
+      if (senderFilter === 'humans') return m.senderKind === 'human'
+      return m.personaId === senderFilter
+    })
+  }, [timeline, senderFilter, filteringTimeline])
   /**
    * 工具调用链：以发起调用的分身正文为根，把工具记录消息与续答正文归到同一条链，
    * 时间线上只保留根气泡，链内片段嵌入气泡展示。
    */
   const messageChains = useMemo(() => {
-    const byId = new Map(timeline.map((m) => [m.id, m]))
+    const byId = new Map(filteredTimeline.map((m) => [m.id, m]))
     const chainOf = new Map<string, { root: MessageDto; parts: MessageDto[] }>()
     /** 分身 id → 等待续答的链（工具刚执行完） */
     const pending = new Map<string, { root: MessageDto; parts: MessageDto[] }>()
-    for (const m of timeline) {
+    for (const m of filteredTimeline) {
       if (m.type === 'tool' && m.payload.type === 'tool') {
         const parent = byId.get(m.payload.parentMessageId)
         // 只有挂在可见分身正文下的工具记录才并入气泡；父消息被静默隐藏时单独展示
@@ -398,8 +414,8 @@ export function RoomPage() {
       if (m.personaId) pending.delete(m.personaId)
     }
     return chainOf
-  }, [timeline])
-  const lastTimeline = timeline[timeline.length - 1]
+  }, [filteredTimeline])
+  const lastTimeline = filteredTimeline[filteredTimeline.length - 1]
   /** 证据卡默认收起；点正文角标时自动展开并定位 */
   const [expandedEvidences, setExpandedEvidences] = useState<Set<string>>(new Set())
   const [evidenceFocus, setEvidenceFocus] = useState<{ id: string; index: number } | null>(null)
@@ -427,21 +443,30 @@ export function RoomPage() {
   const timelineItems = useMemo(() => {
     const items: Array<{ at: number; key: string; node: TimelineNode }> = [
       // 链内片段（工具记录、续答）不单独上时间线，随根气泡一起渲染
-      ...timeline
+      ...filteredTimeline
         .filter((m) => {
           const chain = messageChains.get(m.id)
           return !chain || chain.root.id === m.id
         })
         .map((m) => ({ at: m.createdAt, key: `m-${m.id}`, node: { kind: 'msg' as const, msg: m } })),
-      ...notices.map((n) => ({ at: n.at, key: `n-${n.key}`, node: { kind: 'notice' as const, notice: n } })),
-      ...evidences.map((e) => ({
-        at: (messageById.get(e.triggerMessageId)?.createdAt ?? e.createdAt) + 1,
-        key: `e-${e.id}`,
-        node: { kind: 'evidence' as const, evidence: e },
-      })),
+      // 筛选时不混入成员进出、证据卡，避免与「只看某分身」的语义打架
+      ...(filteringTimeline
+        ? []
+        : notices.map((n) => ({
+            at: n.at,
+            key: `n-${n.key}`,
+            node: { kind: 'notice' as const, notice: n },
+          }))),
+      ...(filteringTimeline
+        ? []
+        : evidences.map((e) => ({
+            at: (messageById.get(e.triggerMessageId)?.createdAt ?? e.createdAt) + 1,
+            key: `e-${e.id}`,
+            node: { kind: 'evidence' as const, evidence: e },
+          }))),
     ]
     return items.sort((a, b) => a.at - b.at || (a.key < b.key ? -1 : 1))
-  }, [timeline, notices, evidences, messageById, messageChains])
+  }, [filteredTimeline, notices, evidences, messageById, messageChains, filteringTimeline])
 
   /** 一条分身发言对应的证据卡：触发消息不晚于该发言的最近一张 */
   const evidenceForMessage = useCallback(
@@ -457,7 +482,8 @@ export function RoomPage() {
   )
   useEffect(() => {
     const el = timelineRef.current
-    if (el) el.scrollTop = el.scrollHeight
+    if (!el || !atBottomRef.current) return
+    el.scrollTop = el.scrollHeight
   }, [
     lastTimeline?.id,
     (lastTimeline as { payload?: { text?: string } } | undefined)?.payload?.text,
@@ -465,6 +491,36 @@ export function RoomPage() {
     notices.length,
     chainTypingPersonaId,
   ])
+
+  /** 切换筛选后回到最新，避免停在旧位置 */
+  useEffect(() => {
+    atBottomRef.current = true
+    setUnseenCount(0)
+    const el = timelineRef.current
+    if (el) el.scrollTop = el.scrollHeight
+  }, [senderFilter])
+
+  /** 翻历史时新根消息只累计提示，不抢滚动 */
+  useEffect(() => {
+    if (!lastTimeline || atBottomRef.current) return
+    setUnseenCount((n) => n + 1)
+  }, [lastTimeline?.id])
+
+  const handleTimelineScroll = useCallback(() => {
+    const el = timelineRef.current
+    if (!el) return
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 48
+    atBottomRef.current = atBottom
+    if (atBottom) setUnseenCount(0)
+  }, [])
+
+  const scrollToLatest = useCallback(() => {
+    const el = timelineRef.current
+    if (!el) return
+    atBottomRef.current = true
+    setUnseenCount(0)
+    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+  }, [])
 
   const flashError = useCallback((key: string) => setError(t(key)), [t])
   useEffect(() => {
@@ -511,6 +567,10 @@ export function RoomPage() {
     (targetId: string) => {
       const target = messageById.get(targetId)
       if (!target) return // 不在已加载范围：静默
+      // 目标被当前筛选隐藏时先放开筛选，否则点击引用/搜索命中会看不到人
+      if (filteringTimeline && !filteredTimeline.some((m) => m.id === targetId)) {
+        setSenderFilter('all')
+      }
       setHighlightId(targetId)
       if (target.threadRootId) {
         void openThread(target.threadRootId, targetId)
@@ -522,7 +582,7 @@ export function RoomPage() {
         2000,
       )
     },
-    [messageById, openThread, scrollMessageIntoView],
+    [messageById, openThread, scrollMessageIntoView, filteringTimeline, filteredTimeline],
   )
 
   /** 搜索结果发送者展示：优先复用消息解析，缺失时按成员/分身档案兜底 */
@@ -1314,10 +1374,46 @@ export function RoomPage() {
         />
         <QueueBar speakNames={speakNames} handEntries={handEntries} />
 
+        {/* 时间线筛选：按发送者类型或具体分身收窄 */}
+        {timeline.length > 0 ? (
+          <div className="flex items-center gap-2 border-b border-line px-3 py-1.5 sm:px-6">
+            <Filter size={12} strokeWidth={1.6} className="shrink-0 text-tertiary" />
+            <Select
+              value={senderFilter}
+              onChange={(e) => setSenderFilter(e.target.value)}
+              aria-label={t('rooms.senderFilter')}
+              className="h-7 w-40 shrink-0 rounded-pill bg-muted px-2.5 py-0 text-[12px] text-secondary hover:bg-surface"
+            >
+              <option value="all">{t('rooms.senderFilterAll')}</option>
+              <option value="personas">{t('rooms.senderFilterPersonas')}</option>
+              <option value="humans">{t('rooms.senderFilterHumans')}</option>
+              {personaMembers.map((member) =>
+                member.personaId ? (
+                  <option key={member.personaId} value={member.personaId}>
+                    {member.displayName || personaById.get(member.personaId)?.name || member.personaId}
+                  </option>
+                ) : null,
+              )}
+            </Select>
+            {filteringTimeline ? (
+              <span className="text-[11px] tabular-nums text-tertiary">
+                {t('rooms.senderFilterCount', { count: filteredTimeline.length })}
+              </span>
+            ) : null}
+          </div>
+        ) : null}
+
         {/* 时间线（线程回复收拢，只显示根消息） */}
-        <div ref={timelineRef} className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-3 py-4 sm:px-6 sm:py-5">
+        <div
+          ref={timelineRef}
+          onScroll={handleTimelineScroll}
+          className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-3 py-4 sm:px-6 sm:py-5"
+        >
           {timelineItems.length === 0 ? (
-            <EmptyState icon={<MessagesSquare size={30} strokeWidth={1.25} />} text={t('rooms.timelineEmpty')} />
+            <EmptyState
+              icon={<MessagesSquare size={30} strokeWidth={1.25} />}
+              text={filteringTimeline ? t('rooms.senderFilterEmpty') : t('rooms.timelineEmpty')}
+            />
           ) : (
             <div className="mx-auto flex max-w-3xl flex-col gap-4">
               {timelineItems.map((item) => {
@@ -1405,6 +1501,19 @@ export function RoomPage() {
           {chainTyping ? (
             <div className="mx-auto mt-4 max-w-3xl">
               <ChainTypingRow name={chainTyping.name} avatarRef={chainTyping.avatarRef} />
+            </div>
+          ) : null}
+          {/* 翻历史时新消息不抢滚动，给一个回到底部的入口 */}
+          {unseenCount > 0 ? (
+            <div className="sticky bottom-2 z-10 flex justify-center">
+              <button
+                type="button"
+                onClick={scrollToLatest}
+                className="flex items-center gap-1 rounded-pill border border-line bg-surface px-3 py-1 text-[12px] text-accent shadow-card transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                <ChevronDown size={13} strokeWidth={1.8} />
+                {t('rooms.unreadJump', { count: unseenCount })}
+              </button>
             </div>
           ) : null}
         </div>
