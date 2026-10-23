@@ -486,6 +486,12 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ pinned }),
     }),
+  /** 旁观批注：仅议事模式；返回落库后的批注消息 */
+  postComment: (roomId: string, text: string) =>
+    request<MessageDto>(`/api/rooms/${roomId}/comments`, {
+      method: 'POST',
+      body: JSON.stringify({ text }),
+    }),
   getThread: (roomId: string, rootId: string) =>
     request<ThreadResponse>(`/api/rooms/${roomId}/threads/${encodeURIComponent(rootId)}`),
   invoke: (roomId: string, input: InvokeRequest) =>

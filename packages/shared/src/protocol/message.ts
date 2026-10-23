@@ -3,6 +3,8 @@ import { messageStatusSchema, messageTypeSchema, senderKindSchema } from './enum
 
 /** 房间域长度约束（前后端共用） */
 export const MESSAGE_TEXT_MAX = 20_000
+/** 旁观批注正文上限：旁注要短，避免变成第二战场 */
+export const COMMENT_TEXT_MAX = 2_000
 const EXCERPT_MAX = 500
 export const HISTORY_LIMIT_DEFAULT = 50
 export const HISTORY_LIMIT_MAX = 100
@@ -118,6 +120,14 @@ export const messagePayloadSchema = z.discriminatedUnion('type', [
       calls: z.array(toolCallRecordSchema),
     })
     .strict(),
+  // 旁观批注：作者名由服务端按席位/账号补齐，客户端不能自报
+  z
+    .object({
+      type: z.literal('comment'),
+      text: z.string(),
+      authorName: z.string(),
+    })
+    .strict(),
 ])
 export type MessagePayload = z.infer<typeof messagePayloadSchema>
 
@@ -173,6 +183,14 @@ export type MessageCreate = z.infer<typeof messageCreateSchema>
 /** 钉住/取消钉住请求体 */
 export const messagePinRequestSchema = z.object({ pinned: z.boolean() }).strict()
 export type MessagePinRequest = z.infer<typeof messagePinRequestSchema>
+
+/* -------------------------------- 旁观批注 -------------------------------- */
+
+/** POST /api/rooms/:id/comments 入参：只收正文，作者名由服务端按身份补齐 */
+export const commentCreateSchema = z
+  .object({ text: z.string().trim().min(1).max(COMMENT_TEXT_MAX) })
+  .strict()
+export type CommentCreate = z.infer<typeof commentCreateSchema>
 
 /* ------------------------------ 历史游标分页 ------------------------------ */
 

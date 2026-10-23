@@ -42,6 +42,8 @@ export interface WSData {
 const RING_CAP = 200
 /** snapshot 携带的历史消息条数 */
 const SNAPSHOT_LIMIT = 50
+/** snapshot 携带的旁观批注条数 */
+const SNAPSHOT_COMMENT_LIMIT = 50
 /** 20 秒一次协议层 ping；连接死亡由下一次发送失败/对端关闭收敛 */
 const PING_INTERVAL_MS = 20_000
 
@@ -226,6 +228,9 @@ export class RoomHub {
           room: toRoomDto(room),
           members: members.map(toRoomMemberDto),
           messages: this.repos.messages.listLatest(roomId, SNAPSHOT_LIMIT).map(toMessageDto),
+          comments: this.repos.messages
+            .listComments(roomId, SNAPSHOT_COMMENT_LIMIT)
+            .map(toMessageDto),
           threadCounts: this.repos.messages.threadCounts(roomId),
           board: this.repos.boardItems.listByRoom(roomId).map(toBoardItemDto),
           signals: {

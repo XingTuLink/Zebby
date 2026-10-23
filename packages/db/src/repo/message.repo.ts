@@ -74,8 +74,15 @@ export class MessageRepository {
     return this.db
       .select()
       .from(messages)
-      // type='status' 是接龙静默等场景的纯记账行，不进任何时间线读取面
-      .where(and(eq(messages.roomId, roomId), ne(messages.type, 'status')))
+      // type='status' 是接龙静默等场景的纯记账行，不进任何时间线读取面；
+      // type='comment' 是议事旁观批注，只在独立面板与上下文注入里出现
+      .where(
+        and(
+          eq(messages.roomId, roomId),
+          ne(messages.type, 'status'),
+          ne(messages.type, 'comment'),
+        ),
+      )
       .orderBy(sql`rowid DESC`)
       .limit(limit)
       .all()
@@ -97,6 +104,7 @@ export class MessageRepository {
         and(
           eq(messages.roomId, roomId),
           ne(messages.type, 'status'),
+          ne(messages.type, 'comment'),
           sql`rowid < ${cursor.rowid}`,
         ),
       )
@@ -133,11 +141,33 @@ export class MessageRepository {
           eq(messages.roomId, roomId),
           eq(messages.threadRootId, threadRootId),
           ne(messages.type, 'status'),
+          ne(messages.type, 'comment'),
         ),
       )
       .orderBy(sql`rowid ASC`)
       .limit(limit)
       .all()
+  }
+
+  /**
+   * 房间旁观批注：只取 comment 行，按插入序正序返回。
+   * until 用于上下文注入时截断到触发时刻，保证并行发言看到同一份基线。
+   */
+  listComments(roomId: string, limit: number, until?: number): MessageRow[] {
+    return this.db
+      .select()
+      .from(messages)
+      .where(
+        and(
+          eq(messages.roomId, roomId),
+          eq(messages.type, 'comment'),
+          until !== undefined ? sql`${messages.createdAt} <= ${until}` : undefined,
+        ),
+      )
+      .orderBy(sql`rowid DESC`)
+      .limit(limit)
+      .all()
+      .reverse()
   }
 
   /** 房间内各线程根的回复条数（含不在最近消息窗口内的回复） */

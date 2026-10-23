@@ -35,6 +35,8 @@ export function useRoomLive(
   const [room, setRoom] = useState<RoomDto | null>(null)
   const [members, setMembers] = useState<RoomMemberDto[]>([])
   const [messages, setMessages] = useState<MessageDto[]>([])
+  /** 议事模式旁观批注：独立集合，不混入时间线 */
+  const [comments, setComments] = useState<MessageDto[]>([])
   const [presence, setPresence] = useState<PresenceMap>({})
   const [notices, setNotices] = useState<RoomNotice[]>([])
   const [queue, setQueue] = useState<{ speak: string[]; hands: string[] }>({ speak: [], hands: [] })
@@ -180,6 +182,14 @@ export function useRoomLive(
             ),
           )
           break
+        case 'comment.created':
+          // 批注只进独立面板；按 id 去重，避免 HTTP 回包与广播重复追加
+          setComments((prev) =>
+            prev.some((c) => c.id === event.payload.comment.id)
+              ? prev
+              : [...prev, event.payload.comment],
+          )
+          break
         case 'presence':
           setPresence((prev) => ({ ...prev, [event.payload.memberId]: event.payload.status }))
           break
@@ -308,6 +318,7 @@ export function useRoomLive(
         for (const m of payload.messages) byId.set(m.id, m)
         return [...byId.values()].sort((a, b) => a.createdAt - b.createdAt)
       })
+      setComments(payload.comments ?? [])
       const next: PresenceMap = {}
       for (const m of payload.members) next[m.id] = m.online ? 'online' : 'offline'
       setPresence(next)
@@ -324,6 +335,7 @@ export function useRoomLive(
     setMembers,
     messages,
     setMessages,
+    comments,
     presence,
     notices,
     queue,

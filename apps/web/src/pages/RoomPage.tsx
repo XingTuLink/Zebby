@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { FileSignature, FolderOpen, ListTodo, MessagesSquare, ScrollText, SlidersHorizontal, UserCog, Users } from 'lucide-react'
+import { FileSignature, FolderOpen, ListTodo, MessageSquarePlus, MessagesSquare, ScrollText, SlidersHorizontal, UserCog, Users } from 'lucide-react'
 import type {
   BoardItemDto,
   DecisionDto,
@@ -22,6 +22,8 @@ import type { HumanRefMeta } from '../components/QuoteCard.js'
 import { InviteLinksDialog } from '../components/InviteLinksDialog.js'
 import { Button, EmptyState, Modal } from '../components/ui.js'
 import { BoardPanel } from './room/BoardPanel.js'
+import { CommentDialog } from './room/CommentDialog.js'
+import { CommentPanel } from './room/CommentPanel.js'
 import { AiWriteDialog, WriteProposalDialog } from './room/AiWriteDialog.js'
 import {
   Composer,
@@ -99,6 +101,7 @@ export function RoomPage() {
     setMembers,
     messages,
     setMessages,
+    comments,
     presence,
     notices,
     queue,
@@ -148,6 +151,10 @@ export function RoomPage() {
   const [pwManageOpen, setPwManageOpen] = useState(false)
   const [pwManageBusy, setPwManageBusy] = useState(false)
   const [pwManageError, setPwManageError] = useState<string | null>(null)
+  // 议事模式旁观批注：新建弹窗状态
+  const [commentOpen, setCommentOpen] = useState(false)
+  const [commentBusy, setCommentBusy] = useState(false)
+  const [commentError, setCommentError] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
   /** 本条消息附件：上传后即落进工作区，发送时只带文档 id */
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([])
@@ -563,6 +570,21 @@ export function RoomPage() {
       setAttachments([])
     } else {
       setDraft(text)
+    }
+  }
+
+  /** 提交旁观批注：成功即关闭弹窗，列表由 comment.created 广播补齐 */
+  async function submitComment(text: string) {
+    if (!roomId || isClosed) return
+    setCommentBusy(true)
+    setCommentError(null)
+    try {
+      await api.postComment(roomId, text)
+      setCommentOpen(false)
+    } catch (err) {
+      setCommentError(err instanceof ApiError ? err.messageKey : 'error.generic')
+    } finally {
+      setCommentBusy(false)
     }
   }
 
@@ -1057,6 +1079,17 @@ export function RoomPage() {
   const railTabs: RailTab[] = [
     { key: 'workspace', icon: FolderOpen, label: t('rooms.workspace'), badge: roomDocs.length },
     { key: 'members', icon: Users, label: t('rooms.members') },
+    // 旁观批注仅议事模式开放；在席访客同样可见可写
+    ...(isMeetingRoom
+      ? [
+          {
+            key: 'comments' as const,
+            icon: MessageSquarePlus,
+            label: t('rooms.comments'),
+            badge: comments.length,
+          },
+        ]
+      : []),
     ...(isVisitor
       ? []
       : [
@@ -1366,6 +1399,11 @@ export function RoomPage() {
           onRemoveAttachment={(docId) =>
             setAttachments((prev) => prev.filter((a) => a.docId !== docId))
           }
+          canComment={isMeetingRoom && !isClosed}
+          onComment={() => {
+            setCommentError(null)
+            setCommentOpen(true)
+          }}
         />
       </main>
 
@@ -1434,6 +1472,7 @@ export function RoomPage() {
                 onKick={setKickTarget}
               />
             ),
+            comments: <CommentPanel comments={comments} />,
             seats: (
               <SeatsPanel
                 members={personaMembers}
@@ -1543,6 +1582,16 @@ export function RoomPage() {
           errorKey={pwManageError}
           onClose={() => setPwManageOpen(false)}
           onSubmit={(password) => void submitRoomPasswordChange(password)}
+        />
+      ) : null}
+      {/* 议事模式：新建旁观批注 */}
+      {isMeetingRoom ? (
+        <CommentDialog
+          open={commentOpen}
+          busy={commentBusy}
+          errorKey={commentError}
+          onClose={() => setCommentOpen(false)}
+          onSubmit={(text) => void submitComment(text)}
         />
       ) : null}
       {/* 真人指令写作：写作席位生成后直接写入工作区 */}

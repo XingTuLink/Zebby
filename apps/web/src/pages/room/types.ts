@@ -12,6 +12,7 @@ export type RightTab =
   | 'summary'
   | 'decisions'
   | 'config'
+  | 'comments'
 
 export type SeatRole = 'facilitator' | 'clerk' | 'draftsperson'
 

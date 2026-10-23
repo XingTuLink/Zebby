@@ -350,6 +350,38 @@ describe('MessageRepository', () => {
     expect(repos.messages.listBefore(room.id, 'no-such', 2)).toEqual([])
   })
 
+  test('旁观批注：不进时间线与线程，独立查询按插入序正序', () => {
+    const repos = createRepositories(handle.db)
+    const room = makeRoom(repos)
+    const a = post(repos, room.id, '主讨论一')
+    const comment = (text: string, at: number) =>
+      repos.messages.create({
+        roomId: room.id,
+        senderKind: 'human',
+        senderId: 'local',
+        type: 'comment',
+        payloadJson: JSON.stringify({ type: 'comment', text, authorName: '旁观者' }),
+        status: 'done',
+        searchText: null,
+        createdAt: new Date(at),
+      })
+    const c1 = comment('旁注一', 1_000)
+    const b = post(repos, room.id, '主讨论二')
+    const c2 = comment('旁注二', 2_000)
+
+    // 时间线与翻页都看不到批注
+    expect(repos.messages.listLatest(room.id, 10).map((m) => m.id)).toEqual([a.id, b.id])
+    expect(repos.messages.listBefore(room.id, b.id, 10).map((m) => m.id)).toEqual([a.id])
+    expect(repos.messages.listThread(room.id, a.id, 10)).toEqual([])
+
+    // 批注查询：正序、可截断、可限条数
+    expect(repos.messages.listComments(room.id, 10).map((m) => m.id)).toEqual([c1.id, c2.id])
+    expect(repos.messages.listComments(room.id, 1).map((m) => m.id)).toEqual([c2.id])
+    expect(repos.messages.listComments(room.id, 10, 1_500).map((m) => m.id)).toEqual([c1.id])
+    // 批注不建 FTS，不会被讨论检索命中
+    expect(searchRoomMessages(handle.raw, room.id, '旁注')).toHaveLength(0)
+  })
+
   test('流式窗口落盘推进正文与 FTS；finish 结清状态与用量', () => {
     const repos = createRepositories(handle.db)
     const room = makeRoom(repos)

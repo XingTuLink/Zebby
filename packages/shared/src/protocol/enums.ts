@@ -7,8 +7,9 @@ export type SenderKind = z.infer<typeof senderKindSchema>
 /**
  * 消息类型：前端渲染管线按此分发，扩展时直接加枚举。
  * tool 为外部工具调用记录（宿主落账，不进入模型上下文）。
+ * comment 为议事模式的旁观批注：不进时间线，只作为参考注入上下文。
  */
-export const messageTypeSchema = z.enum(['text', 'quote', 'system', 'status', 'tool'])
+export const messageTypeSchema = z.enum(['text', 'quote', 'system', 'status', 'tool', 'comment'])
 export type MessageType = z.infer<typeof messageTypeSchema>
 
 export const messageStatusSchema = z.enum(['streaming', 'done', 'aborted', 'failed'])

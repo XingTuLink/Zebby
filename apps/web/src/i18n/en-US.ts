@@ -351,6 +351,13 @@ export const enUS: TranslationDict = {
     membersHumans: 'People',
     membersPersonas: 'Personas',
     membersEmpty: 'No people are seated yet.',
+    comments: 'Comments',
+    addComment: 'Add comment',
+    commentPlaceholder: 'Write a side comment; it will not interrupt the discussion',
+    commentsEmpty: 'No comments yet.',
+    commentsHint:
+      'Comments are reference only; they stay off the timeline and are never treated as conclusions',
+    commentsNoReplyHint: 'Comments are for the AI to consider, not for direct replies',
     memberVisitor: 'Guest',
     kickMember: 'Remove from table',
     kickConfirmTitle: 'Remove {{name}}?',
@@ -583,6 +590,7 @@ export const enUS: TranslationDict = {
     'room.budgetExceeded': 'This table has used up its budget; personas can no longer speak.',
     'room.passwordRequired': 'This table requires a password',
     'room.passwordInvalid': 'Incorrect password',
+    'room.commentMeetingOnly': 'Comments are only available in meeting mode',
     'persona.seatRoleTaken':
       'Another persona already holds this meeting role. Reassign or archive it first.',
     'signals.tagEmpty': 'Tag text cannot be empty',

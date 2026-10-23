@@ -23,6 +23,7 @@ import {
   invokeRequestSchema,
   messageCreateSchema,
   messagePinRequestSchema,
+  commentCreateSchema,
   MCP_SERVERS_MAX,
   mcpServerSchema,
   mcpServerCreateSchema,
@@ -2062,6 +2063,48 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
             }
           }
         }
+      }
+      return c.json(toMessageDto(row), 201)
+    } catch (err) {
+      throw mapConstraint(err)
+    }
+  })
+
+  // 旁观批注：议事模式专用，只作参考材料，不进时间线、不触发任何分身应答
+  app.post('/api/rooms/:id/comments', async (c) => {
+    const room = requireRoom(c.req.param('id'))
+    if (room.status !== 'open') {
+      throw new ResponseError(409, 'room_not_open', 'room.notOpen')
+    }
+    if (room.mode !== 'meeting') {
+      throw new ResponseError(409, 'comment_meeting_only', 'room.commentMeetingOnly')
+    }
+    // 在席者（房主/成员/访客）均可批注
+    const actor = requireRoomWriter(repos, room, c)
+    const parsed = commentCreateSchema.safeParse(await readJson(c))
+    if (!parsed.success) {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
+    }
+    // 作者名取席位名；房主未入席时回落到账号名，绝不采信前端自报
+    const authorName = actor.seat?.displayName ?? c.get('user')?.username ?? '用户'
+    const payload = { type: 'comment' as const, text: parsed.data.text, authorName }
+    try {
+      const row = repos.messages.create({
+        roomId: room.id,
+        senderKind: 'human',
+        senderId: actor.kind === 'visitor' ? actor.memberId! : actor.userId!,
+        type: 'comment',
+        payloadJson: JSON.stringify(payload),
+        threadRootId: null,
+        replyToId: null,
+        status: 'done',
+        personaId: null,
+        modelConfigId: null,
+        // 批注只作参考，不建检索索引
+        searchText: null,
+      })
+      if (manager?.get(room.id)) {
+        manager.sink(room.id).emit('comment.created', { comment: toMessageDto(row) })
       }
       return c.json(toMessageDto(row), 201)
     } catch (err) {

@@ -78,6 +78,8 @@ const snapshotPayloadSchema = z
     evidences: z.array(evidenceDtoSchema).optional(),
     /** 待真人确认的 AI 写作提案 */
     writeProposals: z.array(writeProposalDtoSchema).optional(),
+    /** 议事模式旁观批注基线（不进时间线） */
+    comments: z.array(messageDtoSchema).optional(),
   })
   .strict()
 
@@ -121,6 +123,8 @@ const broadcastEventSchema = z.discriminatedUnion('event', [
   envelope('message.failed', z.object({ messageId: z.string(), errorKey: z.string() }).strict()),
   // 自动接龙中分身判定本轮静默：流式占位消息撤回（用量仍计费，消息不进时间线）
   envelope('message.removed', z.object({ messageId: z.string() }).strict()),
+  // 议事模式旁观批注：不进时间线，前端独立状态收集
+  envelope('comment.created', z.object({ comment: messageDtoSchema }).strict()),
   envelope('message.pinned', z.object({ messageId: z.string(), pinned: z.boolean() }).strict()),
   envelope(
     'presence',

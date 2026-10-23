@@ -4,6 +4,7 @@ import {
   FileText,
   Hand,
   Loader2,
+  MessageSquarePlus,
   Paperclip,
   Quote as QuoteIcon,
   Reply as ReplyIcon,
@@ -54,6 +55,9 @@ export interface ComposerProps {
   attaching: boolean
   onAttachFiles: (files: File[]) => void
   onRemoveAttachment: (docId: string) => void
+  /** 议事模式旁观批注入口 */
+  canComment?: boolean
+  onComment?: () => void
 }
 
 /** 光标前正在输入的 @ 查询：@ 前须是行首/空白/标点，查询中不含空白 */
@@ -75,6 +79,8 @@ export function Composer({
   attaching,
   onAttachFiles,
   onRemoveAttachment,
+  canComment = false,
+  onComment,
 }: ComposerProps) {
   const { t } = useTranslation()
   const typingSent = useRef(false)
@@ -275,6 +281,17 @@ export function Composer({
                 ) : (
                   <Paperclip size={16} strokeWidth={1.6} />
                 )}
+              </Button>
+            ) : null}
+            {canComment && onComment ? (
+              <Button
+                variant="secondary"
+                onClick={onComment}
+                title={t('rooms.addComment')}
+                aria-label={t('rooms.addComment')}
+                className="h-10 w-10 shrink-0 !px-0 sm:h-[38px] sm:w-[38px]"
+              >
+                <MessageSquarePlus size={16} strokeWidth={1.6} />
               </Button>
             ) : null}
             <TextArea

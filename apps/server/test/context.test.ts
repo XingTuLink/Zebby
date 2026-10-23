@@ -202,6 +202,56 @@ describe('ContextBuilder 双轨', () => {
     expect(joined).toContain('已确认：暂无')
   })
 
+  test('旁观批注：仅会议轨注入，独立区块、截断到触发时刻、最多 10 条', () => {
+    const { repos, room, persona, say } = setup('meeting')
+    say('human', '开始讨论')
+    const comment = (text: string, at: number) =>
+      repos.messages.create({
+        roomId: room.id,
+        senderKind: 'human',
+        senderId: 'local',
+        type: 'comment',
+        payloadJson: JSON.stringify({ type: 'comment', text, authorName: '旁观者' }),
+        status: 'done',
+        searchText: null,
+        createdAt: new Date(at),
+      })
+    // 11 条在触发时刻之前 + 1 条在之后；只应注入最新 10 条
+    for (let i = 0; i < 11; i++) comment(`旁注 ${i}`, 1000 + i)
+    const late = comment('触发后的旁注', 3000)
+
+    const joined = buildPersonaContext(repos, room, persona, 2000)
+      .map((m) => m.content)
+      .join('\n')
+    expect(joined).toContain('旁观批注')
+    expect(joined).toContain('旁观者：旁注 10')
+    expect(joined).not.toContain('旁观者：旁注 0')
+    expect(joined).not.toContain('触发后的旁注')
+    // 批注不进历史行，也不带消息 ID
+    expect(joined).not.toContain(late.id)
+  })
+
+  test('自由模式不注入旁观批注区块', () => {
+    const { repos, room, persona, say } = setup('free')
+    say('human', '随便聊聊')
+    repos.messages.create({
+      roomId: room.id,
+      senderKind: 'human',
+      senderId: 'local',
+      type: 'comment',
+      payloadJson: JSON.stringify({ type: 'comment', text: '不该出现', authorName: '旁观者' }),
+      status: 'done',
+      searchText: null,
+      createdAt: new Date(1500),
+    })
+
+    const joined = buildPersonaContext(repos, room, persona, 2000)
+      .map((m) => m.content)
+      .join('\n')
+    expect(joined).not.toContain('旁观批注')
+    expect(joined).not.toContain('不该出现')
+  })
+
   test('职能层 prompt 仅注入给坐对应职能席的分身', () => {
     const { repos, room, ws, cfg, persona, say } = setup('meeting')
     const fac = repos.personas.create({ workspaceId: ws.id, modelConfigId: cfg.id, name: '点点' })
