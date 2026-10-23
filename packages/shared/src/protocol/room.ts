@@ -23,6 +23,8 @@ export const roomMemberDtoSchema = z.object({
   seatRole: seatRoleSchema.nullable(),
   isTempVisitor: z.boolean(),
   online: z.boolean(),
+  /** 席位角色自身的头像引用：分身席来自 persona.avatarRef，真人席来自 user_profile.avatarRef；访客会话无法拉 account 级 API 时，前端用它兜底 */
+  avatarRef: z.string().nullable().optional(),
 })
 export type RoomMemberDto = z.infer<typeof roomMemberDtoSchema>
 
@@ -55,10 +57,10 @@ export const roomSettingsSchema = z
      * 缺省开启，由服务器可用性与分身绑定决定实际可调用范围。
      */
     toolsEnabled: z.boolean().optional(),
-    /** 单条发言最多执行的工具轮数（缺省 2） */
-    toolMaxRounds: z.number().int().min(1).max(5).optional(),
-    /** 每轮最多发起的工具调用数（缺省 3） */
-    toolCallsPerRound: z.number().int().min(1).max(8).optional(),
+    /** 单条发言最多执行的工具轮数（缺省 2，上限 200） */
+    toolMaxRounds: z.number().int().min(1).max(200).optional(),
+    /** 每轮最多发起的工具调用数（缺省 3，上限 200） */
+    toolCallsPerRound: z.number().int().min(1).max(200).optional(),
   })
   .strict()
 export type RoomSettings = z.infer<typeof roomSettingsSchema>

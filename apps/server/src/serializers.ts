@@ -254,6 +254,42 @@ export function toRoomMemberDto(row: RoomMemberRow): RoomMemberDto {
   }
 }
 
+/**
+ * 为成员 DTO 批量注入头像引用：分身席查 persona.avatarRef，
+ * 真人席查 user_profile.avatarRef。访客会话无账号级 API，
+ * snapshot / members.updated 必须把头像塞进 DTO，
+ * 前端才能在 personaById 为空时兜底渲染。
+ */
+export function decorateMembersWithAvatars(
+  rows: RoomMemberRow[],
+  repos: Repositories,
+): RoomMemberDto[] {
+  // 先批量取出涉及的 personaId / userId
+  const personaIds = new Set<string>()
+  const userIds = new Set<string>()
+  for (const r of rows) {
+    if (r.personaId) personaIds.add(r.personaId)
+    if (r.userId) userIds.add(r.userId)
+  }
+  const personaAvatars = new Map<string, string | null>()
+  for (const id of personaIds) {
+    personaAvatars.set(id, repos.personas.get(id)?.avatarRef ?? null)
+  }
+  const profileAvatars = new Map<string, string | null>()
+  for (const id of userIds) {
+    profileAvatars.set(id, repos.userProfiles.get(id)?.avatarRef ?? null)
+  }
+  return rows.map((r) => ({
+    ...toRoomMemberDto(r),
+    avatarRef:
+      r.personaId != null
+        ? personaAvatars.get(r.personaId) ?? null
+        : r.userId != null
+          ? profileAvatars.get(r.userId) ?? null
+          : null,
+  }))
+}
+
 /* --------------------------------- 看板 --------------------------------- */
 
 export function toBoardItemDto(row: BoardItemRow): BoardItemDto {

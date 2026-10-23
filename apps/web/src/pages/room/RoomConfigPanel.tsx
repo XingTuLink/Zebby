@@ -115,11 +115,11 @@ export function RoomConfigPanel({
               <input
                 type="number"
                 min={1}
-                max={5}
+                max={200}
                 value={roundsDraft}
                 disabled={isClosed}
                 onChange={(e) => setRoundsDraft(e.target.value)}
-                onBlur={() => commitLimit('maxRounds', roundsDraft, 5, toolMaxRounds)}
+                onBlur={() => commitLimit('maxRounds', roundsDraft, 200, toolMaxRounds)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
                 }}
@@ -131,11 +131,11 @@ export function RoomConfigPanel({
               <input
                 type="number"
                 min={1}
-                max={8}
+                max={200}
                 value={callsDraft}
                 disabled={isClosed}
                 onChange={(e) => setCallsDraft(e.target.value)}
-                onBlur={() => commitLimit('calls', callsDraft, 8, toolCallsPerRound)}
+                onBlur={() => commitLimit('calls', callsDraft, 200, toolCallsPerRound)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
                 }}
@@ -238,7 +238,7 @@ function SwitchRow({
   onToggle: () => void
 }) {
   return (
-    <div className="flex items-start gap-2">
+    <div className="flex items-start gap-2 overflow-hidden">
       <span className="mt-0.5 flex-none text-tertiary">{icon}</span>
       <div className="min-w-0 flex-1">
         <p className="text-[12px] font-medium text-primary">{label}</p>
@@ -252,14 +252,14 @@ function SwitchRow({
         disabled={disabled}
         onClick={onToggle}
         className={cn(
-          'relative mt-0.5 h-5 w-9 flex-none rounded-pill border transition-colors duration-[180ms] disabled:opacity-50',
-          active ? 'border-accent bg-accent' : 'border-line bg-muted',
+          'relative mt-0.5 h-5 w-9 flex-none rounded-pill transition-colors duration-[180ms] disabled:opacity-50',
+          active ? 'bg-switch-on' : 'bg-switch-off',
         )}
       >
         <span
           className={cn(
-            'absolute top-0.5 h-4 w-4 rounded-full bg-surface shadow-card transition-transform duration-[180ms]',
-            active ? 'translate-x-[18px]' : 'translate-x-0.5',
+            'absolute top-0.5 h-4 w-4 rounded-full bg-switch-thumb shadow-card transition-all duration-[180ms]',
+            active ? 'left-[18px]' : 'left-[2px]',
           )}
         />
       </button>

@@ -94,7 +94,7 @@ export function ThreadPopover({
             <MessageBubble
               message={root}
               displayName={resolveName(root, members, personaById)}
-              avatarRef={resolveAvatar(root, personaById, humanAvatar)}
+              avatarRef={resolveAvatar(root, members, personaById, humanAvatar)}
               personaLabel={resolvePersonaLabel(root.personaId)}
               persona={root.personaId ? personaById.get(root.personaId) : undefined}
               highlighted={highlightId === root.id}
@@ -110,7 +110,7 @@ export function ThreadPopover({
                 key={m.id}
                 message={m}
                 displayName={resolveName(m, members, personaById)}
-                avatarRef={resolveAvatar(m, personaById, humanAvatar)}
+                avatarRef={resolveAvatar(m, members, personaById, humanAvatar)}
                 personaLabel={resolvePersonaLabel(m.personaId)}
                 persona={m.personaId ? personaById.get(m.personaId) : undefined}
                 highlighted={highlightId === m.id}

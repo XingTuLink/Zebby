@@ -276,7 +276,7 @@ export const enUS: TranslationDict = {
     noPersona: 'No personas yet. Create one in persona settings first.',
     create: 'Take a seat',
     backToList: 'Back to the table list',
-    notFound: 'This table does not exist or has been removed.',
+    notFound: 'This table does not exist or has wrapped up.',
     passwordLabel: 'Table password',
     passwordCreateHint: 'Optional. Leave blank for no password; once set, other accounts must enter it.',
     passwordHint:
@@ -306,9 +306,9 @@ export const enUS: TranslationDict = {
     toolsEnabledHint:
       'When off, no tool catalog is injected and no external call is made in this conversation',
     toolRounds: 'Rounds',
-    toolRoundsHint: 'Max tool rounds per message (1-5, default 2)',
+    toolRoundsHint: 'Max tool rounds per message (1-200, default 2)',
     toolCalls: 'Calls/round',
-    toolCallsHint: 'Max tool calls per round (1-8, default 3)',
+    toolCallsHint: 'Max tool calls per round (1-200, default 3)',
     tableConfig: 'Table settings',
     tableConfigHint: 'Reply mode, retrieval and external tools for this table. Host only.',
     configReplyMode: 'Reply mode',

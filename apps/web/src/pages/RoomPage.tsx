@@ -255,6 +255,15 @@ export function RoomPage() {
     return map
   }, [personasQuery.data])
 
+  /** 分身头像兜底：账号会话从完整分身档案取，访客会话从 snapshot members 席位头像取 */
+  const avatarOfPersona = useCallback(
+    (personaId: string): string | null =>
+      personaById.get(personaId)?.avatarRef ??
+      members.find((m) => m.personaId === personaId)?.avatarRef ??
+      null,
+    [personaById, members],
+  )
+
   /** 分身库中尚未入席的分身，供配置面板一键邀请 */
   const inviteCandidates = useMemo(() => {
     const seated = new Set(
@@ -293,7 +302,7 @@ export function RoomPage() {
         const seat = members.find((mm) => mm.personaId === x.personaId)
         return {
           name: seat?.displayName ?? personaById.get(x.personaId)?.name ?? '',
-          avatarRef: personaById.get(x.personaId)?.avatarRef ?? null,
+          avatarRef: avatarOfPersona(x.personaId),
         }
       }
       return undefined
@@ -1179,9 +1188,11 @@ export function RoomPage() {
         icon={<MessagesSquare size={32} strokeWidth={1.25} />}
         text={t('rooms.notFound')}
         action={
-          <Link to="/">
-            <Button variant="secondary">{t('rooms.backToList')}</Button>
-          </Link>
+          !isVisitor ? (
+            <Link to="/">
+              <Button variant="secondary">{t('rooms.backToList')}</Button>
+            </Link>
+          ) : undefined
         }
       />
     )
@@ -1210,7 +1221,7 @@ export function RoomPage() {
     .map((m) => ({
       id: m.personaId as string,
       name: m.displayName,
-      avatarRef: m.personaId ? personaById.get(m.personaId)?.avatarRef ?? null : null,
+      avatarRef: m.personaId ? avatarOfPersona(m.personaId) : null,
     }))
   const replyMode: ReplyMode = room.settings.autoReply ?? 'round'
   const chainTypingMember = chainTypingPersonaId
@@ -1219,7 +1230,7 @@ export function RoomPage() {
   const chainTyping = chainTypingMember
     ? {
         name: chainTypingMember.displayName,
-        avatarRef: personaById.get(chainTypingPersonaId!)?.avatarRef ?? null,
+        avatarRef: avatarOfPersona(chainTypingPersonaId!),
       }
     : null
 
@@ -1308,7 +1319,7 @@ export function RoomPage() {
                     message={m}
                     chainParts={chain?.parts}
                     displayName={resolveName(m, members, personaById)}
-                    avatarRef={resolveAvatar(m, personaById, profileQuery.data?.avatarRef ?? null)}
+                    avatarRef={resolveAvatar(m, members, personaById, profileQuery.data?.avatarRef ?? null)}
                     personaLabel={personaSeatLabel(m.personaId)}
                     persona={m.personaId ? personaById.get(m.personaId) : undefined}
                     highlighted={highlightId === m.id}

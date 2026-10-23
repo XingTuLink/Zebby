@@ -12,6 +12,7 @@ import { RoomSessionManager, type RoomEventSink } from '../session/room-session.
 import { SESSION_COOKIE, parseCookie, resolveSession } from '../auth/session.js'
 import { canSeeRoom, roomUnlocked } from '../domain/access.js'
 import {
+  decorateMembersWithAvatars,
   toBoardItemDto,
   toEvidenceDto,
   toMessageDto,
@@ -226,7 +227,7 @@ export class RoomHub {
         payload: {
           serverTs: Date.now(),
           room: toRoomDto(room),
-          members: members.map(toRoomMemberDto),
+          members: decorateMembersWithAvatars(members, this.repos),
           messages: this.repos.messages.listLatest(roomId, SNAPSHOT_LIMIT).map(toMessageDto),
           comments: this.repos.messages
             .listComments(roomId, SNAPSHOT_COMMENT_LIMIT)

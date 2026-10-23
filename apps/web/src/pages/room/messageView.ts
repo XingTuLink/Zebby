@@ -22,11 +22,19 @@ export function resolveName(
 
 export function resolveAvatar(
   m: MessageDto,
+  members: RoomMemberDto[],
   personaById: Map<string, { avatarRef: string | null }>,
   humanAvatar: string | null,
 ): string | null {
   if (m.senderKind === 'human') return humanAvatar
-  if (m.personaId) return personaById.get(m.personaId)?.avatarRef ?? null
+  if (m.personaId) {
+    // 优先完整分身档案（账号会话能拉到），拿不到就从 snapshot members 里取席位头像（访客会话兜底）
+    return (
+      personaById.get(m.personaId)?.avatarRef ??
+      members.find((x) => x.personaId === m.personaId)?.avatarRef ??
+      null
+    )
+  }
   return null
 }
 
