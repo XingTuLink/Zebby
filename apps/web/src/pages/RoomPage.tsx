@@ -1255,7 +1255,7 @@ export function RoomPage() {
         <QueueBar speakNames={speakNames} handEntries={handEntries} />
 
         {/* 时间线（线程回复收拢，只显示根消息） */}
-        <div ref={timelineRef} className="min-h-0 flex-1 overflow-y-auto px-3 py-4 sm:px-6 sm:py-5">
+        <div ref={timelineRef} className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-3 py-4 sm:px-6 sm:py-5">
           {timelineItems.length === 0 ? (
             <EmptyState icon={<MessagesSquare size={30} strokeWidth={1.25} />} text={t('rooms.timelineEmpty')} />
           ) : (

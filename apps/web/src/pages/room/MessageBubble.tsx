@@ -165,7 +165,7 @@ export function MessageBubble({
 
   if (message.payload.type === 'tool') {
     return (
-      <div id={`msg-${message.id}`}>
+      <div id={`msg-${message.id}`} className="min-w-0 flex-1">
         <ToolCallCard
           calls={message.payload.calls}
           round={message.payload.round}
@@ -254,7 +254,7 @@ export function MessageBubble({
           ref={bubbleRef}
           onContextMenu={handleContextMenu}
           className={cn(
-            'rounded-card px-3.5 py-2 text-[14px] leading-relaxed',
+            'min-w-0 max-w-full rounded-card px-3.5 py-2 text-[14px] leading-relaxed',
             isOwn ? 'bg-bubble text-content' : 'bg-surface shadow-card',
             message.status === 'aborted' && 'text-tertiary line-through opacity-70',
             message.status === 'failed' && 'text-danger',
@@ -513,7 +513,7 @@ function ThoughtBlock({ reasoning, streaming }: { reasoning: string; streaming: 
   }, [streaming])
 
   return (
-    <div className="mb-1.5 rounded-tag border border-line bg-muted/70 no-underline">
+    <div className="mb-1.5 min-w-0 rounded-tag border border-line bg-muted/70 no-underline">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}

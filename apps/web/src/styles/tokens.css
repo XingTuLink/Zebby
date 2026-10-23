@@ -198,6 +198,13 @@
     font-size: inherit;
     line-height: 1.65;
     overflow-wrap: anywhere;
+    min-width: 0;
+  }
+
+  /* 任何块级子元素不得把气泡撑破：宽内容交给 pre/table 内部横滚消化 */
+  .md-body > * {
+    min-width: 0;
+    max-width: 100%;
   }
 
   .md-body > :first-child {
