@@ -19,6 +19,31 @@ describe('SKILL.md 解析', () => {
     expect(parsed.body).toBe('先查权限边界。')
   })
 
+  test('requires 支持缩进列表与内联数组，去重后按出现顺序保留', () => {
+    const block = parseSkillMarkdown({
+      fileName: 'a.md',
+      content: [
+        '---',
+        'name: 检索',
+        'requires:',
+        '  - github/search_repo',
+        '  - files/read_file',
+        '  - github/search_repo',
+        '---',
+        '正文。',
+      ].join('\n'),
+    })
+    expect(block.requires).toEqual(['github/search_repo', 'files/read_file'])
+
+    const inline = parseSkillMarkdown({
+      fileName: 'b.md',
+      content: ['---', 'name: 检索', 'requires: [github/search_repo, files/read_file]', '---', '正文。'].join(
+        '\n',
+      ),
+    })
+    expect(inline.requires).toEqual(['github/search_repo', 'files/read_file'])
+  })
+
   test('缺 frontmatter 时用一级标题命名，摘要取首段', () => {
     const parsed = parseSkillMarkdown({
       fileName: '成本核算.md',

@@ -153,13 +153,22 @@ export const enUS: TranslationDict = {
       'Write the checklist, review angle, or steps. Skills only shape perspective and expression; they never override the persona’s role.',
     bodyPlaceholder:
       'e.g.\n1. Verify every external input is validated\n2. Check whether permission boundaries can be bypassed\n3. Check logs and error messages for leaked credentials',
+    requires: 'Required tools',
+    requiresHint:
+      'One per line as server/tool, e.g. github/search_repo. Informational only; access is still controlled by the persona’s tool bindings.',
+    requiresPlaceholder: 'e.g.\ngithub/search_repo\nfiles/read_file',
+    pickTools: 'Pick from configured tools',
+    pickToolsEmpty:
+      'No enabled external tools yet. Add and refresh them on the External Tools page first.',
+    requiresLabel: 'Requires: ',
+    builtin: 'Built-in',
     enabled: 'Enable this skill',
     alwaysInject: 'Always inject',
     alwaysInjectHint:
       'Inject the full text on every turn. Use it for short skills that must always apply; turn it off to expand only when the topic matches.',
     deleteConfirm:
       'Archive skill “{{name}}”? Persona bindings are kept, but the skill stops being injected.',
-    note: 'Always-injected skills are sent in full every turn. Other skills are matched against the current topic by name and description, and their full text is injected without truncation when they match. Unmatched skills still appear in an index so the persona knows it has that capability. Multiple personas can share one skill. Import follows the SKILL.md format: YAML frontmatter with name / description, then the body.',
+    note: 'Always-injected skills are sent in full every turn. Other skills are matched against the current topic by name and description, and their full text is injected without truncation when they match. Unmatched skills still appear in an index so the persona knows it has that capability. Multiple personas can share one skill. Import follows the SKILL.md format: YAML frontmatter with name / description / requires, then the body; requires lists dependencies as server/tool.',
   },
   mcp: {
     title: 'Tools',
@@ -693,6 +702,8 @@ export const enUS: TranslationDict = {
     'workspace.writeConfirm': 'Write to workspace',
     'workspace.writeCancel': 'Cancel',
     'skill.unavailable': 'The selected skill no longer exists or has been archived. Refresh and retry.',
+    'skill.builtinReadonly':
+      'Built-in skills cannot be edited or deleted. Unbind it from the persona to disable it.',
     'skill.importEmpty':
       'No usable skill name or body found in this Markdown. Add a # heading or a frontmatter name.',
     'skill.tooLarge': 'The skill body is too long. The import limit is 20,000 characters.',

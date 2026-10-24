@@ -10,7 +10,12 @@ import { serveStatic } from 'hono/bun'
 import { createRepositories, openDatabase } from '@zebby/db'
 import { loadOrCreateCipher } from '@zebby/model-gateway'
 import { createApp } from './app.js'
-import { ensureAuthBootstrap, ensureDefaults, ensureOrgBootstrap } from './domain.js'
+import {
+  ensureAuthBootstrap,
+  ensureBuiltinSkills,
+  ensureDefaults,
+  ensureOrgBootstrap,
+} from './domain.js'
 import { ensureDocChunkIndex } from './domain/doc-index.js'
 import { EmbeddingService } from './domain/embedding.js'
 import { VectorIndexer } from './domain/vector-index.js'
@@ -111,6 +116,8 @@ async function main() {
   ensureAuthBootstrap(repos)
   // 幂等补齐内置角色（admin / member）
   ensureOrgBootstrap(repos)
+  // 内置技能：缺失时创建，并把已有分身纳入默认绑定
+  ensureBuiltinSkills(repos)
 
   // 重启恢复：进程已死，残留的 streaming 消息一律复位为 aborted
   const resetMessages = repos.messages.resetStreamingOnBoot()

@@ -1,4 +1,4 @@
-import { describe, expect, test, afterEach } from 'bun:test'
+﻿import { describe, expect, test, afterEach } from 'bun:test'
 import { rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -55,14 +55,14 @@ function seedUser(repos: Repositories, id: string): void {
   })
 }
 
-function seedRoom(repos: Repositories, id: string): void {
+function seedRoom(repos: Repositories, id: string, mode: 'free' | 'meeting' = 'meeting'): void {
   repos.workspaces.create({ id: DEFAULT_WORKSPACE_ID, name: '默认工作区' })
   seedUser(repos, 'host')
   repos.rooms.create({
     id,
     workspaceId: DEFAULT_WORKSPACE_ID,
     title: `房间-${id}`,
-    mode: 'meeting',
+    mode,
     departmentId: null,
     createdBy: 'host',
   })
@@ -188,7 +188,23 @@ describe('分身自判写作提案', () => {
     expect(repos.roomWriteProposals.listPendingByRoom(roomId)).toHaveLength(1)
   })
 
-  test('没有任何写作席位时块只剥离、不执行', async () => {
+  test('自由房间无席位的分身也能提议写作', async () => {
+    const repos = setup()
+    const roomId = randomUUID()
+    seedRoom(repos, roomId, 'free')
+    const { hub } = fakeHub()
+    const service = new MeetingActionService(repos, hub)
+    const text = await service.apply(
+      repos.rooms.get(roomId)!,
+      'msg-1',
+      { personaId: 'p1', seatRole: null },
+      block('{"dir":"纪要","file":"讨论.md"}'),
+    )
+    expect(text).toBe('正文内容')
+    expect(repos.roomWriteProposals.listPendingByRoom(roomId)).toHaveLength(1)
+  })
+
+  test('会议房间没有任何写作席位时块只剥离、不执行', async () => {
     const repos = setup()
     const roomId = randomUUID()
     seedRoom(repos, roomId)

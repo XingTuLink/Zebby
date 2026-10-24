@@ -1,5 +1,6 @@
 import {
   messagePayloadSchema,
+  parseSkillRequires,
   roomSettingsSchema,
   summaryBodySchema,
   type AdminAccount,
@@ -185,6 +186,8 @@ export function toSkillDto(row: SkillRow): SkillDto {
     body: row.body,
     enabled: row.enabled,
     alwaysInject: row.alwaysInject,
+    requires: parseSkillRequires(row.requiresJson),
+    builtin: row.builtin,
     createdAt: row.createdAt.getTime(),
     updatedAt: row.updatedAt.getTime(),
     archivedAt: row.archivedAt ? row.archivedAt.getTime() : null,

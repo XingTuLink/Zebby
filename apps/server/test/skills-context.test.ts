@@ -126,6 +126,36 @@ describe('技能注入 · 自由轨', () => {
     expect(text).not.toContain('停用技能')
     expect(text).not.toContain('归档技能')
   })
+
+  test('技能声明的依赖会写入提示，未绑定的依赖标出未授权', () => {
+    const repos = setup()
+    const { room, persona } = seedRoom(repos, 'free')
+    const server = repos.mcpServers.create({
+      workspaceId: DEFAULT_WORKSPACE_ID,
+      name: 'github',
+      nameKey: 'github',
+      transport: 'stdio',
+      command: 'npx',
+    })
+    repos.mcpServers.replaceTools(server.id, [
+      { name: 'search_repo', description: '搜仓库', inputSchemaJson: '{}' },
+    ])
+    repos.mcpServers.setBindings(persona.id, [
+      { serverId: server.id, toolName: 'search_repo' },
+    ])
+    const skill = repos.skills.create({
+      workspaceId: DEFAULT_WORKSPACE_ID,
+      name: '检索评审',
+      body: '先搜相关仓库再评审。',
+      alwaysInject: true,
+      requires: ['github/search_repo', 'files/read_file'],
+    })
+    repos.skills.setForPersona(persona.id, [skill.id])
+
+    const text = systemText(repos, room, persona)
+    expect(text).toContain('依赖工具：github/search_repo、files/read_file')
+    expect(text).toContain('当前未授权：files/read_file')
+  })
 })
 
 describe('技能注入 · 议事轨', () => {

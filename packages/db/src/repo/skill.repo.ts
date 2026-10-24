@@ -12,7 +12,7 @@ const byCreation = [asc(skills.createdAt), sql`skills.rowid`]
 export class SkillRepository {
   constructor(private readonly db: Db) {}
 
-  create(input: NewSkill & { id?: string }): SkillRow {
+  create(input: NewSkill & { id?: string; requires?: string[] }): SkillRow {
     const now = new Date()
     try {
       return this.db
@@ -25,6 +25,8 @@ export class SkillRepository {
           body: input.body,
           enabled: input.enabled ?? true,
           alwaysInject: input.alwaysInject ?? false,
+          requiresJson: JSON.stringify(input.requires ?? []),
+          builtin: input.builtin ?? false,
           createdAt: now,
           updatedAt: now,
           archivedAt: null,
@@ -105,6 +107,15 @@ export class SkillRepository {
       .where(eq(personaSkills.personaId, personaId))
       .all()
       .map((row) => row.skillId)
+  }
+
+  /** 追加绑定：已绑定则保持原样，用于系统技能的自动挂载 */
+  bind(personaId: string, skillId: string, at = new Date()): void {
+    this.db
+      .insert(personaSkills)
+      .values({ personaId, skillId, createdAt: at })
+      .onConflictDoNothing()
+      .run()
   }
 
   /** 全覆盖式绑定：先清空再写入，空数组即解除全部绑定 */

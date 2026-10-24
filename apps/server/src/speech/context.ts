@@ -1,4 +1,5 @@
 import type { ChatMessage } from '@zebby/core'
+import { parseSkillRequires } from '@zebby/shared'
 import type {
   MessageRow,
   PersonaRow,
@@ -456,9 +457,32 @@ function buildSkillsBlock(
   if (rows.length === 0) return null
 
   const { expanded, collapsed } = selectSkills(rows, query)
+  const declared = expanded.map((row) => ({ row, requires: parseSkillRequires(row.requiresJson) }))
+  const hasRequires = declared.some((item) => item.requires.length > 0)
+  // 依赖只做提示：权限仍以 persona_mcp_tools 的绑定为准；没有依赖时不查工具表
+  const bound = new Set<string>()
+  if (hasRequires) {
+    const serverNames = new Map(
+      repos.mcpServers.listActiveWithTools(persona.workspaceId).map(({ server }) => [
+        server.id,
+        server.name,
+      ]),
+    )
+    for (const binding of repos.mcpServers.listBindings(persona.id)) {
+      const serverName = serverNames.get(binding.serverId)
+      if (serverName) bound.add(`${serverName}/${binding.toolName}`)
+    }
+  }
   const parts = [SKILL_PREAMBLE]
-  for (const row of expanded) {
+  for (const { row, requires } of declared) {
     parts.push(`## 技能：${row.name}`, row.body.trim())
+    if (requires.length > 0) {
+      const missing = requires.filter((item) => !bound.has(item))
+      parts.push(
+        `依赖工具：${requires.join('、')}` +
+          (missing.length > 0 ? `（当前未授权：${missing.join('、')}）` : ''),
+      )
+    }
   }
   if (collapsed.length > 0) {
     parts.push(SKILL_INDEX_PREAMBLE)

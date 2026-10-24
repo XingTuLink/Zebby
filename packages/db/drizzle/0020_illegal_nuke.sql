@@ -1,0 +1,1 @@
+ALTER TABLE `skills` ADD `builtin` integer DEFAULT false NOT NULL;

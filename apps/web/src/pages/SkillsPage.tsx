@@ -1,9 +1,14 @@
 import { useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Lightbulb, Pencil, Plus, Trash2, Upload } from 'lucide-react'
+import { Check, ChevronDown, Lightbulb, Pencil, Plus, Trash2, Upload } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { SkillDto } from '@zebby/shared'
-import { SKILL_BODY_MAX, SKILL_DESCRIPTION_MAX, SKILL_NAME_MAX } from '@zebby/shared'
+import {
+  SKILL_BODY_MAX,
+  SKILL_DESCRIPTION_MAX,
+  SKILL_NAME_MAX,
+  SKILL_REQUIRES_MAX,
+} from '@zebby/shared'
 import { api, ApiError } from '../lib/api.js'
 import {
   Badge,
@@ -21,6 +26,18 @@ import { PageHeader } from '../App.js'
 
 function errKeyOf(e: unknown): string {
   return e instanceof ApiError ? e.messageKey : 'error.generic'
+}
+
+/** 依赖输入按行或逗号分隔，去空去重并截断到上限 */
+function parseRequiresInput(value: string): string[] {
+  const result: string[] = []
+  for (const part of value.split(/[\n,]+/)) {
+    const item = part.trim()
+    if (!item || result.includes(item)) continue
+    result.push(item)
+    if (result.length >= SKILL_REQUIRES_MAX) break
+  }
+  return result
 }
 
 export function SkillsPage() {
@@ -111,6 +128,7 @@ export function SkillsPage() {
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="truncate font-medium">{s.name}</span>
                     {s.alwaysInject ? <Badge tone="accent">{t('skills.alwaysInject')}</Badge> : null}
+                    {s.builtin ? <Badge tone="accent">{t('skills.builtin')}</Badge> : null}
                     {!s.enabled ? <Badge tone="muted">{t('common.disabled')}</Badge> : null}
                   </div>
                   {s.description ? (
@@ -119,29 +137,39 @@ export function SkillsPage() {
                   <p className="mt-1 line-clamp-2 whitespace-pre-line text-xs text-secondary">
                     {s.body}
                   </p>
+                  {s.requires.length > 0 ? (
+                    <div className="mt-1 truncate text-xs text-tertiary">
+                      {t('skills.requiresLabel')}
+                      {s.requires.join(' · ')}
+                    </div>
+                  ) : null}
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">
-                  <Toggle
-                    checked={s.enabled}
-                    onChange={(next) => toggle.mutate({ id: s.id, enabled: next })}
-                    label={t('skills.enabled')}
-                  />
-                  <Button
-                    variant="ghost"
-                    className="px-2"
-                    onClick={() => setEditing(s)}
-                    aria-label={t('common.edit')}
-                  >
-                    <Pencil size={15} strokeWidth={1.5} />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    className="px-2 text-danger hover:text-danger"
-                    onClick={() => void handleArchive(s)}
-                    aria-label={t('common.delete')}
-                  >
-                    <Trash2 size={15} strokeWidth={1.5} />
-                  </Button>
+                  {s.builtin ? null : (
+                    <>
+                      <Toggle
+                        checked={s.enabled}
+                        onChange={(next) => toggle.mutate({ id: s.id, enabled: next })}
+                        label={t('skills.enabled')}
+                      />
+                      <Button
+                        variant="ghost"
+                        className="px-2"
+                        onClick={() => setEditing(s)}
+                        aria-label={t('common.edit')}
+                      >
+                        <Pencil size={15} strokeWidth={1.5} />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        className="px-2 text-danger hover:text-danger"
+                        onClick={() => void handleArchive(s)}
+                        aria-label={t('common.delete')}
+                      >
+                        <Trash2 size={15} strokeWidth={1.5} />
+                      </Button>
+                    </>
+                  )}
                 </div>
               </div>
             </Card>
@@ -205,7 +233,30 @@ function SkillFormModal({
   const [body, setBody] = useState(skill?.body ?? '')
   const [enabled, setEnabled] = useState(skill?.enabled ?? true)
   const [alwaysInject, setAlwaysInject] = useState(skill?.alwaysInject ?? false)
+  const [requiresText, setRequiresText] = useState((skill?.requires ?? []).join('\n'))
   const [errorKey, setErrorKey] = useState<string | null>(null)
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const serversQuery = useQuery({
+    queryKey: ['mcp-servers'],
+    queryFn: api.listMcpServers,
+    enabled: pickerOpen,
+  })
+  const selectedRequires = parseRequiresInput(requiresText)
+  const toolOptions = (serversQuery.data?.servers ?? []).flatMap((server) =>
+    server.enabled
+      ? server.tools.map((tool) => ({ value: `${server.name}/${tool.name}` }))
+      : [],
+  )
+
+  const toggleRequire = (value: string) => {
+    const current = parseRequiresInput(requiresText)
+    if (current.includes(value)) {
+      setRequiresText(current.filter((item) => item !== value).join('\n'))
+      return
+    }
+    if (current.length >= SKILL_REQUIRES_MAX) return
+    setRequiresText([...current, value].join('\n'))
+  }
 
   const save = useMutation({
     mutationFn: async () => {
@@ -213,10 +264,18 @@ function SkillFormModal({
         setErrorKey('error.badRequest')
         return
       }
+      const requires = parseRequiresInput(requiresText)
       if (skill) {
-        await api.patchSkill(skill.id, { name, description, body, enabled, alwaysInject })
+        await api.patchSkill(skill.id, {
+          name,
+          description,
+          body,
+          enabled,
+          alwaysInject,
+          requires,
+        })
       } else {
-        await api.createSkill({ name, description, body, enabled, alwaysInject })
+        await api.createSkill({ name, description, body, enabled, alwaysInject, requires })
       }
     },
     onSuccess: onSaved,
@@ -279,6 +338,65 @@ function SkillFormModal({
           <span className="self-end text-xs text-tertiary">
             {body.length} / {SKILL_BODY_MAX}
           </span>
+        </Field>
+
+        <Field
+          label={t('skills.requires')}
+          htmlFor="s-requires"
+          hint={t('skills.requiresHint')}
+        >
+          <TextArea
+            id="s-requires"
+            rows={3}
+            value={requiresText}
+            placeholder={t('skills.requiresPlaceholder')}
+            onChange={(e) => setRequiresText(e.target.value)}
+          />
+          <div className="mt-2 overflow-hidden rounded-card border border-line bg-surface">
+            <button
+              type="button"
+              aria-expanded={pickerOpen}
+              onClick={() => setPickerOpen((open) => !open)}
+              className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs text-tertiary hover:bg-muted"
+            >
+              <span>{t('skills.pickTools')}</span>
+              <ChevronDown
+                size={14}
+                className={`transition-transform ${pickerOpen ? 'rotate-180' : ''}`}
+              />
+            </button>
+            {pickerOpen ? (
+              <div className="border-t border-line">
+                {serversQuery.isPending ? (
+                  <div className="flex justify-center px-3 py-3">
+                    <Spinner />
+                  </div>
+                ) : toolOptions.length === 0 ? (
+                  <p className="px-3 py-3 text-xs text-tertiary">{t('skills.pickToolsEmpty')}</p>
+                ) : (
+                  <div className="max-h-44 overflow-y-auto py-1">
+                    {toolOptions.map((option) => {
+                      const active = selectedRequires.includes(option.value)
+                      return (
+                        <button
+                          key={option.value}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => toggleRequire(option.value)}
+                          className={`flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-[13px] ${
+                            active ? 'bg-accent-soft text-accent' : 'text-secondary hover:bg-muted'
+                          }`}
+                        >
+                          <span className="truncate">{option.value}</span>
+                          {active ? <Check size={14} /> : null}
+                        </button>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+            ) : null}
+          </div>
         </Field>
 
         <div className="flex items-center justify-between">

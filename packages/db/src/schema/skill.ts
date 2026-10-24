@@ -17,6 +17,10 @@ export const skills = sqliteTable(
     enabled: integer('enabled', { mode: 'boolean' }).notNull().default(true),
     /** 常驻：不分场合每轮都完整注入；否则按描述匹配命中后才展开正文 */
     alwaysInject: integer('always_inject', { mode: 'boolean' }).notNull().default(false),
+    /** 技能依赖的 MCP 工具，JSON 数组，元素为 server/tool */
+    requiresJson: text('requires_json').notNull().default('[]'),
+    /** 系统内置技能：随工作区创建、不可改删，新分身自动绑定 */
+    builtin: integer('builtin', { mode: 'boolean' }).notNull().default(false),
     createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
     updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull(),
     archivedAt: integer('archived_at', { mode: 'timestamp_ms' }),

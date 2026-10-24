@@ -1,9 +1,16 @@
-import { SKILL_DESCRIPTION_MAX, SKILL_NAME_MAX } from '@zebby/shared'
+import {
+  SKILL_DESCRIPTION_MAX,
+  SKILL_NAME_MAX,
+  SKILL_REQUIRE_MAX,
+  SKILL_REQUIRES_MAX,
+} from '@zebby/shared'
 
 export interface ParsedSkillMarkdown {
   name: string
   description: string
   body: string
+  /** 依赖的 MCP 工具，格式 server/tool */
+  requires: string[]
 }
 
 const FRONTMATTER_EDGE = /^---\s*$/
@@ -49,15 +56,61 @@ interface Frontmatter {
   name: string
   description: string
   shortDescription: string
+  requires: string[]
   bodyStart: number
 }
 
 /**
- * 读取开头的 YAML frontmatter，只关心 name / description / metadata.short-description；
+ * 归一化依赖声明：去引号与空项、按出现顺序去重、截断到上限。
+ * 只接受 server/tool 形式，其余写法原样保留，交给授权比对判为未绑定。
+ */
+function normalizeRequires(items: string[]): string[] {
+  const result: string[] = []
+  for (const raw of items) {
+    const item = unquote(raw).slice(0, SKILL_REQUIRE_MAX)
+    if (!item || result.includes(item)) continue
+    result.push(item)
+    if (result.length >= SKILL_REQUIRES_MAX) break
+  }
+  return result
+}
+
+/** 读取 requires：支持内联数组、单个标量和缩进列表三种写法 */
+function readRequires(lines: string[], value: string, start: number, end: number): {
+  requires: string[]
+  next: number
+} {
+  const trimmed = value.trim()
+  if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+    return {
+      requires: normalizeRequires(trimmed.slice(1, -1).split(',')),
+      next: start,
+    }
+  }
+  const items: string[] = []
+  if (trimmed) items.push(trimmed)
+  let i = start
+  while (i < end) {
+    const match = /^\s*-\s+(.+?)\s*$/.exec(lines[i]!)
+    if (!match) break
+    items.push(match[1]!)
+    i += 1
+  }
+  return { requires: normalizeRequires(items), next: i }
+}
+
+/**
+ * 读取开头的 YAML frontmatter，只关心 name / description / metadata.short-description / requires；
  * 未闭合时视为没有 frontmatter，整篇按正文处理。
  */
 function readFrontmatter(lines: string[]): Frontmatter {
-  const empty: Frontmatter = { name: '', description: '', shortDescription: '', bodyStart: 0 }
+  const empty: Frontmatter = {
+    name: '',
+    description: '',
+    shortDescription: '',
+    requires: [],
+    bodyStart: 0,
+  }
   if (!FRONTMATTER_EDGE.test(lines[0] ?? '')) return empty
   const end = lines.findIndex((line, index) => index > 0 && FRONTMATTER_EDGE.test(line))
   if (end < 0) return empty
@@ -65,6 +118,7 @@ function readFrontmatter(lines: string[]): Frontmatter {
   let name = ''
   let description = ''
   let shortDescription = ''
+  let requires: string[] = []
   let section = ''
   let i = 1
   while (i < end) {
@@ -75,6 +129,12 @@ function readFrontmatter(lines: string[]): Frontmatter {
       let value = top[2] ?? ''
       section = key
       i += 1
+      if (key === 'requires') {
+        const parsed = readRequires(lines, value, i, end)
+        requires = parsed.requires
+        i = parsed.next
+        continue
+      }
       if (/^[|>][+-]?$/.test(value)) {
         const block = collectBlock(lines, i, end)
         // 「>」按 YAML 规则把换行折成空格，「|」保留换行
@@ -102,7 +162,7 @@ function readFrontmatter(lines: string[]): Frontmatter {
     }
     i += 1
   }
-  return { name, description, shortDescription, bodyStart: end + 1 }
+  return { name, description, shortDescription, requires, bodyStart: end + 1 }
 }
 
 /** 正文里首个一级标题 */
@@ -165,5 +225,6 @@ export function parseSkillMarkdown(input: { fileName?: string; content: string }
     name: clip(name, SKILL_NAME_MAX),
     description: clip(description, SKILL_DESCRIPTION_MAX),
     body: stripLeadingHeading(rawBody, name),
+    requires: front.requires,
   }
 }

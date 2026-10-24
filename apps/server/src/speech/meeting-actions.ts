@@ -65,12 +65,13 @@ export class MeetingActionService {
     if (blocks.length === 0) return raw
 
     const results: AppliedAction[] = []
-    // 写作执行者按 起草人 → 书记 → 主持人 只认一位；其他席位的写块仅剥离
-    const writerRole = this.resolveWriterRole(room)
+    // 自由房间所有分身可提议写作；会议房间只认 起草人 → 书记 → 主持人 中的一位
+    const writerRole = room.mode === 'meeting' ? this.resolveWriterRole(room) : null
     for (const block of blocks) {
       const allowed =
         block.tag === 'zebby-write'
-          ? Boolean(seat.seatRole) && seat.seatRole === writerRole
+          ? room.mode === 'free' ||
+            (Boolean(seat.seatRole) && seat.seatRole === writerRole)
           : Boolean(seat.seatRole) && this.blockAllowedForSeat(block.tag, seat.seatRole!)
       if (!allowed) {
         results.push({ type: block.tag, applied: false, detail: 'seat_role_mismatch' })

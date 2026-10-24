@@ -90,7 +90,7 @@ import {
   sha256Hex,
   sniffImage,
 } from './assets.js'
-import { DEFAULT_WORKSPACE_ID } from './domain.js'
+import { bindBuiltinSkills, DEFAULT_WORKSPACE_ID } from './domain.js'
 import { ResponseError, errorEnvelope, mapConstraint, readJson } from './http.js'
 import {
   attachSession,
@@ -564,6 +564,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     assertSeatRoleFree(parsed.data.defaultSeatRole)
     try {
       const row = repos.personas.create({ workspaceId: DEFAULT_WORKSPACE_ID, ...parsed.data })
+      bindBuiltinSkills(repos, row.id)
       return c.json(toPersonaDto(row), 201)
     } catch (err) {
       throw mapConstraint(err)
@@ -607,13 +608,14 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
         let name = spec.name
         for (let i = 2; activeNames.has(name.toLowerCase()); i += 1) name = `${spec.name} ${i}`
         activeNames.add(name.toLowerCase())
-        repos.personas.create({
+        const row = repos.personas.create({
           workspaceId: DEFAULT_WORKSPACE_ID,
           modelConfigId: preferred.id,
           name,
           personality: spec.personality,
           defaultSeatRole: spec.role,
         })
+        bindBuiltinSkills(repos, row.id)
       }
     }
     const crew = crewSpecs
@@ -793,6 +795,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
       name: doc.name,
       description: doc.description,
       body: doc.body,
+      requires: doc.requires,
     })
     return c.json(toSkillDto(row), 201)
   })
@@ -806,15 +809,23 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     if (!current || current.archivedAt) {
       return errorEnvelope(c, 404, 'not_found', 'error.notFound')
     }
+    if (current.builtin) {
+      return errorEnvelope(c, 403, 'builtin_skill', 'skill.builtinReadonly')
+    }
     // 空更新体不写库，直接回当前行
     if (Object.keys(parsed.data).length === 0) return c.json(toSkillDto(current))
-    return c.json(toSkillDto(repos.skills.update(current.id, parsed.data)!))
+    const { requires, ...rest } = parsed.data
+    const patch = requires === undefined ? rest : { ...rest, requiresJson: JSON.stringify(requires) }
+    return c.json(toSkillDto(repos.skills.update(current.id, patch)!))
   })
 
   app.delete('/api/skills/:id', (c) => {
     // 归档而非物理删除：分身绑定关系保留，恢复后无需重新勾选
     const row = repos.skills.get(c.req.param('id'))
     if (!row) return errorEnvelope(c, 404, 'not_found', 'error.notFound')
+    if (row.builtin) {
+      return errorEnvelope(c, 403, 'builtin_skill', 'skill.builtinReadonly')
+    }
     if (!row.archivedAt) repos.skills.archive(row.id)
     return c.body(null, 204)
   })

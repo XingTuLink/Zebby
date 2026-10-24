@@ -5,9 +5,6 @@ import tailwindcss from '@tailwindcss/vite'
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   resolve: {},
-  optimizeDeps: {
-    include: ['@zebby/shared'],
-  },
   server: {
     // 默认只监听 localhost（本机解析为 ::1），显式监听全部网卡以支持 IPv4 访问
     host: true,
