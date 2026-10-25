@@ -422,6 +422,51 @@ describe('管理后台 · 房间与系统配置', () => {
     expect(body.rooms[0].title).toBe('后台可见房')
   })
 
+  test('删除一桌：级联清空成员，成员无权限 403，重复删除 404', async () => {
+    const { app, repos } = setup()
+    const admin = seedAccountSession(repos, 'boss')
+    const cookie = `zebby_session=${admin}`
+    const room = repos.rooms.create({
+      workspaceId: 'default',
+      title: '待删房',
+      mode: 'free',
+      enabledClerk: false,
+      enabledFacilitator: false,
+      enabledDraftsperson: false,
+      facilitatorPersonaId: null,
+      budgetTokens: null,
+      budgetCost: null,
+      maxRounds: null,
+      settingsJson: '{}',
+      createdBy: 'boss',
+    })
+    repos.roomMembers.create({
+      roomId: room.id,
+      memberKind: 'human',
+      personaId: null,
+      userId: null,
+      displayName: 'boss',
+      seatRole: null,
+      isTempVisitor: false,
+      online: false,
+      costOwnerKind: 'config',
+      costOwnerRef: 'default',
+      leftAt: null,
+    })
+
+    // 普通成员无 admin.org 权限
+    const member = seedMember(repos, 'plain')
+    const denied = await del(app, `/api/admin/rooms/${room.id}`, `zebby_session=${member}`)
+    expect(denied.status).toBe(403)
+
+    const res = await del(app, `/api/admin/rooms/${room.id}`, cookie)
+    expect(res.status).toBe(204)
+    expect(repos.rooms.get(room.id)).toBeNull()
+    expect(repos.roomMembers.listByRoom(room.id).length).toBe(0)
+
+    expect((await del(app, `/api/admin/rooms/${room.id}`, cookie)).status).toBe(404)
+  })
+
   test('系统配置：读缺省、写生效、坏值 400', async () => {
     const { app, repos } = setup()
     const admin = seedAccountSession(repos, 'boss')

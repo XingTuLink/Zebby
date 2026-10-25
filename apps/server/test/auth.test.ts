@@ -63,6 +63,17 @@ describe('认证与首启', () => {
     expect(body.roomId).toBeNull()
   })
 
+  test('网络信息：未登录 401，登录后返回局域网 IPv4 列表', async () => {
+    const { app } = setup()
+    expect((await app.request('/api/network')).status).toBe(401)
+    const cookie = cookieOf(await doSetup(app))
+    const res = await app.request('/api/network', { headers: { cookie } })
+    expect(res.status).toBe(200)
+    const body: any = await res.json()
+    expect(Array.isArray(body.ipv4)).toBe(true)
+    expect(body.ipv4.every((ip: string) => /^\d+\.\d+\.\d+\.\d+$/.test(ip))).toBe(true)
+  })
+
   test('setup 建管理员并自动登入；cookie 为 httpOnly 且响应不含哈希', async () => {
     const { app } = setup()
     const res = await doSetup(app)

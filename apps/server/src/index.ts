@@ -30,8 +30,8 @@ import { DraftService } from './speech/decision.js'
 import { AiWriteService } from './speech/ai-writer.js'
 import { RoundCloseTagger } from './speech/close-tag.js'
 
-/** 默认仅 loopback；ZEBBY_HOST=0.0.0.0 显式开放局域网 */
-const HOST = process.env.ZEBBY_HOST ?? '127.0.0.1'
+/** 默认监听全部网卡以支持局域网邀请链接；ZEBBY_HOST=127.0.0.1 可收回仅本机 */
+const HOST = process.env.ZEBBY_HOST ?? '0.0.0.0'
 const PREFERRED_PORT = Number(process.env.ZEBBY_PORT ?? 5180)
 /** 首选端口被占用时最多顺延到 PREFERRED_PORT + PORT_TRIES - 1 */
 const PORT_TRIES = 10

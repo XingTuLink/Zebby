@@ -79,6 +79,8 @@ export const zhCN = {
   invite: {
     title: '邀请链接',
     subtitle: '创建链接发给外部参与者，凭链接自命名进场',
+    baseLabel: '分享地址',
+    baseHint: '默认使用本机局域网 IPv4；可改成域名或反向代理地址，二维码会同步刷新',
     create: '创建链接',
     kindLabel: '链接类型',
     kindOneTime: '一次性（用一次即失效）',
@@ -708,6 +710,8 @@ export const zhCN = {
     roomDepartment: '归属部门',
     roomCreatedBy: '创建人',
     roomCreatedAt: '创建时间',
+    roomDeleteConfirm:
+      '删除一桌「{{name}}」？该桌的消息、成员、文档与工作区文件都会一并清除，且不可恢复。',
     settingsRegistration: '允许自助注册',
     settingsRegistrationHint: '开启后，未登录访客可在登录页自助创建成员账号',
     settingsInviteTtl: '邀请链接默认时效（分钟）',

@@ -41,6 +41,7 @@ import type {
   McpServerDto,
   McpServerListResponse,
   McpServerPatchInput,
+  NetworkInfoResponse,
   MessageDto,
   MessageContextResponse,
   MessagePage,
@@ -327,6 +328,10 @@ export const api = {
   deleteRole: (id: string) => request<void>(`/api/admin/roles/${id}`, { method: 'DELETE' }),
 
   listAdminRooms: () => request<AdminRoomListResponse>('/api/admin/rooms'),
+  deleteAdminRoom: (id: string) =>
+    request<void>(`/api/admin/rooms/${id}`, { method: 'DELETE' }),
+  /** 本机局域网 IPv4，用于邀请链接默认基址 */
+  getNetworkInfo: () => request<NetworkInfoResponse>('/api/network'),
 
   getAdminSettings: () => request<SystemSettingsResponse>('/api/admin/settings'),
   putAdminSettings: (patch: SystemSettingsPatchRequest) =>

@@ -1,4 +1,5 @@
 import { readFileSync, unlinkSync } from 'node:fs'
+import { networkInterfaces } from 'node:os'
 import { dirname } from 'node:path'
 import { Hono, type Context } from 'hono'
 import type { ContentfulStatusCode } from 'hono/utils/http-status'
@@ -21,6 +22,7 @@ import {
   embeddingProbeResultSchema,
   vectorIndexStatusSchema,
   healthResponseSchema,
+  networkInfoResponseSchema,
   historyQuerySchema,
   abortRequestSchema,
   invokeRequestSchema,
@@ -202,6 +204,31 @@ function isPublicApiPath(path: string): boolean {
   )
 }
 
+/** 本机可分享的局域网 IPv4：跳过回环与内部接口，邀请链接默认用它而非 127.0.0.1 */
+function lanIPv4Addresses(): string[] {
+  const found = new Set<string>()
+  for (const items of Object.values(networkInterfaces())) {
+    for (const item of items ?? []) {
+      if (item.family !== 'IPv4' || item.internal) continue
+      const [a = 0, b = 0] = item.address.split('.').map(Number)
+      // 排除链路本地、CGNAT 与 Clash 等虚拟网卡的 fake-ip 段，避免默认地址不可达
+      if (a === 169 && b === 254) continue
+      if (a === 198 && (b === 18 || b === 19)) continue
+      if (a === 100 && b >= 64 && b <= 127) continue
+      found.add(item.address)
+    }
+  }
+  // 家里/公司常见的 192.168 优先，其次 10.x，再是 172.16–31；虚拟网卡排到最后
+  const rank = (address: string): number => {
+    const [a = 0, b = 0] = address.split('.').map(Number)
+    if (a === 192 && b === 168) return 0
+    if (a === 10) return 1
+    if (a === 172 && b >= 16 && b <= 31) return 2
+    return 3
+  }
+  return [...found].sort((left, right) => rank(left) - rank(right))
+}
+
 export function createApp({ repos, cipher, avatarsDir, manager, kickConnections, invoker, summarizer, drafter, refiner, aiWriter, mcp, roomFilesDir, embedding, vectorIndexer }: AppDeps): AppType {
   const personalityRefiner = refiner ?? new PersonalityRefiner(repos, cipher)
   const aiWriterService = aiWriter ?? new AiWriteService(repos, cipher)
@@ -281,7 +308,13 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     repos.roomMembers.listByRoom(roomId).map(toRoomMemberDto)
 
   registerInviteRoutes(app, repos, requireRoom, manager)
-  registerAdminRoutes(app, repos)
+  registerAdminRoutes(app, repos, {
+    roomFilesDir: docsDir,
+    closeRoom: (roomId) => {
+      if (manager) manager.closeRoom(roomId)
+    },
+    kickConnections,
+  })
 
   app.get('/api/health', (c) =>
     c.json(
@@ -298,6 +331,14 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
 
   app.get('/api/profile', (c) => {
     return c.json(toProfileDto(repos.userProfiles.upsert(requireUserId(c))))
+  })
+
+  /* ------------------------------- 网络信息 ------------------------------- */
+
+  // 邀请链接需要把基址从 127.0.0.1 换成局域网地址；仅登录账号可读
+  app.get('/api/network', (c) => {
+    requireUserId(c)
+    return c.json(networkInfoResponseSchema.parse({ ipv4: lanIPv4Addresses() }))
   })
 
   app.put('/api/profile', async (c) => {

@@ -81,6 +81,9 @@ export const enUS: TranslationDict = {
   invite: {
     title: 'Invite links',
     subtitle: 'Create a link for outside participants to join under their own name',
+    baseLabel: 'Share address',
+    baseHint:
+      'Defaults to this machine\u2019s LAN IPv4; change it to a domain or reverse-proxy address and the QR code updates live',
     create: 'Create link',
     kindLabel: 'Link type',
     kindOneTime: 'One-time (invalid after one use)',
@@ -608,6 +611,8 @@ export const enUS: TranslationDict = {
     roomDepartment: 'Department',
     roomCreatedBy: 'Created by',
     roomCreatedAt: 'Created',
+    roomDeleteConfirm:
+      'Delete the room "{{name}}"? Its messages, members, documents and workspace files will be removed permanently.',
     settingsRegistration: 'Allow self-serve registration',
     settingsRegistrationHint:
       'When on, signed-out visitors can create member accounts themselves from the login page',

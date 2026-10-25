@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { Check, Copy, Plus } from 'lucide-react'
@@ -37,7 +37,10 @@ export function InviteLinksDialog({
 
   const [kind, setKind] = useState<InviteLinkKind>('ttl')
   const [ttl, setTtl] = useState('1440')
-  const [createdUrl, setCreatedUrl] = useState<string | null>(null)
+  const [createdToken, setCreatedToken] = useState<string | null>(null)
+  /** 分享基址：默认取局域网 IPv4，可手动改成域名或反代地址，二维码随之刷新 */
+  const [baseUrl, setBaseUrl] = useState('')
+  const [baseEdited, setBaseEdited] = useState(false)
   const [copied, setCopied] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -47,13 +50,39 @@ export function InviteLinksDialog({
     enabled: open,
   })
 
+  const networkQuery = useQuery({
+    queryKey: ['network-info'],
+    queryFn: api.getNetworkInfo,
+    enabled: open,
+    staleTime: 60_000,
+  })
+
   useEffect(() => {
     if (!open) {
-      setCreatedUrl(null)
+      setCreatedToken(null)
+      setBaseEdited(false)
       setCopied(false)
       setError(null)
     }
   }, [open])
+
+  // 本机访问（localhost / 127.0.0.1）时换成服务端上报的局域网 IPv4，手机扫码才连得上
+  useEffect(() => {
+    if (!open || baseEdited) return
+    const { protocol, hostname, port, origin } = window.location
+    const loopback =
+      hostname === 'localhost' ||
+      hostname === '127.0.0.1' ||
+      hostname === '::1' ||
+      hostname === '[::1]'
+    const ip = networkQuery.data?.ipv4[0]
+    setBaseUrl(loopback && ip ? `${protocol}//${ip}${port ? `:${port}` : ''}` : origin)
+  }, [open, baseEdited, networkQuery.data])
+
+  const createdUrl = useMemo(() => {
+    const base = baseUrl.trim().replace(/\/+$/, '')
+    return createdToken && base ? `${base}/invite/${createdToken}` : null
+  }, [createdToken, baseUrl])
 
   const createMutation = useMutation({
     mutationFn: () => {
@@ -68,8 +97,8 @@ export function InviteLinksDialog({
     onSuccess: (link) => {
       setError(null)
       setCopied(false)
-      // 明文 token 仅创建响应出现一次，拼成可直接分享的地址
-      setCreatedUrl(link.token ? `${window.location.origin}/invite/${link.token}` : null)
+      // 明文 token 仅创建响应出现一次；基址与二维码由上方可编辑地址实时拼出
+      setCreatedToken(link.token ?? null)
       void queryClient.invalidateQueries({ queryKey: ['invite-links', roomId] })
     },
     onError: (err) =>
@@ -80,7 +109,7 @@ export function InviteLinksDialog({
     mutationFn: (linkId: string) => api.revokeInviteLink(roomId, linkId),
     onSuccess: () => {
       setError(null)
-      setCreatedUrl(null)
+      setCreatedToken(null)
       void queryClient.invalidateQueries({ queryKey: ['invite-links', roomId] })
     },
     onError: (err) =>
@@ -112,6 +141,21 @@ export function InviteLinksDialog({
       footer={<Button variant="secondary" onClick={onClose}>{t('common.close')}</Button>}
     >
       <p className="text-[13px] text-secondary">{t('invite.subtitle')}</p>
+
+      <div className="mt-3">
+        <Field label={t('invite.baseLabel')} htmlFor="invite-base">
+          <Input
+            id="invite-base"
+            value={baseUrl}
+            placeholder="http://192.168.1.10:5180"
+            onChange={(e) => {
+              setBaseEdited(true)
+              setBaseUrl(e.target.value)
+            }}
+          />
+        </Field>
+        <p className="mt-1.5 text-[11px] text-tertiary">{t('invite.baseHint')}</p>
+      </div>
 
       <div className="mt-4 flex flex-wrap items-end gap-3">
         <div className="min-w-[180px] flex-1">

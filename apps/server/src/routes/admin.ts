@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { rmSync } from 'node:fs'
+import { join } from 'node:path'
 import type { Hono } from 'hono'
 import {
   adminAccountCreateRequestSchema,
@@ -31,12 +33,26 @@ import {
 import type { AuthVariables } from '../auth/middleware.js'
 
 /**
- * 挂载 /api/admin/*：账号、部门树、角色、房间只读列表、系统配置。
+ * 房间删除时需要的运行时依赖：会话收线、连接断开与落盘文件清理都在 createApp 里注入，
+ * 便于测试环境省略（仅走数据库级联）。
+ */
+export interface AdminRoomDeps {
+  /** 房间工作区文档字节根目录；删除时移除其下同房间 id 的目录 */
+  roomFilesDir?: string
+  /** 关闭房间会话：中止在途发言并广播关闭 */
+  closeRoom?: (roomId: string) => void
+  /** 断开某席位连接 */
+  kickConnections?: (roomId: string, memberId: string) => void
+}
+
+/**
+ * 挂载 /api/admin/*：账号、部门树、角色、房间列表与删除、系统配置。
  * 权限点闸在每组路由上，访客 403、非管理员账号按所挂角色权限并集判定。
  */
 export function registerAdminRoutes(
   app: Hono<{ Variables: AuthVariables }>,
   repos: Repositories,
+  roomDeps: AdminRoomDeps = {},
 ): void {
   const guard = (key: Parameters<typeof requirePermission>[1], path: string) => {
     app.use(path, requirePermission(repos, key))
@@ -297,7 +313,7 @@ export function registerAdminRoutes(
     return c.body(null, 204)
   })
 
-  /* ------------------------------ 房间（只读） ------------------------------ */
+  /* ------------------------------ 房间（列表 / 删除） ------------------------------ */
 
   guard('admin.org', '/api/admin/rooms')
 
@@ -308,6 +324,22 @@ export function registerAdminRoutes(
       }),
     ),
   )
+
+  app.delete('/api/admin/rooms/:id', (c) => {
+    const room = repos.rooms.get(c.req.param('id'))
+    if (!room) return errorEnvelope(c, 404, 'not_found', 'error.notFound')
+    // 先收线在途发言并断开各席位，避免删除后仍有会话向已不存在的房间写入
+    const members = repos.roomMembers.listByRoom(room.id)
+    roomDeps.closeRoom?.(room.id)
+    for (const member of members) roomDeps.kickConnections?.(room.id, member.id)
+    // 资产、文档、消息、成员、会话等均按房间级联删除；资产行先清，避免留下孤儿记录
+    repos.fileAssets.deleteByRoom(room.id)
+    repos.rooms.delete(room.id)
+    if (roomDeps.roomFilesDir) {
+      rmSync(join(roomDeps.roomFilesDir, room.id), { recursive: true, force: true })
+    }
+    return c.body(null, 204)
+  })
 
   /* -------------------------------- 系统配置 -------------------------------- */
 

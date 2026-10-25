@@ -76,4 +76,9 @@ export class FileAssetRepository {
   delete(id: string): boolean {
     return this.db.delete(fileAssets).where(eq(fileAssets.id, id)).returning().get() !== undefined
   }
+
+  /** 房间删除前清掉其资产行：room_id 外键是 set null，不清会留下无主记录 */
+  deleteByRoom(roomId: string): void {
+    this.db.delete(fileAssets).where(eq(fileAssets.roomId, roomId)).run()
+  }
 }
