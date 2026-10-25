@@ -29,6 +29,11 @@ export function extractTrailingFunctionBlocks(raw: string): {
   const fenceAtEnd = new RegExp(
     '```(' + tagPattern + ')[ \\t]*\\r?\\n((?:(?!```)[\\s\\S])*)```[ \\t]*$',
   )
+  // 模型偶发在块中途断流、漏掉闭合围栏：仍按块剥离，避免围栏原文裸露到读者侧。
+  // 内容是否可用交给调用方校验，JSON 不完整时自然降级为普通发言。
+  const fenceUnclosedAtEnd = new RegExp(
+    '```(' + tagPattern + ')[ \\t]*\\r?\\n((?:(?!```)[\\s\\S])*)$',
+  )
   let text = raw.trimEnd()
   const found: ExtractedBlock[] = []
   for (;;) {
@@ -39,6 +44,16 @@ export function extractTrailingFunctionBlocks(raw: string): {
     if (!tag) break
     found.unshift({ tag, body: match[2]!.trim() })
     text = text.slice(0, match.index).trimEnd()
+  }
+  if (found.length === 0) {
+    const unclosed = fenceUnclosedAtEnd.exec(text)
+    if (unclosed) {
+      const tag = normalizeTag(unclosed[1]!)
+      if (tag) {
+        found.push({ tag, body: unclosed[2]!.trim() })
+        text = text.slice(0, unclosed.index).trimEnd()
+      }
+    }
   }
   return { text, blocks: found }
 }

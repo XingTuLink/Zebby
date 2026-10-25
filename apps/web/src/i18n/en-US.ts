@@ -228,8 +228,11 @@ export const enUS: TranslationDict = {
     toolError: 'Tool returned an error',
     serverUnavailable: 'Server is disabled or archived',
   },
+  builtin: {
+    toolError: 'Built-in tool failed',
+  },
   tools: {
-    cardTitle: 'External tool call',
+    cardTitle: 'Tool call',
     round: 'Round {{round}}',
     status: {
       running: 'Running',
@@ -372,6 +375,8 @@ export const enUS: TranslationDict = {
     kickConfirmTitle: 'Remove {{name}}?',
     kickConfirmBody:
       'Their connection closes immediately; guests need a new invitation to take a seat again.',
+    kickPersonaConfirmBody:
+      'The persona stops participating in this room; you can invite it back from the settings panel at any time.',
     kickedTitle: 'You were removed from this table',
     kickedBody:
       'The host took back your seat. Ask them for a new invitation if you want to continue.',
@@ -431,6 +436,9 @@ export const enUS: TranslationDict = {
     searchFailed: 'Search failed, try again later',
     searchJumpFailed: 'Failed to load the message, try again later',
     composerPlaceholder: 'Type a message. Enter to send, Shift+Enter for a new line',
+    dropToUpload: 'Drop to upload to the workspace',
+    mentionPersonas: 'Mention a persona',
+    mentionFiles: 'Mention a file',
     send: 'Send',
     quote: 'Quote',
     pin: 'Pin',
@@ -474,7 +482,7 @@ export const enUS: TranslationDict = {
     exportMinutes: 'Export minutes',
     workspace: 'Table workspace',
     workspaceHint:
-      'Upload txt / md / PDF / DOCX background files; their content becomes shared project context for every persona at the table',
+      'Upload txt / md / CSV / PDF / DOCX / XLSX background files; their content becomes shared project context for every persona at the table',
     evidenceTitle: 'Source retrieval',
     evidenceCount: '{{count}} snippets',
     evidenceChars: '~{{count}} chars',
@@ -489,6 +497,8 @@ export const enUS: TranslationDict = {
     workspaceScanned:
       'This file has no extractable text (it may be a scan) and was marked as not parsed',
     workspacePinned: 'Pinned',
+    workspaceSheetEmpty: '(This sheet is empty)',
+    workspaceSheetTruncated: 'Preview shows only the first rows and columns. Download the file for the rest.',
     workspacePin: 'Pin',
     workspaceUnpin: 'Unpin',
     workspaceView: 'View original',
@@ -675,14 +685,14 @@ export const enUS: TranslationDict = {
     'model.empty_response':
       'The model returned no usable content. Try again or pick another model.',
     'workspace.tooLarge':
-      'File exceeds the limit (txt / md up to 2MB; PDF / DOCX up to 20MB)',
-    'workspace.notText': 'Only txt / md / PDF / DOCX files are supported',
+      'File exceeds the limit (txt / md / CSV up to 2MB; PDF / DOCX / XLSX up to 20MB)',
+    'workspace.notText': 'Only txt / md / CSV / PDF / DOCX / XLSX files are supported',
+    'workspace.notSpreadsheet': 'This file is not an Excel workbook',
     'workspace.parseFailed': 'The file could not be parsed; check that it is not corrupted',
     'workspace.limitReached':
       'This table already has 20 background files. Delete some before uploading.',
     'workspace.writeInvalidTarget':
-      'Invalid write target: only .md files inside a first-level folder of this table’s workspace are allowed',
-    'workspace.writeFileExists': 'A file with this name already exists; AI never overwrites files',
+      'Invalid write target: only .md / .html / .csv files inside a first-level folder of this table’s workspace are allowed',
     'workspace.writeEmpty': 'There is no content to write',
     'workspace.writeTooLarge': 'The document exceeds 100,000 characters. Please shorten it.',
     'workspace.aiWriteUnavailable':

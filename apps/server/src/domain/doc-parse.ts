@@ -7,7 +7,7 @@ export const PDF_MIME = 'application/pdf'
 export const DOCX_MIME =
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 
-export type BinaryDocKind = 'pdf' | 'docx'
+export type BinaryDocKind = 'pdf' | 'docx' | 'xlsx'
 
 /** PDF 正文中一段连续字符所属的物理页码区间，start 含、end 不含 */
 export interface PageRange {
@@ -31,7 +31,7 @@ function hasPrefix(bytes: Uint8Array, prefix: readonly number[]): boolean {
 
 /**
  * 按魔数嗅探二进制文档：PDF 认 %PDF- 文件头；
- * DOCX 是 ZIP 容器，必须同时满足 PK 头与 .docx 后缀，避免把 xlsx/zip 误当文档。
+ * DOCX/XLSX 都是 ZIP 容器，必须同时满足 PK 头与对应后缀，避免互相误判。
  */
 export function sniffBinaryDoc(
   bytes: Uint8Array,
@@ -40,6 +40,7 @@ export function sniffBinaryDoc(
   if (hasPrefix(bytes, [0x25, 0x50, 0x44, 0x46, 0x2d])) return 'pdf'
   const isZip = hasPrefix(bytes, [0x50, 0x4b, 0x03, 0x04])
   if (isZip && /\.docx$/i.test(filename ?? '')) return 'docx'
+  if (isZip && /\.xlsx$/i.test(filename ?? '')) return 'xlsx'
   return null
 }
 

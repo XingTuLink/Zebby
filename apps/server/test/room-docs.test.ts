@@ -5,6 +5,8 @@ import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { createRepositories, openDatabase, type OpenedDatabase, type Repositories } from '@zebby/db'
 import { createCipher } from '@zebby/model-gateway'
+import { XLSX_MIME } from '@zebby/shared'
+import ExcelJS from 'exceljs'
 import { createApp, type AppType } from '../src/app.js'
 import { DEFAULT_WORKSPACE_ID, ensureDefaults, ensureOrgBootstrap } from '../src/domain.js'
 import { SESSION_TTL_MS, hashSessionToken, newSessionToken } from '../src/auth/session.js'
@@ -210,6 +212,69 @@ describe('房间工作区 · 上传与读取', () => {
     expect(asset?.path).toBeTruthy()
     expect(existsSync(asset!.path)).toBe(true)
     expect(asset!.path.startsWith(filesDir)).toBe(true)
+  })
+
+  test('上传 xlsx：抽取正文入库，预览接口返回受限表格', async () => {
+    const { app, repos } = setup()
+    seedUser(repos, 'host')
+    const cookie = issueAccountCookie(repos, 'host')
+    seedSharedRoom(repos, 'room-xlsx', 'host')
+
+    const workbook = new ExcelJS.Workbook()
+    const sheet = workbook.addWorksheet('预算')
+    sheet.addRow(['项目', '金额'])
+    sheet.addRow(['差旅', 1200])
+    const bytes = new Uint8Array((await workbook.xlsx.writeBuffer()) as ArrayBuffer)
+
+    const res = await uploadDoc(app, 'room-xlsx', cookie, '预算.xlsx', bytes)
+    expect(res.status).toBe(201)
+    const body: any = await res.json()
+    expect(body.doc.mime).toBe(XLSX_MIME)
+    expect(body.doc.status).toBe('ready')
+
+    // 原件保留供下载/二次修改，抽取文本入库供检索
+    const doc = repos.roomDocs.get(body.doc.id)!
+    expect(doc.text).toContain('项目\t金额')
+    expect(doc.text).toContain('差旅\t1200')
+
+    const previewRes = await app.request(`/api/rooms/room-xlsx/docs/${body.doc.id}/sheets`, {
+      headers: { cookie },
+    })
+    expect(previewRes.status).toBe(200)
+    const preview: any = await previewRes.json()
+    expect(preview.truncated).toBe(false)
+    expect(preview.sheets).toHaveLength(1)
+    expect(preview.sheets[0].name).toBe('预算')
+    expect(preview.sheets[0].rows[1]).toEqual(['差旅', '1200'])
+
+    const dl = await downloadDoc(app, 'room-xlsx', body.doc.id, cookie)
+    expect(dl.headers.get('content-type')).toBe(XLSX_MIME)
+    expect(dl.headers.get('content-disposition')).toContain("filename*=UTF-8''")
+  })
+
+  test('非表格文档请求表格预览 415，损坏的 xlsx 上传 415', async () => {
+    const { app, repos } = setup()
+    seedUser(repos, 'host')
+    const cookie = issueAccountCookie(repos, 'host')
+    seedSharedRoom(repos, 'room-xlsx-bad', 'host')
+
+    const txt = await uploadDoc(app, 'room-xlsx-bad', cookie, 'notes.txt', '正文')
+    const txtBody: any = await txt.json()
+    const notSheet = await app.request(
+      `/api/rooms/room-xlsx-bad/docs/${txtBody.doc.id}/sheets`,
+      { headers: { cookie } },
+    )
+    expect(notSheet.status).toBe(415)
+
+    // PK 头 + .xlsx 后缀但内容不是合法工作簿
+    const broken = await uploadDoc(
+      app,
+      'room-xlsx-bad',
+      cookie,
+      '坏表.xlsx',
+      new Uint8Array([0x50, 0x4b, 0x03, 0x04, 1, 2, 3, 4]),
+    )
+    expect(broken.status).toBe(415)
   })
 
   test('非文本 / 空文件 415，超大文件 413，空文件名回落 untitled', async () => {

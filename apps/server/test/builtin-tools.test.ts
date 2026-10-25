@@ -1,0 +1,357 @@
+import { afterEach, describe, expect, test } from 'bun:test'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import ExcelJS from 'exceljs'
+import { XLSX_MIME } from '@zebby/shared'
+import {
+  createRepositories,
+  openDatabase,
+  type OpenedDatabase,
+  type PersonaRow,
+  type Repositories,
+  type RoomRow,
+} from '@zebby/db'
+import { DEFAULT_WORKSPACE_ID } from '../src/domain.js'
+import { readXlsx } from '../src/domain/xlsx.js'
+import { BuiltinTools, type BuiltinToolContext } from '../src/tools/builtin.js'
+
+let opened: OpenedDatabase | null = null
+let dbPath = ''
+let filesDir = ''
+let roomId = ''
+
+function setup(): Repositories {
+  dbPath = join(tmpdir(), `zebby-builtin-${randomUUID()}.db`)
+  filesDir = join(tmpdir(), `zebby-builtin-files-${randomUUID()}`)
+  opened = openDatabase({ path: dbPath })
+  const repos = createRepositories(opened.db)
+  repos.workspaces.create({ id: DEFAULT_WORKSPACE_ID, name: '默认工作区' })
+  repos.userProfiles.upsert('host', { displayName: 'host' })
+  roomId = `room-${randomUUID().slice(0, 8)}`
+  repos.rooms.create({
+    id: roomId,
+    workspaceId: DEFAULT_WORKSPACE_ID,
+    title: '工具测试房',
+    mode: 'meeting',
+    departmentId: null,
+    createdBy: 'host',
+  })
+  return repos
+}
+
+afterEach(() => {
+  opened?.close()
+  opened = null
+  for (const suffix of ['', '-wal', '-shm']) {
+    if (!dbPath) break
+    try {
+      rmSync(dbPath + suffix, { force: true })
+    } catch {
+      // Windows 句柄延迟：忽略
+    }
+  }
+  dbPath = ''
+  if (filesDir) {
+    try {
+      rmSync(filesDir, { recursive: true, force: true })
+    } catch {
+      // 同上
+    }
+    filesDir = ''
+  }
+})
+
+/** 把工作簿字节登记成房间文档，模拟用户上传 */
+async function seedWorkbook(
+  repos: Repositories,
+  title: string,
+): Promise<void> {
+  const workbook = new ExcelJS.Workbook()
+  const sheet = workbook.addWorksheet('数据')
+  sheet.addRow(['名称', '数量'])
+  sheet.addRow(['甲', 3])
+  const bytes = new Uint8Array((await workbook.xlsx.writeBuffer()) as ArrayBuffer)
+  const dir = join(filesDir, roomId)
+  mkdirSync(dir, { recursive: true })
+  const path = join(dir, `${randomUUID()}.xlsx`)
+  writeFileSync(path, bytes)
+  const asset = repos.fileAssets.create({
+    workspaceId: DEFAULT_WORKSPACE_ID,
+    roomId,
+    path,
+    kind: 'doc/xlsx',
+    size: bytes.length,
+    sha256: 'xlsx',
+  })
+  repos.roomDocs.create({
+    id: asset.id,
+    roomId,
+    assetId: asset.id,
+    title,
+    mime: XLSX_MIME,
+    text: '',
+    uploaderId: 'host',
+  })
+}
+
+function seedTextDoc(repos: Repositories, title: string, text: string): void {
+  const asset = repos.fileAssets.create({
+    workspaceId: DEFAULT_WORKSPACE_ID,
+    roomId,
+    path: join(filesDir, roomId, `${randomUUID()}.txt`),
+    kind: 'doc/txt',
+    size: Buffer.byteLength(text, 'utf8'),
+    sha256: 'txt',
+  })
+  repos.roomDocs.create({
+    id: asset.id,
+    roomId,
+    assetId: asset.id,
+    title,
+    mime: 'text/plain',
+    text,
+    uploaderId: 'host',
+  })
+}
+
+function contextOf(repos: Repositories): BuiltinToolContext {
+  const room = repos.rooms.get(roomId) as RoomRow
+  return { room, personaId: 'persona-1' }
+}
+
+async function docBytes(repos: Repositories, title: string): Promise<Uint8Array> {
+  const doc = repos.roomDocs.listByRoom(roomId).find((item) => item.title === title)
+  expect(doc).toBeDefined()
+  const asset = repos.fileAssets.get(doc!.assetId!)
+  return new Uint8Array(readFileSync(asset!.path))
+}
+
+describe('sheet 工具', () => {
+  test('sheet.list 列出工作簿与工作表', async () => {
+    const repos = setup()
+    await seedWorkbook(repos, '预算.xlsx')
+    const tools = new BuiltinTools(repos, filesDir)
+    const all = await tools.run('sheet.list', {}, contextOf(repos))
+    expect(all.isError).toBe(false)
+    expect(all.text).toContain('预算.xlsx')
+
+    const one = await tools.run('sheet.list', { file: '预算.xlsx' }, contextOf(repos))
+    expect(one.text).toContain('数据')
+    expect(one.text).toContain('2 行')
+  })
+
+  test('sheet.read 返回制表符文本，找不到文件时报错', async () => {
+    const repos = setup()
+    await seedWorkbook(repos, '预算.xlsx')
+    const tools = new BuiltinTools(repos, filesDir)
+    const read = await tools.run('sheet.read', { file: '预算.xlsx', range: 'A1:B2' }, contextOf(repos))
+    expect(read.isError).toBe(false)
+    expect(read.text).toContain('名称\t数量')
+    expect(read.text).toContain('甲\t3')
+
+    const missing = await tools.run('sheet.read', { file: '不存在.xlsx' }, contextOf(repos))
+    expect(missing.isError).toBe(true)
+  })
+
+  test('sheet.write 复制原工作簿写入新文件并登记产物', async () => {
+    const repos = setup()
+    await seedWorkbook(repos, '预算.xlsx')
+    const tools = new BuiltinTools(repos, filesDir)
+    const result = await tools.run(
+      'sheet.write',
+      { file: '预算.xlsx', output: '预算-修订.xlsx', rows: [['合计', 5]], startCell: 'A3' },
+      contextOf(repos),
+    )
+    expect(result.isError).toBe(false)
+    expect(result.text).toContain('预算-修订.xlsx')
+
+    const workbook = await readXlsx(await docBytes(repos, '预算-修订'))
+    const sheet = workbook.getWorksheet('数据')!
+    expect(sheet.getCell('A1').value).toBe('名称')
+    expect(sheet.getCell('A3').value).toBe('合计')
+    expect(sheet.getCell('B3').value).toBe(5)
+  })
+
+  test('sheet.write 新建工作簿时按 sheet 名建表', async () => {
+    const repos = setup()
+    const tools = new BuiltinTools(repos, filesDir)
+    const result = await tools.run(
+      'sheet.write',
+      { output: '新建表.xlsx', sheet: '需求清单', rows: [['编号', '需求'], ['R-01', '导出']] },
+      contextOf(repos),
+    )
+    expect(result.isError).toBe(false)
+    const workbook = await readXlsx(await docBytes(repos, '新建表'))
+    const sheet = workbook.getWorksheet('需求清单')
+    expect(sheet).toBeDefined()
+    expect(sheet!.getCell('B2').value).toBe('导出')
+  })
+
+  test('sheet.write 同名同内容复用、内容不同自动加序号，非法 output 报错', async () => {
+    const repos = setup()
+    await seedWorkbook(repos, '预算.xlsx')
+    const tools = new BuiltinTools(repos, filesDir)
+    const ctx = contextOf(repos)
+    const first = await tools.run(
+      'sheet.write',
+      { file: '预算.xlsx', output: '修订.xlsx', rows: [[1]] },
+      ctx,
+    )
+    expect(first.isError).toBe(false)
+
+    // 重复调用：内容一致，沿用已有文件，不新增文档
+    const same = await tools.run(
+      'sheet.write',
+      { file: '预算.xlsx', output: '修订.xlsx', rows: [[1]] },
+      ctx,
+    )
+    expect(same.isError).toBe(false)
+    expect(same.text).toContain('沿用已有文件')
+    expect(repos.roomDocs.listByRoom(roomId)).toHaveLength(2)
+
+    // 同名但内容不同：自动加序号，不覆盖也不失败
+    const changed = await tools.run(
+      'sheet.write',
+      { file: '预算.xlsx', output: '修订.xlsx', rows: [[2]] },
+      ctx,
+    )
+    expect(changed.isError).toBe(false)
+    expect(changed.text).toContain('修订(1).xlsx')
+    const revised = await readXlsx(await docBytes(repos, '修订(1)'))
+    expect(revised.getWorksheet('数据')!.getCell('A1').value).toBe(2)
+
+    const traversal = await tools.run(
+      'sheet.write',
+      { output: '../逃逸.xlsx', rows: [[1]] },
+      ctx,
+    )
+    expect(traversal.isError).toBe(true)
+
+    const wrongExt = await tools.run('sheet.write', { output: 'x.csv', rows: [[1]] }, ctx)
+    expect(wrongExt.isError).toBe(true)
+  })
+
+  test('sheet.write 省略 .xlsx 后缀时自动补全', async () => {
+    const repos = setup()
+    const tools = new BuiltinTools(repos, filesDir)
+    const result = await tools.run(
+      'sheet.write',
+      { output: '无后缀清单', rows: [['编号'], ['R-01']] },
+      contextOf(repos),
+    )
+    expect(result.isError).toBe(false)
+    expect(result.text).toContain('无后缀清单.xlsx')
+    const workbook = await readXlsx(await docBytes(repos, '无后缀清单'))
+    expect(workbook.getWorksheet('Sheet1')!.getCell('A2').value).toBe('R-01')
+  })
+})
+
+describe('run_js 受限执行', () => {
+  test('可读取提供的文件并写出产物', async () => {
+    const repos = setup()
+    seedTextDoc(repos, '数据.txt', 'abc')
+    const tools = new BuiltinTools(repos, filesDir)
+    const result = await tools.run(
+      'run_js',
+      {
+        code: 'const text = readFile("数据.txt"); console.log("hi", text); writeFile("out.txt", text.toUpperCase()); return 42',
+        files: ['数据.txt'],
+      },
+      contextOf(repos),
+    )
+    expect(result.isError).toBe(false)
+    expect(result.text).toContain('hi abc')
+    expect(result.text).toContain('42')
+    expect(result.text).toContain('out.txt')
+
+    const doc = repos.roomDocs.listByRoom(roomId).find((item) => item.title === 'out')
+    expect(doc).toBeDefined()
+    expect(doc!.mime).toBe('text/plain')
+    expect(doc!.text).toBe('ABC')
+  })
+
+  test('沙箱里没有 process / fetch / require', async () => {
+    const repos = setup()
+    const tools = new BuiltinTools(repos, filesDir)
+    const result = await tools.run(
+      'run_js',
+      { code: 'return [typeof process, typeof fetch, typeof require].join(",")' },
+      contextOf(repos),
+    )
+    expect(result.isError).toBe(false)
+    expect(result.text).toContain('undefined,undefined,undefined')
+  })
+
+  test('死循环在超时后失败', async () => {
+    const repos = setup()
+    const tools = new BuiltinTools(repos, filesDir)
+    const result = await tools.run('run_js', { code: 'while (true) {}', timeoutMs: 100 }, contextOf(repos))
+    expect(result.isError).toBe(true)
+  })
+
+  test('同名产物内容不同时自动改名', async () => {
+    const repos = setup()
+    const tools = new BuiltinTools(repos, filesDir)
+    const ctx = contextOf(repos)
+    await tools.run('run_js', { code: 'writeFile("out.txt", "a")' }, ctx)
+    const second = await tools.run('run_js', { code: 'writeFile("out.txt", "b")' }, ctx)
+    expect(second.isError).toBe(false)
+    expect(second.text).toContain('out(1).txt')
+  })
+
+  test('未提供文件时读取报错', async () => {
+    const repos = setup()
+    const tools = new BuiltinTools(repos, filesDir)
+    const result = await tools.run(
+      'run_js',
+      { code: 'return readFile("数据.txt")' },
+      contextOf(repos),
+    )
+    expect(result.isError).toBe(true)
+  })
+})
+
+describe('内置工具身份', () => {
+  test('假分身可按房间上下文调用，产物按分身记账', async () => {
+    const repos = setup()
+    await seedWorkbook(repos, '预算.xlsx')
+    const persona = { id: 'persona-1', workspaceId: DEFAULT_WORKSPACE_ID } as PersonaRow
+    const tools = new BuiltinTools(repos, filesDir)
+    const room = repos.rooms.get(roomId) as RoomRow
+    const { ToolRunner } = await import('../src/mcp/tool-runner.js')
+    const runner = new ToolRunner(repos, {} as never, tools)
+    const prepared = runner.prepare(
+      persona,
+      [{ server: '内置工具', tool: 'sheet.list', arguments: {} }],
+      'running',
+      { room, personaId: persona.id },
+    )
+    expect(prepared[0]!.record.serverId).toBe('builtin')
+    expect(prepared[0]!.record.status).toBe('running')
+
+    const result = await runner.execute(prepared, new AbortController().signal, undefined, {
+      room,
+      personaId: persona.id,
+    })
+    expect(result.records[0]!.status).toBe('ok')
+    expect(result.injection).toContain('内置工具')
+  })
+
+  test('房间关闭工具能力时内置调用被拒绝', async () => {
+    const repos = setup()
+    const room = repos.rooms.patch(roomId, { settingsJson: JSON.stringify({ toolsEnabled: false }) })!
+    const persona = { id: 'persona-1', workspaceId: DEFAULT_WORKSPACE_ID } as PersonaRow
+    const tools = new BuiltinTools(repos, filesDir)
+    const { ToolRunner } = await import('../src/mcp/tool-runner.js')
+    const runner = new ToolRunner(repos, {} as never, tools)
+    const prepared = runner.prepare(
+      persona,
+      [{ server: 'builtin', tool: 'sheet.list', arguments: {} }],
+      'running',
+      { room, personaId: persona.id },
+    )
+    expect(prepared[0]!.record.status).toBe('denied')
+  })
+})

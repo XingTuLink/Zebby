@@ -45,6 +45,24 @@ export class FileAssetRepository {
     return this.db.select().from(fileAssets).where(eq(fileAssets.id, id)).get() ?? null
   }
 
+  /** 按存储路径查资产：同名覆盖时复用既有记录 */
+  findByPath(path: string): FileAssetRow | null {
+    return this.db.select().from(fileAssets).where(eq(fileAssets.path, path)).get() ?? null
+  }
+
+  /** 覆盖写入后刷新类型、大小与摘要 */
+  updateMeta(
+    id: string,
+    meta: { kind: string; size: number; sha256: string },
+  ): FileAssetRow | null {
+    return this.db
+      .update(fileAssets)
+      .set(meta)
+      .where(eq(fileAssets.id, id))
+      .returning()
+      .get() ?? null
+  }
+
   /** 落盘后回填存储路径 */
   updatePath(id: string, path: string): FileAssetRow | null {
     return this.db

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
@@ -15,6 +15,7 @@ import type {
   SummaryVersionDto,
   WriteProposalDto,
 } from '@zebby/shared'
+import { XLSX_MIME } from '@zebby/shared'
 import { api, ApiError } from '../lib/api.js'
 import { hasPermission, useAuthStatus, AUTH_QUERY_KEY } from '../lib/auth.js'
 import { playNotificationSound, unlockNotificationSound } from '../lib/notify-sound.js'
@@ -46,7 +47,7 @@ import { SearchPanel } from './room/SearchPanel.js'
 import { SeatsPanel } from './room/SeatsPanel.js'
 import { SummaryPanel, type SummaryDraft } from './room/SummaryPanel.js'
 import { ThreadPopover } from './room/ThreadPopover.js'
-import { WorkspacePanel, type DocPreview } from './room/WorkspacePanel.js'
+import { roomDocFileName, WorkspacePanel, type DocPreview } from './room/WorkspacePanel.js'
 import type { RailTab, RightTab, SeatRole, TimelineNode } from './room/types.js'
 import { useRoomLive } from './room/useRoomLive.js'
 import { isOwnMessage, resolveAvatar, resolveName } from './room/messageView.js'
@@ -161,6 +162,9 @@ export function RoomPage() {
   /** 本条消息附件：上传后即落进工作区，发送时只带文档 id */
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([])
   const [attachUploading, setAttachUploading] = useState(false)
+  /** 拖拽文件进入聊天窗口：松手后上传到工作区并挂到本条发言 */
+  const [dragActive, setDragActive] = useState(false)
+  const dragDepth = useRef(0)
   const [quoteTargetId, setQuoteTargetId] = useState<string | null>(null)
   const [replyTargetId, setReplyTargetId] = useState<string | null>(null)
   const [threadRootOpen, setThreadRootOpen] = useState<string | null>(null)
@@ -846,6 +850,44 @@ export function RoomPage() {
     }
   }
 
+  /** 拖拽文件进聊天窗口：默认上传到工作区，成功后挂到本条发言 */
+  const canDropFiles = !isVisitor && !isClosed
+
+  function dragHasFiles(e: DragEvent<HTMLElement>): boolean {
+    return e.dataTransfer.types.includes('Files')
+  }
+
+  function onChatDragEnter(e: DragEvent<HTMLElement>) {
+    if (!dragHasFiles(e)) return
+    e.preventDefault()
+    if (!canDropFiles) return
+    dragDepth.current += 1
+    setDragActive(true)
+  }
+
+  function onChatDragOver(e: DragEvent<HTMLElement>) {
+    if (!dragHasFiles(e)) return
+    // 必须阻止默认行为，否则浏览器会直接打开被拖入的文件
+    e.preventDefault()
+    e.dataTransfer.dropEffect = canDropFiles ? 'copy' : 'none'
+  }
+
+  function onChatDragLeave(e: DragEvent<HTMLElement>) {
+    if (!dragHasFiles(e)) return
+    dragDepth.current = Math.max(0, dragDepth.current - 1)
+    if (dragDepth.current === 0) setDragActive(false)
+  }
+
+  function onChatDrop(e: DragEvent<HTMLElement>) {
+    if (!dragHasFiles(e)) return
+    e.preventDefault()
+    dragDepth.current = 0
+    setDragActive(false)
+    if (!canDropFiles) return
+    const files = Array.from(e.dataTransfer.files)
+    if (files.length > 0) void handleAttachFiles(files)
+  }
+
   async function togglePinDoc(doc: RoomDocDto) {
     if (!roomId) return
     try {
@@ -871,8 +913,20 @@ export function RoomPage() {
   async function viewDoc(doc: RoomDocDto) {
     if (!roomId) return
     try {
+      if (doc.mime === XLSX_MIME) {
+        // 表格走服务端解析，前端只渲染受限行列
+        const preview = await api.getRoomDocSheets(roomId, doc.id)
+        setDocPreview({
+          title: roomDocFileName(doc),
+          text: '',
+          mime: doc.mime,
+          sheets: preview.sheets,
+          sheetsTruncated: preview.truncated,
+        })
+        return
+      }
       const text = await api.getRoomDocRaw(roomId, doc.id)
-      setDocPreview({ title: doc.title, text, mime: doc.mime })
+      setDocPreview({ title: roomDocFileName(doc), text, mime: doc.mime })
     } catch (err) {
       flashError(err instanceof ApiError ? err.messageKey : 'error.generic')
     }
@@ -1324,13 +1378,30 @@ export function RoomPage() {
     resolvePersonaLabel: personaSeatLabel,
   }
 
-  const mentionables: Mentionable[] = personaMembers
-    .filter((m) => m.personaId !== null)
-    .map((m) => ({
-      id: m.personaId as string,
-      name: m.displayName,
-      avatarRef: m.personaId ? avatarOfPersona(m.personaId) : null,
-    }))
+  // @ 候选：在席分身 + 尚未挂到本条消息的工作区文件
+  const mentionables: Mentionable[] = [
+    ...personaMembers
+      .filter((m) => m.personaId !== null)
+      .map((m) => ({
+        id: m.personaId as string,
+        name: m.displayName,
+        avatarRef: m.personaId ? avatarOfPersona(m.personaId) : null,
+        kind: 'persona' as const,
+      })),
+    // 访客不可加附件，因此也不把工作区文件列进候选
+    ...(isVisitor
+      ? []
+      : roomDocs
+          .filter(
+            (doc) => doc.status === 'ready' && !attachments.some((a) => a.docId === doc.id),
+          )
+          .map((doc) => ({
+            id: doc.id,
+            name: roomDocFileName(doc),
+            avatarRef: null,
+            kind: 'doc' as const,
+          }))),
+  ]
   const replyMode: ReplyMode = room.settings.autoReply ?? 'round'
   const chainTypingMember = chainTypingPersonaId
     ? personaMembers.find((m) => m.personaId === chainTypingPersonaId)
@@ -1345,7 +1416,21 @@ export function RoomPage() {
   return (
     <div className="flex h-dvh min-w-0 bg-page">
       {/* 中列：头部 + 发言时间线 + 输入 */}
-      <main className="flex h-dvh min-w-0 flex-1 flex-col">
+      <main
+        className="relative flex h-dvh min-w-0 flex-1 flex-col"
+        onDragEnter={onChatDragEnter}
+        onDragOver={onChatDragOver}
+        onDragLeave={onChatDragLeave}
+        onDrop={onChatDrop}
+      >
+        {/* 拖入文件时的落点提示：松手即上传到工作区 */}
+        {dragActive ? (
+          <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center bg-page/75 p-6">
+            <div className="rounded-card border-2 border-dashed border-accent bg-surface px-5 py-4 text-[13px] text-secondary shadow-card">
+              {t('rooms.dropToUpload')}
+            </div>
+          </div>
+        ) : null}
         <RoomHeader
           roomId={roomId}
           title={room.title}
@@ -1556,6 +1641,11 @@ export function RoomPage() {
           onTyping={(typing) => send({ op: 'typing', state: typing })}
           onToggleHand={() => send({ op: myHandRaised ? 'lower_hand' : 'raise_hand' })}
           mentionables={mentionables}
+          onAttachDoc={(doc) =>
+            setAttachments((prev) =>
+              prev.some((a) => a.docId === doc.docId) ? prev : [...prev, doc],
+            )
+          }
           chip={composerChip}
           onCancelChip={() => {
             setQuoteTargetId(null)
@@ -1812,7 +1902,11 @@ export function RoomPage() {
           </>
         }
       >
-        <p className="text-[13px] text-secondary">{t('rooms.kickConfirmBody')}</p>
+        <p className="text-[13px] text-secondary">
+          {kickTarget?.memberKind === 'persona'
+            ? t('rooms.kickPersonaConfirmBody')
+            : t('rooms.kickConfirmBody')}
+        </p>
       </Modal>
 
       {/* 被移出提示：服务端已收线，离开时同步刷新会话态 */}

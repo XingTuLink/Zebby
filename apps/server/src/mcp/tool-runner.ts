@@ -1,6 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import type { ToolCallRecord } from '@zebby/shared'
-import type { PersonaRow, Repositories } from '@zebby/db'
+import type { PersonaRow, Repositories, RoomRow } from '@zebby/db'
+import { parseRoomSettingsJson } from '../serializers.js'
+import {
+  BUILTIN_SERVER_NAME,
+  findBuiltinTool,
+  isBuiltinServerName,
+  type BuiltinTools,
+} from '../tools/builtin.js'
 import { McpRuntimeError, type McpClientManager } from './client-manager.js'
 import { redactArguments } from './secrets.js'
 import type { ToolRequest } from './tool-block.js'
@@ -28,6 +35,8 @@ export interface PreparedToolCall {
   record: ToolCallRecord
   /** 未打码的参数，仅供执行；record 里是可展示副本 */
   rawArguments: Record<string, unknown>
+  /** 内置工具走本进程执行，不触达 MCP 服务器 */
+  builtin?: boolean
 }
 
 export interface ToolRunOutcome {
@@ -36,17 +45,25 @@ export interface ToolRunOutcome {
   injection: string | null
 }
 
+/** 执行所属房间与分身：内置工具按房间目录读写、产物按分身记账 */
+export interface ToolRunContext {
+  room: RoomRow
+  personaId: string
+}
+
 /** 发言链路依赖的最小执行器接口（测试可注入替身） */
 export interface ToolExecutor {
   prepare(
     persona: PersonaRow,
     requests: ToolRequest[],
     status?: ToolInitStatus,
+    context?: ToolRunContext,
   ): PreparedToolCall[]
   execute(
     prepared: PreparedToolCall[],
     signal: AbortSignal,
     onUpdate?: (records: ToolCallRecord[]) => void,
+    context?: ToolRunContext,
   ): Promise<ToolRunOutcome>
 }
 
@@ -63,7 +80,11 @@ function summarize(text: string): string {
 }
 
 function failureText(record: ToolCallRecord): string {
-  if (record.status === 'denied') return '（未获授权：该工具未绑定到此分身或服务器已停用，未执行）'
+  if (record.status === 'denied') {
+    return record.serverId === 'builtin'
+      ? '（未获授权：房间已关闭工具能力，未执行）'
+      : '（未获授权：该工具未绑定到此分身或服务器已停用，未执行）'
+  }
   return `（调用失败：${record.errorKey ?? 'mcp.callFailed'}，没有返回数据）`
 }
 
@@ -76,6 +97,8 @@ export class ToolRunner implements ToolExecutor {
   constructor(
     private readonly repos: Repositories,
     private readonly mcp: McpClientManager,
+    /** 内置工具执行器；缺省时内置工具请求一律 denied */
+    private readonly builtin: BuiltinTools | null = null,
   ) {}
 
   /** 建立调用记录（默认 running）；未授权请求直接记 denied */
@@ -83,6 +106,7 @@ export class ToolRunner implements ToolExecutor {
     persona: PersonaRow,
     requests: ToolRequest[],
     status: ToolInitStatus = 'running',
+    context?: ToolRunContext,
   ): PreparedToolCall[] {
     const servers = this.repos.mcpServers.listByWorkspace(persona.workspaceId)
     const byName = new Map(servers.map((server) => [server.name.trim(), server]))
@@ -91,10 +115,31 @@ export class ToolRunner implements ToolExecutor {
         .listBindings(persona.id)
         .map((binding) => `${binding.serverId}\u0000${binding.toolName}`),
     )
+    // 内置工具只受房间工具闸控制，不依赖 MCP 绑定
+    const builtinAllowed =
+      this.builtin !== null &&
+      context !== undefined &&
+      parseRoomSettingsJson(context.room.settingsJson).toolsEnabled !== false
 
     return requests.map((request) => {
-      const server = byName.get(request.server.trim())
       const rawArguments = request.arguments ?? {}
+
+      if (isBuiltinServerName(request.server)) {
+        const tool = findBuiltinTool(request.tool)
+        const allowed = builtinAllowed && tool !== null
+        const record: ToolCallRecord = {
+          callId: randomUUID(),
+          serverId: 'builtin',
+          serverName: BUILTIN_SERVER_NAME,
+          toolName: request.tool,
+          arguments: redactArguments(rawArguments) as Record<string, unknown>,
+          status: status === 'running' && !allowed ? 'denied' : status,
+          ...(status === 'running' && !allowed ? { errorKey: 'mcp.toolDenied' } : {}),
+        }
+        return { record, rawArguments, builtin: true }
+      }
+
+      const server = byName.get(request.server.trim())
       const allowed =
         server !== undefined &&
         server.archivedAt === null &&
@@ -121,6 +166,7 @@ export class ToolRunner implements ToolExecutor {
     prepared: PreparedToolCall[],
     signal: AbortSignal,
     onUpdate?: (records: ToolCallRecord[]) => void,
+    context?: ToolRunContext,
   ): Promise<ToolRunOutcome> {
     const records = prepared.map((item) => ({ ...item.record }))
     const snapshot = (): ToolCallRecord[] => records.map((record) => ({ ...record }))
@@ -141,6 +187,24 @@ export class ToolRunner implements ToolExecutor {
       }
       const started = Date.now()
       try {
+        if (prepared[i]!.builtin) {
+          if (!this.builtin || !context) throw new McpRuntimeError('mcp.callFailed')
+          const result = await this.builtin.run(record.toolName, prepared[i]!.rawArguments, {
+            room: context.room,
+            personaId: context.personaId,
+          })
+          record.durationMs = Date.now() - started
+          record.resultText = neutralize(result.text).slice(0, RESULT_STORE_MAX)
+          record.resultSummary = summarize(record.resultText)
+          if (result.isError) {
+            record.status = 'error'
+            record.errorKey = 'builtin.toolError'
+          } else {
+            record.status = 'ok'
+          }
+          onUpdate?.(snapshot())
+          continue
+        }
         const result = await this.mcp.callTool(
           record.serverId,
           record.toolName,

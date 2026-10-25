@@ -65,6 +65,7 @@ import type {
   RoomDetailDto,
   RoomDocListResponse,
   RoomDocPatchRequest,
+  RoomDocSheetPreview,
   RoomDocUploadResponse,
   RoomMemberDto,
   RoomList,
@@ -386,6 +387,9 @@ export const api = {
     if (!res.ok) throw new ApiError(res.status, 'error.generic')
     return res.text()
   },
+  /** 取 XLSX 预览：服务端解析后返回受限行列 */
+  getRoomDocSheets: (roomId: string, docId: string) =>
+    request<RoomDocSheetPreview>(`/api/rooms/${roomId}/docs/${docId}/sheets`),
   /** 工作区文档原件下载地址，浏览器直接点击即带 cookie 鉴权 */
   roomDocDownloadUrl: (roomId: string, docId: string) =>
     `/api/rooms/${roomId}/docs/${docId}/download`,

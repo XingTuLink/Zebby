@@ -99,6 +99,13 @@ describe('extractTrailingFunctionBlocks', () => {
     expect(r2.blocks.map((b) => b.tag)).toEqual(['zebby-fac', 'zebby-board'])
     expect(r2.text).toBe('发言')
   })
+
+  test('末尾块漏掉闭合围栏时仍剥离，围栏原文不裸露', () => {
+    const raw = '正文\n```zebby-write\n{"dir":"报告","file":"a.html"}'
+    const r = extractTrailingFunctionBlocks(raw)
+    expect(r.text).toBe('正文')
+    expect(r.blocks).toEqual([{ tag: 'zebby-write', body: '{"dir":"报告","file":"a.html"}' }])
+  })
 })
 
 describe('主持人动作白名单', () => {

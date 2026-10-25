@@ -51,11 +51,13 @@ import {
   roomCreateSchema,
   roomDocListResponseSchema,
   roomDocPatchRequestSchema,
+  roomDocSheetPreviewSchema,
   roomDocUploadResponseSchema,
   ROOM_DOC_MAX_BYTES,
   ROOM_DOC_MAX_BYTES_BINARY,
   ROOM_DOC_MAX_COUNT,
   ROOM_DOC_TITLE_MAX,
+  XLSX_MIME,
   roomMemberSeatPatchSchema,
   roomPatchSchema,
   roomPersonaAddSchema,
@@ -130,6 +132,7 @@ import {
   type AiWriteError,
 } from './domain/ai-write.js'
 import { isAbusiveTag, normalizeTagText, selectTopTags, tagKeyOf } from './domain/signal-rules.js'
+import { extractXlsxText, readXlsx, xlsxPreview } from './domain/xlsx.js'
 import { parseSkillMarkdown } from './domain/skill-markdown.js'
 import { renderRoomMinutesMarkdown } from './export/markdown.js'
 import {
@@ -1348,7 +1351,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     return c.json({ members: detailMembers(room.id) }, 201)
   })
 
-  // 移出席位：仅房主；仅真人在席成员，房主本人不可被移出
+  // 移出席位：仅房主；真人与分身均可移出，房主本人不可被移出
   app.delete('/api/rooms/:id/members/:memberId', (c) => {
     const room = requireRoom(c.req.param('id'))
     requireRoomHost(repos, room, c)
@@ -1359,16 +1362,27 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     if (!member || member.roomId !== room.id || member.leftAt) {
       throw new ResponseError(404, 'not_found', 'error.notFound')
     }
-    if (member.memberKind !== 'human') {
-      throw new ResponseError(400, 'persona_seat_unsupported', 'error.badRequest')
-    }
     if (member.userId !== null && member.userId === room.createdBy) {
       throw new ResponseError(400, 'cannot_kick_host', 'error.badRequest')
     }
     repos.roomMembers.leave(member.id)
-    // 访客会话与席位绑定：撤销后原 token 不能重连；账号会话不在此列
-    repos.sessions.revokeAllByMember(member.id)
-    kickConnections?.(room.id, member.id)
+    if (member.memberKind === 'human') {
+      // 访客会话与席位绑定：撤销后原 token 不能重连；账号会话不在此列
+      repos.sessions.revokeAllByMember(member.id)
+      kickConnections?.(room.id, member.id)
+    } else {
+      // 分身退席：中止它进行中的发言，并同步职能开关与主持人指针，避免留下空席位
+      if (member.personaId) manager?.get(room.id)?.abortPersona(member.personaId)
+      const members = repos.roomMembers.listByRoom(room.id)
+      repos.rooms.patch(room.id, {
+        enabledFacilitator: members.some((m) => m.seatRole === 'facilitator'),
+        enabledClerk: members.some((m) => m.seatRole === 'clerk'),
+        enabledDraftsperson: members.some((m) => m.seatRole === 'draftsperson'),
+        facilitatorPersonaId:
+          members.find((m) => m.seatRole === 'facilitator')?.personaId ?? null,
+      })
+      manager?.broadcastRoomUpdated(room.id)
+    }
     manager?.broadcastMembers(room.id)
     return c.json({ members: detailMembers(room.id) })
   })
@@ -1731,7 +1745,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
       return errorEnvelope(c, 413, 'payload_too_large', 'workspace.tooLarge')
     }
 
-    let ext: 'txt' | 'md' | 'pdf' | 'docx'
+    let ext: 'txt' | 'md' | 'pdf' | 'docx' | 'xlsx'
     let mime: string
     let text = ''
     let pageMap: string | null = null
@@ -1761,6 +1775,15 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
           return errorEnvelope(c, 415, 'unsupported_media_type', 'workspace.parseFailed')
         }
         status = 'failed'
+      }
+    } else if (binary === 'xlsx') {
+      ext = 'xlsx'
+      mime = XLSX_MIME
+      try {
+        // 工作簿原件保留供下载与二次修改，抽取文本只用于检索与注入
+        text = extractXlsxText(await readXlsx(bytes))
+      } catch {
+        return errorEnvelope(c, 415, 'unsupported_media_type', 'workspace.parseFailed')
       }
     } else {
       const parsed = parseTextDoc(bytes, file.name)
@@ -1811,6 +1834,23 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
       status: 200,
       headers: { 'content-type': 'text/plain; charset=utf-8' },
     })
+  })
+
+  // 表格预览：仅 XLSX 文档；服务端解析后返回受限行列，前端只做渲染
+  app.get('/api/rooms/:id/docs/:docId/sheets', async (c) => {
+    const room = requireRoom(c.req.param('id'))
+    const doc = requireRoomDoc(room.id, c.req.param('docId'))
+    if (doc.mime !== XLSX_MIME) {
+      return errorEnvelope(c, 415, 'unsupported_media_type', 'workspace.notSpreadsheet')
+    }
+    const asset = doc.assetId ? repos.fileAssets.get(doc.assetId) : null
+    if (!asset?.path) return errorEnvelope(c, 404, 'not_found', 'error.notFound')
+    try {
+      const workbook = await readXlsx(readFileSync(asset.path))
+      return c.json(roomDocSheetPreviewSchema.parse(xlsxPreview(workbook)))
+    } catch {
+      return errorEnvelope(c, 415, 'unsupported_media_type', 'workspace.parseFailed')
+    }
   })
 
   // 下载原件：按库内标题与真实类型返回附件，文件名保留扩展名
@@ -1904,8 +1944,6 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
       case 'invalid_target':
       case 'path_escape':
         return errorEnvelope(c, 400, 'invalid_target', 'workspace.writeInvalidTarget')
-      case 'file_exists':
-        return errorEnvelope(c, 409, 'file_exists', 'workspace.writeFileExists')
       case 'empty_content':
         return errorEnvelope(c, 400, 'empty_content', 'workspace.writeEmpty')
       case 'content_too_large':

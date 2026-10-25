@@ -168,22 +168,30 @@ describe('DELETE /api/rooms/:id/members/:memberId 移出席位', () => {
     expect(repos.sessions.get(seed.visitorSessionId)!.revokedAt).not.toBeNull()
   })
 
-  test('分身席位不可移出（400 persona_seat_unsupported）', async () => {
+  test('房主移出分身：席位退席并清空指向它的职能开关', async () => {
     const { app, repos, configId } = setup()
     seedUser(repos, 'host')
     const hostCookie = issueAccountCookie(repos, 'host')
     const seed = seedRoom(repos, configId, 'host')
+    const personaMember = repos.roomMembers.get(seed.personaMemberId)!
+    repos.roomMembers.assignSeatRole(seed.roomId, seed.personaMemberId, 'facilitator')
+    repos.rooms.patch(seed.roomId, {
+      enabledFacilitator: true,
+      facilitatorPersonaId: personaMember.personaId,
+    })
 
     const res = await app.request(`/api/rooms/${seed.roomId}/members/${seed.personaMemberId}`, {
       method: 'DELETE',
       headers: { cookie: hostCookie },
     })
 
-    expect(res.status).toBe(400)
-    expect(((await res.json()) as { error: { code: string } }).error.code).toBe(
-      'persona_seat_unsupported',
-    )
-    expect(repos.roomMembers.get(seed.personaMemberId)!.leftAt).toBeNull()
+    expect(res.status).toBe(200)
+    const body = (await res.json()) as { members: Array<{ id: string }> }
+    expect(body.members.some((m) => m.id === seed.personaMemberId)).toBe(false)
+    expect(repos.roomMembers.get(seed.personaMemberId)!.leftAt).not.toBeNull()
+    const room = repos.rooms.get(seed.roomId)!
+    expect(room.enabledFacilitator).toBe(false)
+    expect(room.facilitatorPersonaId).toBeNull()
   })
 
   test('房主本人不可被移出（400 cannot_kick_host）', async () => {

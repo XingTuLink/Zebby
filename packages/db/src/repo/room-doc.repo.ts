@@ -18,7 +18,7 @@ export type NewRoomDoc = {
   status?: 'ready' | 'failed'
 }
 
-export type RoomDocPatch = Partial<Pick<RoomDocRow, 'title' | 'pinned'>>
+export type RoomDocPatch = Partial<Pick<RoomDocRow, 'title' | 'pinned' | 'mime' | 'text' | 'uploaderId'>>
 
 /** 房间工作区文档仓储：列表按置顶优先、上传时间正序，供注入按同一顺序取用 */
 export class RoomDocRepository {
@@ -49,6 +49,11 @@ export class RoomDocRepository {
 
   get(id: string): RoomDocRow | null {
     return this.db.select().from(roomDocs).where(eq(roomDocs.id, id)).get() ?? null
+  }
+
+  /** 按资产查文档：同名覆盖时定位需要更新的文档行 */
+  getByAssetId(assetId: string): RoomDocRow | null {
+    return this.db.select().from(roomDocs).where(eq(roomDocs.assetId, assetId)).get() ?? null
   }
 
   listByRoom(roomId: string): RoomDocRow[] {

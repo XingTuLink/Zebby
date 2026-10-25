@@ -15,6 +15,7 @@
     "@zebby/model-gateway": "workspace:*",
     "@zebby/prompts": "workspace:*",
     "@zebby/shared": "workspace:*",
+    "exceljs": "^4.4.0",
     "hono": "^4.6.0",
     "mammoth": "1.13.0",
     "pdfjs-dist": "4.10.38"

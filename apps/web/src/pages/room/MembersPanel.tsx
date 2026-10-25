@@ -16,7 +16,7 @@ const SEAT_LABEL_KEY: Record<
 export interface MembersPanelProps {
   members: RoomMemberDto[]
   presence: PresenceMap
-  /** 房主可移出真人在席成员 */
+  /** 房主可移出真人与分身在席成员 */
   isHost: boolean
   /** 当前账号/访客自己的席位 id；房主本人不可被移出 */
   selfMemberId: string | null
@@ -24,7 +24,7 @@ export interface MembersPanelProps {
   onKick: (member: RoomMemberDto) => void
 }
 
-/** 在线成员列表：真人按在线态展示，分身标注职能；房主可移出真人 */
+/** 在线成员列表：真人按在线态展示，分身标注职能；房主可移出在席成员 */
 export function MembersPanel({
   members,
   presence,
@@ -44,7 +44,7 @@ export function MembersPanel({
 
   const renderRow = (m: RoomMemberDto) => {
     const status = statusOf(m)
-    const canKick = isHost && m.memberKind === 'human' && m.id !== selfMemberId
+    const canKick = isHost && m.id !== selfMemberId
     return (
       <div
         key={m.id}

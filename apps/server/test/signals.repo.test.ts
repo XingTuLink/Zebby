@@ -121,6 +121,8 @@ describe('花/番茄双写', () => {
   test('单次衰减：反馈只在下一条 done 之前待决，发言后自然滑出', async () => {
     const { repos, room, persona, personaSay } = setup()
     const first = personaSay()
+    // 等过一个毫秒刻度，确保反馈时间戳晚于这条 done（同毫秒会被窗口排除）
+    await new Promise((r) => setTimeout(r, 2))
     repos.signals.addReaction(first.id, 'tomato', VOTER)
     // 第一条之后收到的番茄：对下一次发言生效
     expect(repos.signals.pendingReactionCounts(room.id, persona.id, Date.now())).toEqual({

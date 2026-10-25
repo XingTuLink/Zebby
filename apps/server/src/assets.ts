@@ -93,7 +93,7 @@ export function saveRoomDocFile(
   roomId: string,
   docId: string,
   bytes: Uint8Array,
-  ext: 'txt' | 'md' | 'pdf' | 'docx',
+  ext: 'txt' | 'md' | 'pdf' | 'docx' | 'xlsx',
 ): string {
   const roomDir = join(filesDir, roomId)
   mkdirSync(roomDir, { recursive: true })

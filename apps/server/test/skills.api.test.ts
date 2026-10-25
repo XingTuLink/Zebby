@@ -392,6 +392,14 @@ describe('技能库 · 分身绑定', () => {
       alwaysInject: true,
     })
 
+    // 已有内置技能随版本同步正文，但保留启用状态与绑定
+    repos.skills.update(BUILTIN_WRITE_SKILL_ID, { body: '旧正文', alwaysInject: false })
+    ensureBuiltinSkills(repos)
+    const refreshed = repos.skills.get(BUILTIN_WRITE_SKILL_ID)!
+    expect(refreshed.body).toContain('zebby-write')
+    expect(refreshed.alwaysInject).toBe(true)
+    expect(repos.skills.listIdsForPersona(personaId)).toContain(BUILTIN_WRITE_SKILL_ID)
+
     // 新建分身通过接口创建时自动挂载内置技能
     const cfg = repos.modelConfigs.create({
       workspaceId: DEFAULT_WORKSPACE_ID,

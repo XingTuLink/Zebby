@@ -1,6 +1,7 @@
 import { buildToolsDirective } from '@zebby/prompts'
 import type { PersonaRow, Repositories, RoomRow } from '@zebby/db'
 import { parseRoomSettingsJson } from '../serializers.js'
+import { BUILTIN_SERVER_NAME, BUILTIN_TOOLS } from '../tools/builtin.js'
 
 /** 工具清单的字符预算：每轮都在 prompt 里，过大持续挤占上下文 */
 export const TOOL_CATALOG_BUDGET = 2400
@@ -42,8 +43,9 @@ function summarizeSchema(raw: string): string {
 
 /**
  * 构建本轮可注入的工具清单：
- * - 房间总开关关闭、或分身没有任何已绑定工具时返回 null（不注入）；
- * - 只列未归档且启用的服务器、且缓存里真实存在的工具；
+ * - 房间总开关关闭时返回 null（不注入）；
+ * - 内置工具（读写房间文件、受限脚本）始终列出，不依赖 MCP 绑定；
+ * - MCP 侧只列未归档且启用的服务器、且缓存里真实存在的已绑定工具；
  * - 超过 20 个或 2400 字符时截断并显式说明还有多少未列出。
  */
 export function buildToolsBlock(
@@ -54,18 +56,24 @@ export function buildToolsBlock(
   const settings = parseRoomSettingsJson(room.settingsJson)
   if (settings.toolsEnabled === false) return null
 
-  const bindings = repos.mcpServers.listBindings(persona.id)
-  if (bindings.length === 0) return null
+  const lines: string[] = []
+  let used = 0
+  for (const def of BUILTIN_TOOLS) {
+    const schema = summarizeSchema(JSON.stringify(def.inputSchema))
+    const line = `- ${BUILTIN_SERVER_NAME} / ${def.name}：${neutralize(def.description)}${schema ? `（${schema}）` : ''}`
+    if (used + line.length > TOOL_CATALOG_BUDGET) break
+    lines.push(line)
+    used += line.length + 1
+  }
 
+  const bindings = repos.mcpServers.listBindings(persona.id)
   const available = new Map(
     repos.mcpServers
       .listActiveWithTools(persona.workspaceId)
       .map(({ server, tools }) => [server.id, { server, tools }]),
   )
 
-  const lines: string[] = []
   let omitted = 0
-  let used = 0
   for (const binding of bindings) {
     const entry = available.get(binding.serverId)
     if (!entry || !entry.server.enabled) continue

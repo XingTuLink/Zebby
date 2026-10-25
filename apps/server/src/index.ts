@@ -22,6 +22,7 @@ import { VectorIndexer } from './domain/vector-index.js'
 import { RoomHub } from './ws/room-channel.js'
 import { McpClientManager } from './mcp/client-manager.js'
 import { ToolRunner } from './mcp/tool-runner.js'
+import { BuiltinTools } from './tools/builtin.js'
 import { InvokeService } from './speech/invoke.js'
 import { SummaryService } from './speech/summarize.js'
 import { BoundaryAnnouncer } from './speech/boundary.js'
@@ -156,6 +157,11 @@ async function main() {
   const closeTagger = new RoundCloseTagger(repos, cipher)
   // MCP 连接池：账号级常驻，房间中止只取消当次调用
   const mcp = new McpClientManager(repos, cipher)
+  // 内置工具：工作表读写与受限脚本执行，产物落盘后广播并补建向量索引
+  const builtinTools = new BuiltinTools(repos, roomFilesDir, (room) => {
+    hub.sinkFor(room.id).emit('workspace.updated', { roomId: room.id })
+    vectorIndexer.enqueue(room.id)
+  })
   // 发言主链路：分身流式作答、真中止、用量记账、轮次跟踪、客观收尾闸门
   const invoker = new InvokeService(
     repos,
@@ -165,7 +171,7 @@ async function main() {
     summarizer,
     closeTagger,
     drafter,
-    new ToolRunner(repos, mcp),
+    new ToolRunner(repos, mcp, builtinTools),
     embeddingService,
   )
   const aiWriter = new AiWriteService(repos, cipher, undefined, embeddingService)

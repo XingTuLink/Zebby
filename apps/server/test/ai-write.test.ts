@@ -80,6 +80,8 @@ describe('AI 写作目标校验', () => {
     expect(isValidAiWriteName('纪要', 60)).toBe(true)
     expect(isValidAiWriteFileName('讨论.md')).toBe(true)
     expect(isValidAiWriteFileName('v1.2-plan.MD')).toBe(true)
+    expect(isValidAiWriteFileName('report.html')).toBe(true)
+    expect(isValidAiWriteFileName('数据.csv')).toBe(true)
   })
 
   test('拒绝路径逃逸与非法字符', () => {
@@ -95,8 +97,10 @@ describe('AI 写作目标校验', () => {
     }
   })
 
-  test('文件名固定 .md 且主名非空', () => {
+  test('只允许 md/html/csv 且主名非空', () => {
     expect(isValidAiWriteFileName('讨论.txt')).toBe(false)
+    expect(isValidAiWriteFileName('script.js')).toBe(false)
+    expect(isValidAiWriteFileName('payload.exe')).toBe(false)
     expect(isValidAiWriteFileName('.md')).toBe(false)
     expect(isValidAiWriteFileName('a.md.exe')).toBe(false)
     expect(isValidAiWriteFileName('a b.md')).toBe(true)
@@ -111,7 +115,7 @@ describe('AI 写作目标校验', () => {
     expect(prepared.path).toBe(join(filesDir, id, '纪要', '讨论.md'))
   })
 
-  test('同名文件已存在时不覆盖', () => {
+  test('同名文件已存在时允许覆盖', () => {
     useTempFiles()
     const id = randomUUID()
     const dir = join(filesDir, id, '纪要')
@@ -119,7 +123,7 @@ describe('AI 写作目标校验', () => {
     const target = join(dir, '讨论.md')
     writeFileSync(target, 'old')
     const prepared = prepareAiWritePath(filesDir, id, '纪要', '讨论.md')
-    expect(prepared).toEqual({ ok: false, error: 'file_exists' })
+    expect(prepared).toEqual({ ok: true, path: target })
   })
 })
 
@@ -144,6 +148,90 @@ describe('AI 文档落盘', () => {
     expect(result.doc.uploaderId).toBe('persona-1')
     expect(repos.roomDocs.countByRoom(roomId)).toBe(1)
     expect(repos.docChunks.listByDoc(result.doc.id).length).toBeGreaterThan(0)
+  })
+
+  test('HTML 与 CSV 产物按扩展名登记类型', () => {
+    const repos = setup()
+    const roomId = randomUUID()
+    seedRoom(repos, roomId)
+    const room = repos.rooms.get(roomId)!
+    const html = persistAiDocument(repos, filesDir, room, {
+      dir: '报告',
+      file: '季度回顾.html',
+      content: [
+        '下面给你一份报告：',
+        '',
+        '```html',
+        '<!doctype html><html><body><h1>季度回顾</h1></body></html>',
+        '```',
+      ].join('\n'),
+      uploaderId: 'persona-1',
+    })
+    expect(html.ok).toBe(true)
+    if (!html.ok) return
+    expect(html.doc.mime).toBe('text/html')
+    expect(html.doc.title).toBe('季度回顾')
+    // 开场白与围栏不进入文件正文
+    expect(html.doc.text?.startsWith('<!doctype html>')).toBe(true)
+    expect(html.doc.text).not.toContain('```')
+    expect(repos.fileAssets.get(html.doc.assetId!)?.kind).toBe('doc/html')
+    expect(existsSync(html.path)).toBe(true)
+
+    const csv = persistAiDocument(repos, filesDir, room, {
+      dir: '数据',
+      file: '指标.csv',
+      content: '```csv\n月份,收入\n1月,100\n2月,120\n```',
+      uploaderId: 'persona-1',
+    })
+    expect(csv.ok).toBe(true)
+    if (!csv.ok) return
+    expect(csv.doc.mime).toBe('text/csv')
+    expect(csv.doc.title).toBe('指标')
+    expect(csv.doc.text).toBe('月份,收入\n1月,100\n2月,120')
+    expect(repos.fileAssets.get(csv.doc.assetId!)?.kind).toBe('doc/csv')
+  })
+
+  test('同名文档覆盖写入：复用同一文档与资产并刷新内容', () => {
+    const repos = setup()
+    const roomId = randomUUID()
+    seedRoom(repos, roomId)
+    const room = repos.rooms.get(roomId)!
+    const first = persistAiDocument(repos, filesDir, room, {
+      dir: '报告',
+      file: '季度回顾.html',
+      content: '<!doctype html><html><body>第一版</body></html>',
+      uploaderId: 'persona-1',
+    })
+    expect(first.ok).toBe(true)
+    if (!first.ok) return
+    const assetBefore = repos.fileAssets.get(first.doc.assetId!)!
+
+    const second = persistAiDocument(repos, filesDir, room, {
+      dir: '报告',
+      file: '季度回顾.html',
+      title: '季度回顾（修订）',
+      content: '<!doctype html><html><body>第二版，内容更长一些</body></html>',
+      uploaderId: 'persona-2',
+    })
+    expect(second.ok).toBe(true)
+    if (!second.ok) return
+
+    // 文档与资产仍为同一条记录，不新增文档
+    expect(second.doc.id).toBe(first.doc.id)
+    expect(second.doc.assetId).toBe(assetBefore.id)
+    expect(repos.roomDocs.countByRoom(roomId)).toBe(1)
+
+    // 磁盘内容、标题与上传者都被刷新
+    expect(readFileSync(second.path, 'utf8')).toContain('第二版，内容更长一些')
+    expect(second.doc.title).toBe('季度回顾（修订）')
+    expect(second.doc.uploaderId).toBe('persona-2')
+
+    // 资产元数据随新内容更新
+    const assetAfter = repos.fileAssets.get(assetBefore.id)!
+    expect(assetAfter.size).toBe(Buffer.byteLength(second.doc.text, 'utf8'))
+    expect(assetAfter.size).toBeGreaterThan(assetBefore.size)
+    expect(assetAfter.sha256).not.toBe(assetBefore.sha256)
+    expect(repos.docChunks.listByDoc(second.doc.id).length).toBeGreaterThan(0)
   })
 
   test('非法目标直接拒绝，不产生任何文档', () => {

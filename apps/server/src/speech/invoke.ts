@@ -21,7 +21,6 @@ import { parseRoomSettingsJson, toEvidenceDto, toMessageDto } from '../serialize
 import type { RoomHub } from '../ws/room-channel.js'
 import { buildPersonaContext } from './context.js'
 import { MeetingActionService } from './meeting-actions.js'
-import { extractTrailingFunctionBlocks } from './function-blocks.js'
 import type { SummaryService } from './summarize.js'
 import { RoundCloseTagger } from './close-tag.js'
 import { nextRoundNumber } from './close-criteria.js'
@@ -732,21 +731,16 @@ export class InvokeService {
     // 终态：先从正文末尾剥离工具请求，再处理会议职能动作块与引用块，顺序互不影响
     const toolExtraction = extractToolRequests(text, runState.maxToolCalls)
     let finalizedText = toolExtraction.text
-    if (room.mode === 'meeting') {
-      const seat = this.repos.roomMembers
-        .listByRoom(room.id)
-        .find((m) => m.personaId === target.persona.id)
-      finalizedText = await this.meetingActions.apply(
-        room,
-        messageId,
-        { personaId: target.persona.id, seatRole: seat?.seatRole ?? null },
-        finalizedText,
-      )
-    }
-    // 自由模式没有职能席位：尾部职能/写作围栏只剥离不执行，避免原始 JSON 上墙
-    if (room.mode === 'free') {
-      finalizedText = extractTrailingFunctionBlocks(finalizedText).text
-    }
+    // 会议房间按席位执行职能动作；自由房间只受理写作提案，其他职能块仍只剥离不执行
+    const seat = this.repos.roomMembers
+      .listByRoom(room.id)
+      .find((m) => m.personaId === target.persona.id)
+    finalizedText = await this.meetingActions.apply(
+      room,
+      messageId,
+      { personaId: target.persona.id, seatRole: seat?.seatRole ?? null },
+      finalizedText,
+    )
     // 厂商内部通道记号（<|start|>assistant<|channel|>analysis 等）两轨都兜底截断，
     // 防止思考频道原文被当正文整条上墙
     if (finalizedText.includes('<|')) {
@@ -928,7 +922,8 @@ export class InvokeService {
 
     const sink = this.hub.sinkFor(room.id)
     const round = runState.toolRound + 1
-    const prepared = this.toolRunner.prepare(target.persona, requests)
+    const toolContext = { room, personaId: target.persona.id }
+    const prepared = this.toolRunner.prepare(target.persona, requests, 'running', toolContext)
     const message = this.createToolMessage(
       room,
       target,
@@ -940,13 +935,18 @@ export class InvokeService {
     )
     sink.emit('message.created', { message: toMessageDto(message) })
 
-    const result = await this.toolRunner.execute(prepared, controller.signal, (calls) => {
-      const updated = this.repos.messages.finish(message.id, {
-        status: 'streaming',
-        payloadJson: toolPayloadJson(round, runState.invokeId, parentMessageId, calls),
-      })
-      if (updated) sink.emit('message.updated', { message: toMessageDto(updated) })
-    })
+    const result = await this.toolRunner.execute(
+      prepared,
+      controller.signal,
+      (calls) => {
+        const updated = this.repos.messages.finish(message.id, {
+          status: 'streaming',
+          payloadJson: toolPayloadJson(round, runState.invokeId, parentMessageId, calls),
+        })
+        if (updated) sink.emit('message.updated', { message: toMessageDto(updated) })
+      },
+      toolContext,
+    )
 
     // 成功、失败、中止都在这里收口；进程重启由启动复位兜底
     const finished = this.repos.messages.finish(message.id, {
@@ -1039,7 +1039,10 @@ export class InvokeService {
     if (!this.toolRunner || requests.length === 0) return
     if (runState.toolRound >= runState.maxToolRounds) return
     const round = runState.toolRound + 1
-    const prepared = this.toolRunner.prepare(target.persona, requests, 'skipped')
+    const prepared = this.toolRunner.prepare(target.persona, requests, 'skipped', {
+      room,
+      personaId: target.persona.id,
+    })
     const message = this.createToolMessage(
       room,
       target,

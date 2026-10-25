@@ -1,0 +1,20 @@
+import type { RoomRow } from '@zebby/db'
+
+/** 工具产物统一落在房间目录下的这个子目录 */
+export const ARTIFACT_DIR = '工具产物'
+
+export interface BuiltinToolResult {
+  text: string
+  isError: boolean
+}
+
+export interface BuiltinToolContext {
+  room: RoomRow
+  /** 发起调用的分身；产物按分身记账 */
+  personaId: string
+}
+
+/** 工具失败：统一收敛成模型可读的一行说明 */
+export function builtinError(message: string): BuiltinToolResult {
+  return { text: `（内置工具失败：${message}）`, isError: true }
+}

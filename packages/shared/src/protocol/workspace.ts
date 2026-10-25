@@ -7,12 +7,20 @@ export const ROOM_DOC_MAX_BYTES_BINARY = 20 * 1024 * 1024
 export const ROOM_DOC_MAX_COUNT = 20
 export const ROOM_DOC_TITLE_MAX = 200
 
-/** 文档类型：纯文本/Markdown 原样入库，PDF/DOCX 由服务端抽取正文后入库 */
+export const XLSX_MIME =
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' as const
+export const JSON_MIME = 'application/json' as const
+
+/** 文档类型：纯文本/Markdown 原样入库，PDF/DOCX/XLSX 由服务端抽取正文后入库 */
 export const roomDocMimeSchema = z.enum([
   'text/plain',
   'text/markdown',
+  'text/html',
+  'text/csv',
+  'application/json',
   'application/pdf',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  XLSX_MIME,
 ])
 export type RoomDocMime = z.infer<typeof roomDocMimeSchema>
 
@@ -56,3 +64,25 @@ export const roomDocUploadResponseSchema = z
   .object({ doc: roomDocDtoSchema })
   .strict()
 export type RoomDocUploadResponse = z.infer<typeof roomDocUploadResponseSchema>
+
+/** 表格预览上限：前端只渲染这么多，完整内容走下载 */
+export const ROOM_DOC_PREVIEW_SHEETS_MAX = 5
+export const ROOM_DOC_PREVIEW_ROWS_MAX = 200
+export const ROOM_DOC_PREVIEW_COLS_MAX = 30
+
+const previewSheetSchema = z
+  .object({
+    name: z.string(),
+    /** 以列为单位的矩形网格，单元格已转成展示文本 */
+    rows: z.array(z.array(z.string())).max(ROOM_DOC_PREVIEW_ROWS_MAX),
+  })
+  .strict()
+
+/** XLSX 预览载荷：按工作表给出受限行列，truncated 表示还有未返回的行列或工作表 */
+export const roomDocSheetPreviewSchema = z
+  .object({
+    sheets: z.array(previewSheetSchema).max(ROOM_DOC_PREVIEW_SHEETS_MAX),
+    truncated: z.boolean(),
+  })
+  .strict()
+export type RoomDocSheetPreview = z.infer<typeof roomDocSheetPreviewSchema>

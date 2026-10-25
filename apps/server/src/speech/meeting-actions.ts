@@ -11,7 +11,12 @@ import {
   type FacAction,
 } from '@zebby/shared'
 import type { ModelConfigRow, PersonaRow, Repositories, RoomMemberRow, RoomRow } from '@zebby/db'
-import { isValidAiWriteFileName, isValidAiWriteName } from '../domain/ai-write.js'
+import {
+  aiWriteStem,
+  isValidAiWriteFileName,
+  isValidAiWriteName,
+  normalizeAiWriteContent,
+} from '../domain/ai-write.js'
 import { toWriteProposalDto } from '../serializers.js'
 import type { RoomHub } from '../ws/room-channel.js'
 import { evaluateCloseCriteria } from './close-criteria.js'
@@ -181,7 +186,8 @@ export class MeetingActionService {
     ) {
       return [{ type: 'zebby-write', applied: false, detail: 'invalid_target' }]
     }
-    const content = text.trim()
+    // 模型可能在正文前加开场白或包一层代码围栏，按产物类型提取真正内容
+    const content = normalizeAiWriteContent(file, text.trim())
     if (!content) return [{ type: 'zebby-write', applied: false, detail: 'empty_content' }]
     if (content.length > AI_WRITE_CONTENT_MAX) {
       return [{ type: 'zebby-write', applied: false, detail: 'content_too_large' }]
@@ -198,7 +204,7 @@ export class MeetingActionService {
       personaId: seat.personaId,
       dirName: dir,
       fileName: file,
-      title: parsed.data.title ?? file.replace(/\.md$/i, ''),
+      title: parsed.data.title ?? aiWriteStem(file),
       content,
     })
     this.hub.sinkFor(room.id).emit('write.proposed', { proposal: toWriteProposalDto(proposal) })

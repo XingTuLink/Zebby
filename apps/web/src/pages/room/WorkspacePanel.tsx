@@ -1,7 +1,7 @@
 import { useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { FileText, Upload } from 'lucide-react'
-import type { RoomDocDto, VectorIndexStatusDto } from '@zebby/shared'
+import { XLSX_MIME, type RoomDocDto, type RoomDocSheetPreview, type VectorIndexStatusDto } from '@zebby/shared'
 import { api } from '../../lib/api.js'
 import { Markdown } from '../../components/Markdown.js'
 import { Badge, Button, Modal } from '../../components/ui.js'
@@ -11,6 +11,9 @@ export interface DocPreview {
   title: string
   text: string
   mime: string
+  /** XLSX 预览：服务端解析后的受限行列 */
+  sheets?: RoomDocSheetPreview['sheets']
+  sheetsTruncated?: boolean
 }
 
 export interface WorkspacePanelProps {
@@ -32,6 +35,25 @@ export interface WorkspacePanelProps {
   rebuildingIndex?: boolean
   /** 真人指令写作入口：仅会议模式且存在写作席位时传入 */
   onAiWrite?: () => void
+}
+
+/** 文档类型 → 扩展名：列表与下载都带后缀，下载后不会变成无类型文件 */
+const DOC_EXT: Record<string, string> = {
+  'text/plain': 'txt',
+  'text/markdown': 'md',
+  'text/html': 'html',
+  'text/csv': 'csv',
+  'application/json': 'json',
+  'application/pdf': 'pdf',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
+  [XLSX_MIME]: 'xlsx',
+}
+
+/** 工作区展示文件名：标题缺扩展名时按 mime 补上 */
+export function roomDocFileName(doc: Pick<RoomDocDto, 'title' | 'mime'>): string {
+  const ext = DOC_EXT[doc.mime]
+  if (!ext || new RegExp(`\\.${ext}$`, 'i').test(doc.title)) return doc.title
+  return `${doc.title}.${ext}`
 }
 
 /** 房间工作区面板：背景文件列表与上传/置顶/删除/看原文入口 */
@@ -98,7 +120,7 @@ export function WorkspacePanel({
           <input
             ref={fileRef}
             type="file"
-            accept=".txt,.md,.markdown,.pdf,.docx,text/plain,text/markdown,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            accept=".txt,.md,.markdown,.csv,.pdf,.docx,.xlsx,text/plain,text/markdown,text/csv,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             className="hidden"
             onChange={(e) => {
               const file = e.target.files?.[0]
@@ -137,7 +159,7 @@ export function WorkspacePanel({
           >
             <div className="flex items-start gap-2">
               <FileText size={14} strokeWidth={1.5} className="mt-0.5 shrink-0 text-tertiary" />
-              <span className="min-w-0 flex-1 break-words">{doc.title}</span>
+              <span className="min-w-0 flex-1 break-words">{roomDocFileName(doc)}</span>
               {doc.pinned ? <Badge tone="accent">{t('rooms.workspacePinned')}</Badge> : null}
               {doc.status === 'failed' ? (
                 <Badge tone="danger">{t('rooms.workspaceFailed')}</Badge>
@@ -152,7 +174,7 @@ export function WorkspacePanel({
               </Button>
               <a
                 href={api.roomDocDownloadUrl(doc.roomId, doc.id)}
-                download={doc.title}
+                download={roomDocFileName(doc)}
                 className="inline-flex items-center justify-center rounded-button px-2 py-1 text-xs font-medium text-secondary transition-colors hover:bg-muted hover:text-content"
               >
                 {t('rooms.workspaceDownload')}
@@ -181,10 +203,25 @@ export function WorkspacePanel({
       )}
 
       <Modal open={preview !== null} title={preview?.title ?? ''} onClose={onClosePreview} wide>
-        {preview?.mime === 'text/markdown' ? (
+        {preview?.mime === XLSX_MIME ? (
+          <SheetPreview
+            sheets={preview.sheets ?? []}
+            truncated={preview.sheetsTruncated ?? false}
+          />
+        ) : preview?.mime === 'text/html' ? (
+          <iframe
+            // 生成内容不可信：只授予脚本权限、不授予同源，脚本无法触碰应用存储与接口
+            sandbox="allow-scripts"
+            srcDoc={withPreviewCsp(preview.text)}
+            title={preview.title}
+            className="h-[70vh] w-full rounded-card border border-line bg-white"
+          />
+        ) : preview?.mime === 'text/markdown' ? (
           <div className="max-h-[70vh] overflow-y-auto pr-1">
             <Markdown text={preview.text} />
           </div>
+        ) : preview?.mime === 'text/csv' ? (
+          <CsvTable text={preview.text} />
         ) : (
           <pre className="max-h-[70vh] overflow-y-auto whitespace-pre-wrap break-words font-mono text-xs leading-5 text-content">
             {preview?.text}
@@ -193,6 +230,155 @@ export function WorkspacePanel({
       </Modal>
     </div>
   )
+}
+
+/** 预览 HTML 时禁止一切外部请求，只允许内联样式与脚本：与自包含产物约定一致 */
+const PREVIEW_CSP =
+  "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:"
+
+/** 把预览 CSP 插到文档最前面，避免脚本先于策略执行 */
+function withPreviewCsp(html: string): string {
+  const meta = `<meta http-equiv="Content-Security-Policy" content="${PREVIEW_CSP}">`
+  const head = /<head[^>]*>/i.exec(html)
+  if (head) {
+    const at = head.index + head[0].length
+    return `${html.slice(0, at)}${meta}${html.slice(at)}`
+  }
+  if (/<html[^>]*>/i.test(html)) {
+    return html.replace(/<html[^>]*>/i, (tag) => `${tag}<head>${meta}</head>`)
+  }
+  return `${meta}${html}`
+}
+
+/** XLSX 预览：按工作表分节渲染，行列已由服务端限制 */
+function SheetPreview({
+  sheets,
+  truncated,
+}: {
+  sheets: RoomDocSheetPreview['sheets']
+  truncated: boolean
+}) {
+  const { t } = useTranslation()
+  if (sheets.length === 0) {
+    return <p className="py-4 text-center text-xs text-tertiary">{t('rooms.workspaceSheetEmpty')}</p>
+  }
+  return (
+    <div className="flex max-h-[70vh] flex-col gap-3 overflow-auto pr-1">
+      {sheets.map((sheet) => (
+        <section key={sheet.name} className="flex flex-col gap-1.5">
+          <h4 className="text-xs font-medium text-secondary">{sheet.name}</h4>
+          {sheet.rows.length === 0 ? (
+            <p className="px-2 py-2 text-xs text-tertiary">{t('rooms.workspaceSheetEmpty')}</p>
+          ) : (
+            <div className="overflow-auto rounded-card border border-line">
+              <table className="w-full border-collapse text-xs">
+                <tbody>
+                  {sheet.rows.map((row, rowIndex) => (
+                    <tr key={rowIndex}>
+                      {row.map((cell, colIndex) => (
+                        <td
+                          key={colIndex}
+                          className="whitespace-nowrap border-b border-line px-2 py-1 align-top text-content"
+                        >
+                          {cell}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      ))}
+      {truncated ? (
+        <p className="text-[11px] text-tertiary">{t('rooms.workspaceSheetTruncated')}</p>
+      ) : null}
+    </div>
+  )
+}
+
+/** CSV 预览：首行当表头，最多渲染 500 行，超出部分仍可下载查看 */
+const CSV_PREVIEW_ROWS = 500
+
+function CsvTable({ text }: { text: string }) {
+  const rows = parseCsv(text).slice(0, CSV_PREVIEW_ROWS)
+  const [header, ...body] = rows
+  if (!header) {
+    return <p className="py-4 text-center text-xs text-tertiary">{text.trim()}</p>
+  }
+  return (
+    <div className="max-h-[70vh] overflow-auto rounded-card border border-line">
+      <table className="w-full border-collapse text-xs">
+        <thead className="sticky top-0 bg-muted">
+          <tr>
+            {header.map((cell, index) => (
+              <th
+                key={index}
+                className="border-b border-line px-2 py-1.5 text-left font-medium text-secondary"
+              >
+                {cell}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {body.map((row, rowIndex) => (
+            <tr key={rowIndex}>
+              {header.map((_, colIndex) => (
+                <td
+                  key={colIndex}
+                  className="border-b border-line px-2 py-1.5 align-top text-content"
+                >
+                  {row[colIndex] ?? ''}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+/** 极简 CSV 解析：支持引号包裹、双引号转义与 CRLF；忽略纯空行 */
+function parseCsv(text: string): string[][] {
+  const rows: string[][] = []
+  let row: string[] = []
+  let cell = ''
+  let quoted = false
+  for (let i = 0; i < text.length; i += 1) {
+    const char = text[i]!
+    if (quoted) {
+      if (char !== '"') {
+        cell += char
+      } else if (text[i + 1] === '"') {
+        cell += '"'
+        i += 1
+      } else {
+        quoted = false
+      }
+      continue
+    }
+    if (char === '"') {
+      quoted = true
+    } else if (char === ',') {
+      row.push(cell)
+      cell = ''
+    } else if (char === '\n') {
+      row.push(cell)
+      rows.push(row)
+      row = []
+      cell = ''
+    } else if (char !== '\r') {
+      cell += char
+    }
+  }
+  if (cell.length > 0 || row.length > 0) {
+    row.push(cell)
+    rows.push(row)
+  }
+  return rows.filter((line) => line.some((item) => item.trim().length > 0))
 }
 
 /** 字节数展示：不足 1KB 显示原值 */

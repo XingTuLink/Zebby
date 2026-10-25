@@ -204,6 +204,30 @@ describe('分身自判写作提案', () => {
     expect(repos.roomWriteProposals.listPendingByRoom(roomId)).toHaveLength(1)
   })
 
+  test('HTML 提案会提取围栏内的正文，不把开场白写进文件', async () => {
+    const repos = setup()
+    const roomId = randomUUID()
+    seedRoom(repos, roomId, 'free')
+    const { hub } = fakeHub()
+    const service = new MeetingActionService(repos, hub)
+    const raw = [
+      '下面给你一份精简版：',
+      '',
+      '```html',
+      '<!doctype html><html><body><h1>报告</h1></body></html>',
+      '```',
+      '',
+      '```zebby-write',
+      '{"dir":"报告","file":"季度回顾.html"}',
+      '```',
+    ].join('\n')
+    await service.apply(repos.rooms.get(roomId)!, 'msg-1', { personaId: 'p1', seatRole: null }, raw)
+    const proposal = repos.roomWriteProposals.listPendingByRoom(roomId)[0]!
+    expect(proposal.content.startsWith('<!doctype html>')).toBe(true)
+    expect(proposal.content).not.toContain('```')
+    expect(proposal.title).toBe('季度回顾')
+  })
+
   test('会议房间没有任何写作席位时块只剥离、不执行', async () => {
     const repos = setup()
     const roomId = randomUUID()

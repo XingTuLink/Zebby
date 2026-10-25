@@ -25,11 +25,12 @@ export interface ComposerAttachment {
   title: string
 }
 
-/** @ 候选分身 */
+/** @ 候选：在席分身或工作区文件 */
 export interface Mentionable {
   id: string
   name: string
   avatarRef: string | null
+  kind: 'persona' | 'doc'
 }
 
 /** 真人发言后的自动应答方式 */
@@ -44,12 +45,14 @@ export interface ComposerProps {
   /** 输入态变化：开始/停止打字 */
   onTyping: (typing: boolean) => void
   onToggleHand: () => void
-  /** @ 弹窗候选（在席分身） */
+  /** @ 弹窗候选（在席分身 + 工作区文件） */
   mentionables: Mentionable[]
   chip: ComposerChip | null
   onCancelChip: () => void
   /** 本条消息附件（工作区文档） */
   attachments: ComposerAttachment[]
+  /** @ 选中工作区文件时把它挂到本条消息附件上 */
+  onAttachDoc: (doc: ComposerAttachment) => void
   /** 访客与已散房间不可添加附件 */
   canAttach: boolean
   attaching: boolean
@@ -75,6 +78,7 @@ export function Composer({
   chip,
   onCancelChip,
   attachments,
+  onAttachDoc,
   canAttach,
   attaching,
   onAttachFiles,
@@ -97,7 +101,7 @@ export function Composer({
     const list = q
       ? mentionables.filter((m) => m.name.toLowerCase().includes(q))
       : mentionables
-    return list.slice(0, 8)
+    return list.slice(0, 12)
   }, [mentionQuery, mentionables])
 
   function detectMention(value: string, caret: number) {
@@ -118,7 +122,12 @@ export function Composer({
     const head = before.replace(MENTION_QUERY_RE, `$1@${m.name} `)
     const next = head + after
     onDraftChange(next)
-    pickedMentions.current.set(m.id, m.name)
+    if (m.kind === 'persona') {
+      pickedMentions.current.set(m.id, m.name)
+    } else {
+      // 文件候选：正文留 @文件名 作为指代，同时把文件挂到本条消息附件
+      onAttachDoc({ docId: m.id, title: m.name })
+    }
     setMentionQuery(null)
     requestAnimationFrame(() => {
       el?.focus()
@@ -175,6 +184,9 @@ export function Composer({
   }
 
   const pickerOpen = mentionQuery !== null && mentionCandidates.length > 0
+  // 分组展示：分身在前、文件在后；键盘序号仍按合并后的顺序连续
+  const personaCandidates = mentionCandidates.filter((m) => m.kind === 'persona')
+  const docCandidates = mentionCandidates.filter((m) => m.kind === 'doc')
 
   return (
     <>
@@ -210,7 +222,12 @@ export function Composer({
           {pickerOpen ? (
             <div className="absolute bottom-full left-0 mb-2 w-64 overflow-hidden rounded-card border border-line bg-surface shadow-card">
               <ul className="max-h-60 overflow-y-auto py-1">
-                {mentionCandidates.map((m, i) => (
+                {personaCandidates.length > 0 ? (
+                  <li className="px-3 pt-1.5 pb-1 text-[11px] font-medium text-tertiary">
+                    {t('rooms.mentionPersonas')}
+                  </li>
+                ) : null}
+                {personaCandidates.map((m, i) => (
                   <li key={m.id}>
                     <button
                       type="button"
@@ -229,6 +246,35 @@ export function Composer({
                     </button>
                   </li>
                 ))}
+                {docCandidates.length > 0 ? (
+                  <li className="px-3 pt-2 pb-1 text-[11px] font-medium text-tertiary">
+                    {t('rooms.mentionFiles')}
+                  </li>
+                ) : null}
+                {docCandidates.map((m, i) => {
+                  const index = personaCandidates.length + i
+                  return (
+                    <li key={m.id}>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault()
+                          insertMention(m)
+                        }}
+                        onMouseEnter={() => setActiveIndex(index)}
+                        className={cn(
+                          'flex w-full items-center gap-2 px-3 py-1.5 text-left text-[13px]',
+                          index === activeIndex ? 'bg-muted' : '',
+                        )}
+                      >
+                        <span className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full bg-muted text-primary">
+                          <FileText size={12} strokeWidth={1.7} />
+                        </span>
+                        <span className="truncate">{m.name}</span>
+                      </button>
+                    </li>
+                  )
+                })}
               </ul>
             </div>
           ) : null}
@@ -316,12 +362,14 @@ export function Composer({
                   (e.target as HTMLTextAreaElement).selectionStart,
                 )
               }
-              onKeyUp={(e) =>
+              onKeyUp={(e) => {
+                // 方向键与确认键只用于候选导航；这里再检测会清空查询并把高亮重置回第一项
+                if (['ArrowDown', 'ArrowUp', 'Enter', 'Tab', 'Escape'].includes(e.key)) return
                 detectMention(
                   (e.target as HTMLTextAreaElement).value,
                   (e.target as HTMLTextAreaElement).selectionStart,
                 )
-              }
+              }}
               onBlur={() => {
                 if (typingSent.current) {
                   typingSent.current = false
