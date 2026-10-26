@@ -171,8 +171,14 @@ describe('管理后台 · 鉴权与权限点', () => {
       'room.create',
       'room.invite',
       'room.export',
+      'workspace.models',
+      'workspace.personas',
+      'workspace.skills',
+      'workspace.mcp',
       'admin.accounts',
-      'admin.org',
+      'admin.departments',
+      'admin.roles',
+      'admin.rooms',
       'admin.settings',
     ])
 
@@ -454,7 +460,7 @@ describe('管理后台 · 房间与系统配置', () => {
       leftAt: null,
     })
 
-    // 普通成员无 admin.org 权限
+    // 普通成员无 admin.rooms 权限
     const member = seedMember(repos, 'plain')
     const denied = await del(app, `/api/admin/rooms/${room.id}`, `zebby_session=${member}`)
     expect(denied.status).toBe(403)
@@ -476,6 +482,7 @@ describe('管理后台 · 房间与系统配置', () => {
     const initialBody: any = await initial.json()
     expect(initialBody.settings['registration.selfServeEnabled']).toBe(false)
     expect(initialBody.settings['invite.defaultTtlMinutes']).toBe(1440)
+    expect(initialBody.settings['server.port']).toBe(45321)
 
     const put = await app.request('/api/admin/settings', {
       method: 'PUT',
@@ -483,12 +490,14 @@ describe('管理后台 · 房间与系统配置', () => {
       body: JSON.stringify({
         'registration.selfServeEnabled': true,
         'session.accountTtlDays': 7,
+        'server.port': 45_500,
       }),
     })
     expect(put.status).toBe(200)
     const putBody: any = await put.json()
     expect(putBody.settings['registration.selfServeEnabled']).toBe(true)
     expect(putBody.settings['session.accountTtlDays']).toBe(7)
+    expect(putBody.settings['server.port']).toBe(45_500)
     // 未给出的键保持缺省
     expect(putBody.settings['invite.defaultTtlMinutes']).toBe(1440)
 
@@ -498,5 +507,12 @@ describe('管理后台 · 房间与系统配置', () => {
       body: JSON.stringify({ 'invite.defaultTtlMinutes': 1 }),
     })
     expect(bad.status).toBe(400)
+
+    const badPort = await app.request('/api/admin/settings', {
+      method: 'PUT',
+      headers: { cookie, ...jsonHeaders },
+      body: JSON.stringify({ 'server.port': 70_000 }),
+    })
+    expect(badPort.status).toBe(400)
   })
 })

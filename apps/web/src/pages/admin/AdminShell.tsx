@@ -13,9 +13,9 @@ interface AdminTab {
 
 const TABS: AdminTab[] = [
   { to: '/admin/accounts', perm: 'admin.accounts', key: 'admin.tabAccounts' },
-  { to: '/admin/departments', perm: 'admin.org', key: 'admin.tabDepartments' },
-  { to: '/admin/roles', perm: 'admin.org', key: 'admin.tabRoles' },
-  { to: '/admin/rooms', perm: 'admin.org', key: 'admin.tabRooms' },
+  { to: '/admin/departments', perm: 'admin.departments', key: 'admin.tabDepartments' },
+  { to: '/admin/roles', perm: 'admin.roles', key: 'admin.tabRoles' },
+  { to: '/admin/rooms', perm: 'admin.rooms', key: 'admin.tabRooms' },
   { to: '/admin/settings', perm: 'admin.settings', key: 'admin.tabSettings' },
 ]
 

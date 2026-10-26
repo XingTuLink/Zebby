@@ -61,6 +61,7 @@ import type {
   Profile,
   ProfileUpdate,
   ReactionKind,
+  RegisterRequest,
   RoomCreate,
   RoomPatch,
   RoomDetailDto,
@@ -133,6 +134,11 @@ export const api = {
     }),
   login: (input: LoginRequest) =>
     request<AuthUser>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  register: (input: RegisterRequest) =>
+    request<AuthUser>('/api/auth/register', {
       method: 'POST',
       body: JSON.stringify(input),
     }),

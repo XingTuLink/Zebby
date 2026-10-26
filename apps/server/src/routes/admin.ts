@@ -167,7 +167,7 @@ export function registerAdminRoutes(
 
   /* --------------------------------- 部门 --------------------------------- */
 
-  guard('admin.org', '/api/admin/departments')
+  guard('admin.departments', '/api/admin/departments')
 
   app.get('/api/admin/departments', (c) =>
     c.json(
@@ -246,7 +246,7 @@ export function registerAdminRoutes(
 
   /* --------------------------------- 角色 --------------------------------- */
 
-  guard('admin.org', '/api/admin/roles')
+  guard('admin.roles', '/api/admin/roles')
 
   app.get('/api/admin/roles', (c) =>
     c.json(roleListResponseSchema.parse({ roles: repos.roles.list().map(toRoleDto) })),
@@ -315,7 +315,7 @@ export function registerAdminRoutes(
 
   /* ------------------------------ 房间（列表 / 删除） ------------------------------ */
 
-  guard('admin.org', '/api/admin/rooms')
+  guard('admin.rooms', '/api/admin/rooms')
 
   app.get('/api/admin/rooms', (c) =>
     c.json(

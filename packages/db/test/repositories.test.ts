@@ -1034,7 +1034,15 @@ describe('RoleRepository', () => {
     const member = repos.roles.findByName('member')!
     expect(repos.roles.list()).toHaveLength(2)
     expect(admin.isBuiltin).toBe(true)
-    expect(JSON.parse(member.permissionsJson)).toEqual(['room.create', 'room.invite', 'room.export'])
+    expect(JSON.parse(member.permissionsJson)).toEqual([
+      'room.create',
+      'room.invite',
+      'room.export',
+      'workspace.models',
+      'workspace.personas',
+      'workspace.skills',
+      'workspace.mcp',
+    ])
     expect(repos.roles.remove(admin.id)).toBe(false)
     expect(repos.roles.remove('missing')).toBe(false)
 
@@ -1095,6 +1103,7 @@ describe('SystemSettingRepository', () => {
       'invite.defaultTtlMinutes': 1440,
       'session.accountTtlDays': 30,
       'room.defaults': { budgetTokens: null, budgetCost: null, maxRounds: null },
+      'server.port': 45321,
     })
   })
 })

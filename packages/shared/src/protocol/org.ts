@@ -10,8 +10,14 @@ export const permissionKeySchema = z.enum([
   'room.create',
   'room.invite',
   'room.export',
+  'workspace.models',
+  'workspace.personas',
+  'workspace.skills',
+  'workspace.mcp',
   'admin.accounts',
-  'admin.org',
+  'admin.departments',
+  'admin.roles',
+  'admin.rooms',
   'admin.settings',
 ])
 export type PermissionKey = z.infer<typeof permissionKeySchema>
@@ -23,9 +29,20 @@ export const PERMISSION_LABEL_KEYS: Record<PermissionKey, string> = {
   'room.create': 'permission.roomCreate',
   'room.invite': 'permission.roomInvite',
   'room.export': 'permission.roomExport',
+  'workspace.models': 'permission.workspaceModels',
+  'workspace.personas': 'permission.workspacePersonas',
+  'workspace.skills': 'permission.workspaceSkills',
+  'workspace.mcp': 'permission.workspaceMcp',
   'admin.accounts': 'permission.adminAccounts',
-  'admin.org': 'permission.adminOrg',
+  'admin.departments': 'permission.adminDepartments',
+  'admin.roles': 'permission.adminRoles',
+  'admin.rooms': 'permission.adminRooms',
   'admin.settings': 'permission.adminSettings',
+}
+
+/** 历史权限点拆分映射：启动迁移时自动展开，保证既有角色不丢权限 */
+export const LEGACY_PERMISSION_EXPANSIONS: Record<string, readonly PermissionKey[]> = {
+  'admin.org': ['admin.departments', 'admin.roles', 'admin.rooms'],
 }
 
 /**
@@ -34,18 +51,39 @@ export const PERMISSION_LABEL_KEYS: Record<PermissionKey, string> = {
  */
 export const BUILTIN_ROLES = {
   admin: { name: 'admin', permissions: ALL_PERMISSION_KEYS },
-  member: { name: 'member', permissions: ['room.create', 'room.invite', 'room.export'] as const },
+  member: {
+    name: 'member',
+    permissions: [
+      'room.create',
+      'room.invite',
+      'room.export',
+      'workspace.models',
+      'workspace.personas',
+      'workspace.skills',
+      'workspace.mcp',
+    ] as const,
+  },
 } satisfies Record<string, { name: string; permissions: readonly PermissionKey[] }>
 
 export type BuiltinRoleName = keyof typeof BUILTIN_ROLES
 
+/** 内置角色展示名 i18n 键：库内保留 admin/member 稳定标识，仅展示层本地化 */
+export const BUILTIN_ROLE_LABEL_KEYS: Record<BuiltinRoleName, string> = {
+  admin: 'admin.roleNameAdmin',
+  member: 'admin.roleNameMember',
+}
+
 /* --------------------------------- 系统配置 --------------------------------- */
+
+/** 服务默认端口：桌面端、绿色包与开发态共用，避免每次启动地址漂移 */
+export const DEFAULT_SERVER_PORT = 45321
 
 export const systemSettingKeySchema = z.enum([
   'registration.selfServeEnabled',
   'invite.defaultTtlMinutes',
   'session.accountTtlDays',
   'room.defaults',
+  'server.port',
 ])
 export type SystemSettingKey = z.infer<typeof systemSettingKeySchema>
 
@@ -70,6 +108,7 @@ export const systemSettingValueSchemas = {
     .max(INVITE_TTL_MAX_MINUTES),
   'session.accountTtlDays': z.number().int().min(1).max(365),
   'room.defaults': roomDefaultsSchema,
+  'server.port': z.number().int().min(1).max(65_535),
 } satisfies Record<SystemSettingKey, z.ZodTypeAny>
 
 export type SystemSettingValue<K extends SystemSettingKey> = z.infer<
@@ -82,4 +121,5 @@ export const SYSTEM_SETTING_DEFAULTS = {
   'invite.defaultTtlMinutes': 1440,
   'session.accountTtlDays': 30,
   'room.defaults': { budgetTokens: null, budgetCost: null, maxRounds: null },
+  'server.port': DEFAULT_SERVER_PORT,
 } satisfies { [K in SystemSettingKey]: z.infer<(typeof systemSettingValueSchemas)[K]> }

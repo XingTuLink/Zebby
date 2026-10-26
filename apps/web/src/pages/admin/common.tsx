@@ -1,7 +1,12 @@
 import type { ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import type { Department, PermissionKey } from '@zebby/shared'
+import {
+  BUILTIN_ROLE_LABEL_KEYS,
+  type BuiltinRoleName,
+  type Department,
+  type PermissionKey,
+} from '@zebby/shared'
 import { ApiError, api } from '../../lib/api.js'
 import { useAuthStatus } from '../../lib/auth.js'
 import { Card, Spinner } from '../../components/ui.js'
@@ -9,6 +14,17 @@ import { Card, Spinner } from '../../components/ui.js'
 /** 后端错误信封转 i18n 键 */
 export function errKey(e: unknown): string {
   return e instanceof ApiError ? e.messageKey : 'error.generic'
+}
+
+/** 内置角色显示中文名，自建角色按库内名称原样显示 */
+export function roleLabel(
+  name: string,
+  isBuiltin: boolean,
+  t: (key: string) => string,
+): string {
+  if (!isBuiltin) return name
+  const key = BUILTIN_ROLE_LABEL_KEYS[name as BuiltinRoleName]
+  return key ? t(key) : name
 }
 
 /** 部门简表：账号级端点，建房表单与后台多页共用同一查询缓存 */

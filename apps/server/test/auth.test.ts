@@ -72,6 +72,7 @@ describe('认证与首启', () => {
     const body: any = await res.json()
     expect(Array.isArray(body.ipv4)).toBe(true)
     expect(body.ipv4.every((ip: string) => /^\d+\.\d+\.\d+\.\d+$/.test(ip))).toBe(true)
+    expect(body.port).toBe(45321)
   })
 
   test('setup 建管理员并自动登入；cookie 为 httpOnly 且响应不含哈希', async () => {

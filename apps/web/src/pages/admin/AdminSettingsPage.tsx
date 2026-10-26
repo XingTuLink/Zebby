@@ -18,6 +18,7 @@ interface FormState {
   selfServeEnabled: boolean
   inviteTtl: string
   accountTtl: string
+  port: string
   defaults: NumberField
 }
 
@@ -27,6 +28,7 @@ function formFromSnapshot(s: SystemSettingsSnapshot): FormState {
     selfServeEnabled: s['registration.selfServeEnabled'],
     inviteTtl: String(s['invite.defaultTtlMinutes']),
     accountTtl: String(s['session.accountTtlDays']),
+    port: String(s['server.port']),
     defaults: {
       budgetTokens: d.budgetTokens === null ? '' : String(d.budgetTokens),
       budgetCost: d.budgetCost === null ? '' : '' + d.budgetCost,
@@ -85,6 +87,11 @@ export function AdminSettingsPage() {
       setFormError(tt('admin.settingsSessionTtlInvalid'))
       return
     }
+    const port = Number.parseInt(state.port, 10)
+    if (!Number.isInteger(port) || port < 1 || port > 65_535) {
+      setFormError(tt('admin.settingsPortInvalid'))
+      return
+    }
     const budgetTokens = parseIntOrNull(state.defaults.budgetTokens)
     const budgetCost = parsePositiveOrNull(state.defaults.budgetCost)
     const maxRounds = parseIntOrNull(state.defaults.maxRounds)
@@ -102,6 +109,7 @@ export function AdminSettingsPage() {
       'invite.defaultTtlMinutes': inviteTtl,
       'session.accountTtlDays': accountTtl,
       'room.defaults': { budgetTokens, budgetCost, maxRounds },
+      'server.port': port,
     }
     try {
       const res = await saveMutation.mutateAsync(patch)
@@ -133,7 +141,7 @@ export function AdminSettingsPage() {
           />
         </div>
 
-        <div className="grid grid-cols-1 gap-4 border-t border-line pt-5 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-4 border-t border-line pt-5 sm:grid-cols-3">
           <Field label={t('admin.settingsInviteTtl')} hint={t('admin.settingsInviteTtlHint')}>
             <Input
               type="number"
@@ -155,6 +163,18 @@ export function AdminSettingsPage() {
               onChange={(e) => {
                 setSaved(false)
                 setState((s) => s ? { ...s, accountTtl: e.target.value } : s)
+              }}
+            />
+          </Field>
+          <Field label={t('admin.settingsPort')} hint={t('admin.settingsPortHint')}>
+            <Input
+              type="number"
+              min={1}
+              max={65_535}
+              value={state.port}
+              onChange={(e) => {
+                setSaved(false)
+                setState((s) => s ? { ...s, port: e.target.value } : s)
               }}
             />
           </Field>

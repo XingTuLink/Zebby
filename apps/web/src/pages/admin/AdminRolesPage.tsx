@@ -18,7 +18,7 @@ import {
   Modal,
   Spinner,
 } from '../../components/ui.js'
-import { errKey } from './common.js'
+import { errKey, roleLabel } from './common.js'
 
 interface RoleFormState {
   name: string
@@ -26,10 +26,6 @@ interface RoleFormState {
 }
 
 const EMPTY_FORM: RoleFormState = { name: '', permissions: [] }
-
-function formFromRole(r: Role): RoleFormState {
-  return { name: r.name, permissions: [...r.permissions] }
-}
 
 export function AdminRolesPage() {
   const { t } = useTranslation()
@@ -55,7 +51,9 @@ export function AdminRolesPage() {
   const patchMutation = useMutation({
     mutationFn: ({ id, state }: { id: string; state: RoleFormState }) =>
       api.patchRole(id, {
-        ...(state.name.trim() !== editing?.name ? { name: state.name.trim() } : {}),
+        ...(state.name.trim() !== editing?.name && !editing?.isBuiltin
+          ? { name: state.name.trim() }
+          : {}),
         permissions: state.permissions,
       }),
   })
@@ -107,7 +105,7 @@ export function AdminRolesPage() {
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
-                    <span className="font-medium">{r.name}</span>
+                    <span className="font-medium">{roleLabel(r.name, r.isBuiltin, tt)}</span>
                     {r.isBuiltin ? <Badge tone="accent">{t('admin.roleBuiltin')}</Badge> : null}
                   </div>
                   <div className="mt-2 flex flex-wrap gap-1.5">
@@ -143,7 +141,14 @@ export function AdminRolesPage() {
       {modalOpen ? (
         <RoleFormModal
           title={editing ? t('admin.rolesEditTitle') : t('admin.rolesCreateTitle')}
-          initial={editing ? formFromRole(editing) : EMPTY_FORM}
+          initial={
+            editing
+              ? {
+                  name: roleLabel(editing.name, editing.isBuiltin, tt),
+                  permissions: [...editing.permissions],
+                }
+              : EMPTY_FORM
+          }
           builtin={editing?.isBuiltin ?? false}
           busy={busy}
           error={formError}

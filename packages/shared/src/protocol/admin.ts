@@ -137,6 +137,7 @@ export const systemSettingsSnapshotSchema = z.object({
   'invite.defaultTtlMinutes': z.number().int(),
   'session.accountTtlDays': z.number().int(),
   'room.defaults': roomDefaultsSchema,
+  'server.port': z.number().int(),
 })
 export type SystemSettingsSnapshot = z.infer<typeof systemSettingsSnapshotSchema>
 
@@ -150,6 +151,7 @@ export const systemSettingsPatchRequestSchema = z
     'invite.defaultTtlMinutes': z.number().int().min(5).max(10_080).optional(),
     'session.accountTtlDays': z.number().int().min(1).max(365).optional(),
     'room.defaults': roomDefaultsSchema.optional(),
+    'server.port': z.number().int().min(1).max(65_535).optional(),
   })
   .strict()
 export type SystemSettingsPatchRequest = z.infer<typeof systemSettingsPatchRequestSchema>

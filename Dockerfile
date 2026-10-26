@@ -43,16 +43,16 @@ RUN mkdir -p /data && chown -R 10001:10001 /data
 
 ENV ZEBBY_COMPILED=1 \
     ZEBBY_HOST=0.0.0.0 \
-    ZEBBY_PORT=5180 \
+    ZEBBY_PORT=45321 \
     ZEBBY_OPEN_BROWSER=0 \
     ZEBBY_DATA_DIR=/data \
     ZEBBY_WEB_DIST=/app/web/dist \
     ZEBBY_MIGRATIONS_DIR=/app/migrations
 
-EXPOSE 5180
+EXPOSE 45321
 # 运行镜像不含 curl，用 bash 的 /dev/tcp 发一次 HTTP/1.1 请求探测健康接口
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-  CMD ["bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/5180 && printf 'GET /api/health HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && timeout 3 head -n 1 <&3 | grep -q '200 OK'"]
+  CMD ["bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/45321 && printf 'GET /api/health HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && timeout 3 head -n 1 <&3 | grep -q '200 OK'"]
 
 USER 10001:10001
 ENTRYPOINT ["/app/zebby-server"]

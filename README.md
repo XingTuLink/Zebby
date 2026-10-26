@@ -14,6 +14,8 @@
 
 安装包与绿色包在发行版页面下载；Docker 部署见下。
 
+桌面版的数据保存在用户目录（`%APPDATA%\com.zebby.desktop`），升级或覆盖安装只替换程序文件，不会清除已有房间、消息与工作区文件。
+
 ## Docker 三步启动
 
 前置：Docker Engine 24+（含 Compose v2），`linux/amd64`。
@@ -23,7 +25,7 @@ cp .env.example .env                 # 需要改端口、时区时编辑 .env
 docker compose up -d --build         # 首次构建镜像并启动
 ```
 
-打开 `http://<服务器地址>:5180`，按页面提示完成首次管理员设置，然后即可新建房间。
+打开 `http://<服务器地址>:45321`，按页面提示完成首次管理员设置，然后即可新建房间。
 
 常用操作：
 
@@ -34,7 +36,7 @@ docker compose restart               # 重启
 docker compose down                  # 停止并删除容器（数据卷保留）
 ```
 
-`.env` 中可调项：`ZEBBY_HOST_PORT`（宿主端口，默认 5180）、`ZEBBY_BIND`（默认 `0.0.0.0`，局域网可访；只允许本机访问改为 `127.0.0.1`）、`TZ`、`ZEBBY_COOKIE_SECURE`。
+`.env` 中可调项：`ZEBBY_HOST_PORT`（宿主端口，默认 45321）、`ZEBBY_BIND`（默认 `0.0.0.0`，局域网可访；只允许本机访问改为 `127.0.0.1`）、`TZ`、`ZEBBY_COOKIE_SECURE`。
 
 ## 数据与备份
 
@@ -73,9 +75,13 @@ docker compose up -d
 
 ## 升级
 
+Docker：
+
 1. 按上面的方式备份数据；
 2. 拉取新代码，改 `.env` 里的 `ZEBBY_VERSION`；
 3. `docker compose up -d --build`。
+
+桌面版：运行新版安装包覆盖安装即可；数据在用户目录，不受影响。
 
 数据库迁移在启动时自动执行，迁移前会先把整库复制到 `/data/backups`。迁移只进不退，回滚必须同时恢复数据快照和旧镜像。
 
@@ -110,6 +116,7 @@ docker compose up -d --no-build
 ## 注意事项
 
 - SQLite 单实例：只跑一个副本，不要 `--scale`，不要把数据卷放在 NFS/SMB 上。
+- 桌面版与绿色包默认监听 `0.0.0.0`，以便手机扫码进桌；只想本机访问可设 `ZEBBY_HOST=127.0.0.1`。首次开放局域网时需在 Windows 防火墙中允许本程序，否则外部设备连不上。
 - 停止容器会中断正在进行的流式生成；停止宽限期 30 秒用于收尾。
 - 默认只发布 `linux/amd64` 镜像。
 - 对外暴露到公网时建议加 HTTPS 覆盖文件，并只开放 80/443。
@@ -120,7 +127,7 @@ docker compose up -d --no-build
 
 ```bash
 pnpm install
-pnpm dev:server      # 后端，默认 http://127.0.0.1:5180
+pnpm dev:server      # 后端，默认 http://127.0.0.1:45321
 pnpm dev:web         # 前端，默认 http://localhost:5173
 pnpm typecheck
 bun test

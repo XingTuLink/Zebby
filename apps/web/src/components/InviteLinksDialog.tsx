@@ -38,9 +38,7 @@ export function InviteLinksDialog({
   const [kind, setKind] = useState<InviteLinkKind>('ttl')
   const [ttl, setTtl] = useState('1440')
   const [createdToken, setCreatedToken] = useState<string | null>(null)
-  /** 分享基址：默认取局域网 IPv4，可手动改成域名或反代地址，二维码随之刷新 */
-  const [baseUrl, setBaseUrl] = useState('')
-  const [baseEdited, setBaseEdited] = useState(false)
+  /** 分享基址：自动取局域网 IPv4 + 服务端口，只读；二维码随之生成 */
   const [copied, setCopied] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -60,24 +58,24 @@ export function InviteLinksDialog({
   useEffect(() => {
     if (!open) {
       setCreatedToken(null)
-      setBaseEdited(false)
       setCopied(false)
       setError(null)
     }
   }, [open])
 
-  // 本机访问（localhost / 127.0.0.1）时换成服务端上报的局域网 IPv4，手机扫码才连得上
-  useEffect(() => {
-    if (!open || baseEdited) return
-    const { protocol, hostname, port, origin } = window.location
+  // 本机访问（localhost / 127.0.0.1）时换成服务端上报的局域网 IPv4 + 实际服务端口，
+  // 避免把开发端口或回环地址写进分享链接；经域名 / 局域网 IP 访问时沿用当前 origin
+  const baseUrl = useMemo(() => {
+    if (!open) return ''
+    const { protocol, hostname, origin } = window.location
     const loopback =
       hostname === 'localhost' ||
       hostname === '127.0.0.1' ||
       hostname === '::1' ||
       hostname === '[::1]'
-    const ip = networkQuery.data?.ipv4[0]
-    setBaseUrl(loopback && ip ? `${protocol}//${ip}${port ? `:${port}` : ''}` : origin)
-  }, [open, baseEdited, networkQuery.data])
+    const info = networkQuery.data
+    return loopback && info?.ipv4[0] ? `${protocol}//${info.ipv4[0]}:${info.port}` : origin
+  }, [open, networkQuery.data])
 
   const createdUrl = useMemo(() => {
     const base = baseUrl.trim().replace(/\/+$/, '')
@@ -144,15 +142,7 @@ export function InviteLinksDialog({
 
       <div className="mt-3">
         <Field label={t('invite.baseLabel')} htmlFor="invite-base">
-          <Input
-            id="invite-base"
-            value={baseUrl}
-            placeholder="http://192.168.1.10:5180"
-            onChange={(e) => {
-              setBaseEdited(true)
-              setBaseUrl(e.target.value)
-            }}
-          />
+          <Input id="invite-base" value={baseUrl} readOnly placeholder="http://192.168.1.10:45321" />
         </Field>
         <p className="mt-1.5 text-[11px] text-tertiary">{t('invite.baseHint')}</p>
       </div>

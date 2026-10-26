@@ -3,12 +3,13 @@
  * Bun 单进程：Hono HTTP 面 + 静态托管 web/dist。
  */
 
-import { existsSync } from 'node:fs'
+import { existsSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { serveStatic } from 'hono/bun'
 import { createRepositories, openDatabase } from '@zebby/db'
 import { loadOrCreateCipher } from '@zebby/model-gateway'
+import { DEFAULT_SERVER_PORT } from '@zebby/shared'
 import { createApp } from './app.js'
 import {
   ensureAuthBootstrap,
@@ -32,9 +33,6 @@ import { RoundCloseTagger } from './speech/close-tag.js'
 
 /** 默认监听全部网卡以支持局域网邀请链接；ZEBBY_HOST=127.0.0.1 可收回仅本机 */
 const HOST = process.env.ZEBBY_HOST ?? '0.0.0.0'
-const PREFERRED_PORT = Number(process.env.ZEBBY_PORT ?? 5180)
-/** 首选端口被占用时最多顺延到 PREFERRED_PORT + PORT_TRIES - 1 */
-const PORT_TRIES = 10
 
 const here = dirname(fileURLToPath(import.meta.url))
 const repoRoot = join(here, '..', '..', '..')
@@ -107,6 +105,13 @@ async function main() {
     migrationsFolder: migrationsDir,
   })
   const repos = createRepositories(opened.db)
+
+  // 固定端口：ZEBBY_PORT 覆盖 > 管理后台配置 > 默认 45321；不再自动顺延，避免访问地址漂移
+  const envPort = Number.parseInt(process.env.ZEBBY_PORT ?? '', 10)
+  const port =
+    Number.isInteger(envPort) && envPort > 0 && envPort <= 65_535
+      ? envPort
+      : repos.systemSettings.get('server.port')
 
   // 本地主密钥（首次启动生成 data/config/master.key）
   const cipher = loadOrCreateCipher(join(dataDir, 'config', 'master.key'))
@@ -189,6 +194,7 @@ async function main() {
     mcp,
     embedding: embeddingService,
     vectorIndexer,
+    serverPort: port,
   })
 
   // 退出前关闭 MCP 子进程，避免 stdio server 变成孤儿
@@ -218,23 +224,31 @@ async function main() {
     console.warn(`[zebby-server] 未找到前端产物目录：${webDist}（仅 API 可用）`)
   }
 
-  // 端口被占（如开发服务器还开着）时自动顺延，避免双击后闪退
-  const { server, port } = listenWithFallback()
+  // 配置端口优先；被占用时自动顺延，避免因端口冲突启动不起来
+  const actualPort = listenOnPort(port)
 
-  const url = `http://${HOST === '0.0.0.0' ? '127.0.0.1' : HOST}:${port}`
+  // 桌面壳据此发现实际端口；后台改端口后重启服务即可生效
+  const runtimePortFile = join(dataDir, 'runtime-port')
+  const tmpPortFile = `${runtimePortFile}.tmp`
+  writeFileSync(tmpPortFile, String(actualPort), 'utf8')
+  renameSync(tmpPortFile, runtimePortFile)
+
+  const url = `http://${HOST === '0.0.0.0' ? '127.0.0.1' : HOST}:${actualPort}`
   console.log(`[zebby-server] listening on ${url}`)
-  if (port !== PREFERRED_PORT) {
-    console.log(`[zebby-server] 提示：默认端口 ${PREFERRED_PORT} 被占用，已改用 ${port}`)
-  }
   // 绿色包双击启动后自动打开浏览器；开发态前端在 Vite 端口，不开；
   // 被桌面壳以 sidecar 拉起时（ZEBBY_OPEN_BROWSER=0）由壳的 WebView 承载，不开系统浏览器
   if (isStandalone && process.env.ZEBBY_OPEN_BROWSER !== '0') openBrowser(url)
 
-  function listenWithFallback() {
-    let lastError: unknown
-    for (let p = PREFERRED_PORT; p < PREFERRED_PORT + PORT_TRIES; p++) {
+  /**
+   * 从起始端口绑定，遇到占用则逐个 +1 继续尝试（最多 20 个）。
+   * 返回实际监听端口，供 runtime-port 与启动日志使用。
+   */
+  function listenOnPort(start: number): number {
+    for (let offset = 0; offset < 20; offset += 1) {
+      const p = start + offset
+      if (p > 65_535) break
       try {
-        const server = Bun.serve({
+        Bun.serve({
           hostname: HOST,
           port: p,
           fetch(req, srv) {
@@ -251,16 +265,30 @@ async function main() {
           },
           websocket: hub.handler,
         })
-        return { server, port: p }
+        if (offset > 0) {
+          console.warn(
+            `[zebby-server] 端口 ${start} 已被占用，自动改用 ${p}；可在管理后台修改服务端口`,
+          )
+        }
+        return p
       } catch (err) {
-        lastError = err
+        if (!isPortInUse(err)) {
+          throw new Error(`端口 ${p} 绑定失败：${(err as Error).message}`, { cause: err })
+        }
       }
     }
     throw new Error(
-      `端口 ${PREFERRED_PORT}–${PREFERRED_PORT + PORT_TRIES - 1} 均被占用，请关闭占用程序或用 ZEBBY_PORT 指定其他端口`,
-      { cause: lastError },
+      `从 ${start} 起连续 20 个端口均被占用，无法启动。可在管理后台修改服务端口，或设置 ZEBBY_PORT 覆盖。`,
     )
   }
+}
+
+/** 判断绑定失败是否仅因端口被占用（其余错误照常抛出） */
+function isPortInUse(err: unknown): boolean {
+  const code = (err as { code?: string } | null)?.code
+  if (code === 'EADDRINUSE') return true
+  const message = err instanceof Error ? err.message : String(err)
+  return /EADDRINUSE|address already in use|in use/i.test(message)
 }
 
 /** 调用系统默认浏览器打开地址；各平台命令不同，失败静默 */

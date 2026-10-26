@@ -11,7 +11,7 @@ export function AuthShell({
   children,
 }: {
   title: string
-  subtitle: string
+  subtitle?: string
   children?: ReactNode
 }) {
   const { t } = useTranslation()
@@ -33,7 +33,9 @@ export function AuthShell({
         </div>
         <Card className="p-6">
           <h1 className="text-[17px]">{title}</h1>
-          <p className="mt-1 text-[13px] text-secondary">{subtitle}</p>
+          {subtitle ? (
+            <p className="mt-1 text-[13px] text-secondary">{subtitle}</p>
+          ) : null}
           {children ? <div className="mt-5">{children}</div> : null}
         </Card>
         <div className="mt-5 text-center">

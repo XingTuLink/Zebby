@@ -10,8 +10,8 @@ export default defineConfig({
     host: true,
     port: 5173,
     proxy: {
-      '/api': 'http://127.0.0.1:5180',
-      '/ws': { target: 'ws://127.0.0.1:5180', ws: true },
+      '/api': `http://127.0.0.1:${process.env.ZEBBY_PORT ?? '45321'}`,
+      '/ws': { target: `ws://127.0.0.1:${process.env.ZEBBY_PORT ?? '45321'}`, ws: true },
     },
   },
 })

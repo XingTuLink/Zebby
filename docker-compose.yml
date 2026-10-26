@@ -8,7 +8,7 @@ services:
     stop_grace_period: 30s
     ports:
       # 默认绑定全部网卡，局域网可直接访问；只允许本机访问时把 ZEBBY_BIND 改成 127.0.0.1
-      - "${ZEBBY_BIND:-0.0.0.0}:${ZEBBY_HOST_PORT:-5180}:5180"
+      - "${ZEBBY_BIND:-0.0.0.0}:${ZEBBY_HOST_PORT:-45321}:45321"
     environment:
       TZ: ${TZ:-Asia/Shanghai}
       # HTTPS 反代部署时改为 1，登录 cookie 追加 Secure 标记

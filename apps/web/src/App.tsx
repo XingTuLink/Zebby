@@ -41,16 +41,22 @@ interface NavItem {
 const NAV: NavItem[] = [
   { to: '/', icon: MessagesSquare, key: 'nav.rooms', end: true },
   { to: '/settings/profile', icon: UserRound, key: 'nav.profile', end: false },
-  { to: '/settings/models', icon: Cpu, key: 'nav.models', end: false },
-  { to: '/settings/personas', icon: Users, key: 'nav.personas', end: false },
-  { to: '/settings/skills', icon: Lightbulb, key: 'nav.skills', end: false },
-  { to: '/settings/mcp', icon: Plug, key: 'nav.mcp', end: false },
+  { to: '/settings/models', icon: Cpu, key: 'nav.models', end: false, anyPerm: ['workspace.models'] },
+  { to: '/settings/personas', icon: Users, key: 'nav.personas', end: false, anyPerm: ['workspace.personas'] },
+  { to: '/settings/skills', icon: Lightbulb, key: 'nav.skills', end: false, anyPerm: ['workspace.skills'] },
+  { to: '/settings/mcp', icon: Plug, key: 'nav.mcp', end: false, anyPerm: ['workspace.mcp'] },
   {
     to: '/admin',
     icon: ShieldCheck,
     key: 'nav.admin',
     end: false,
-    anyPerm: ['admin.accounts', 'admin.org', 'admin.settings'],
+    anyPerm: [
+      'admin.accounts',
+      'admin.departments',
+      'admin.roles',
+      'admin.rooms',
+      'admin.settings',
+    ],
   },
 ]
 

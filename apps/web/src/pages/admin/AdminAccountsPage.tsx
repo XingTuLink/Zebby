@@ -14,7 +14,16 @@ import {
   Select,
   Spinner,
 } from '../../components/ui.js'
-import { errKey, fmtDay, tableCls, tableWrapCls, tdCls, thCls, useDepartments } from './common.js'
+import {
+  errKey,
+  fmtDay,
+  roleLabel,
+  tableCls,
+  tableWrapCls,
+  tdCls,
+  thCls,
+  useDepartments,
+} from './common.js'
 
 interface AccountFormState {
   username: string
@@ -385,7 +394,7 @@ function AccountFormModal({
                     checked={state.roleIds.includes(r.id)}
                     onChange={() => toggleRole(r.id)}
                   />
-                  <span>{r.name}</span>
+                  <span>{roleLabel(r.name, r.isBuiltin, t)}</span>
                   {r.isBuiltin ? <Badge tone="muted">{t('admin.roleBuiltin')}</Badge> : null}
                 </label>
               ))

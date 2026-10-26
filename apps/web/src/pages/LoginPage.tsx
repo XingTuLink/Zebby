@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Navigate, useNavigate } from 'react-router-dom'
+import { Navigate, Link, useNavigate } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { api, ApiError } from '../lib/api.js'
@@ -67,6 +67,11 @@ export function LoginPage() {
         >
           {busy ? t('auth.loggingIn') : t('auth.loginSubmit')}
         </Button>
+        {data?.selfServeRegistrationEnabled ? (
+          <Link to="/register" className="text-center text-[13px] text-accent hover:underline">
+            {t('auth.toRegister')}
+          </Link>
+        ) : null}
       </form>
     </AuthShell>
   )

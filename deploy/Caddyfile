@@ -7,11 +7,11 @@
 	}
 
 	# Caddy 自动识别并透传 WebSocket Upgrade
-	reverse_proxy zebby:5180
+	reverse_proxy zebby:45321
 }
 
 # 无域名、仅局域网使用 HTTPS 时，把上面整段换成下面这行（浏览器需信任 Caddy 自签根证书）：
 # https://zebby.local {
 # 	tls internal
-# 	reverse_proxy zebby:5180
+# 	reverse_proxy zebby:45321
 # }

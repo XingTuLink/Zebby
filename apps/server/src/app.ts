@@ -4,6 +4,7 @@ import { dirname } from 'node:path'
 import { Hono, type Context } from 'hono'
 import type { ContentfulStatusCode } from 'hono/utils/http-status'
 import {
+  DEFAULT_SERVER_PORT,
   HISTORY_LIMIT_DEFAULT,
   PROTOCOL_VERSION,
   aiWriteRequestSchema,
@@ -193,6 +194,8 @@ export interface AppDeps {
   embedding?: EmbeddingService
   /** 文档向量索引器；缺失时上传/写作后不建向量 */
   vectorIndexer?: VectorIndexer
+  /** 实际监听端口，用于邀请链接基址；缺省取默认 45321 */
+  serverPort?: number
 }
 
 export type AppType = Hono<{ Variables: AuthVariables }>
@@ -229,7 +232,7 @@ function lanIPv4Addresses(): string[] {
   return [...found].sort((left, right) => rank(left) - rank(right))
 }
 
-export function createApp({ repos, cipher, avatarsDir, manager, kickConnections, invoker, summarizer, drafter, refiner, aiWriter, mcp, roomFilesDir, embedding, vectorIndexer }: AppDeps): AppType {
+export function createApp({ repos, cipher, avatarsDir, manager, kickConnections, invoker, summarizer, drafter, refiner, aiWriter, mcp, roomFilesDir, embedding, vectorIndexer, serverPort }: AppDeps): AppType {
   const personalityRefiner = refiner ?? new PersonalityRefiner(repos, cipher)
   const aiWriterService = aiWriter ?? new AiWriteService(repos, cipher)
   /** 工作区文档落盘根目录：默认与头像同级的 data/files */
@@ -286,6 +289,17 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
   app.use('/api/skills/*', accountOnly())
   app.use('/api/mcp-servers', accountOnly())
   app.use('/api/mcp-servers/*', accountOnly())
+  // 工作区共享资源按权限点分权：模型、分身、技能、外部工具
+  app.use('/api/model-configs', requirePermission(repos, 'workspace.models'))
+  app.use('/api/model-configs/*', requirePermission(repos, 'workspace.models'))
+  app.use('/api/embedding-configs', requirePermission(repos, 'workspace.models'))
+  app.use('/api/embedding-configs/*', requirePermission(repos, 'workspace.models'))
+  app.use('/api/personas', requirePermission(repos, 'workspace.personas'))
+  app.use('/api/personas/*', requirePermission(repos, 'workspace.personas'))
+  app.use('/api/skills', requirePermission(repos, 'workspace.skills'))
+  app.use('/api/skills/*', requirePermission(repos, 'workspace.skills'))
+  app.use('/api/mcp-servers', requirePermission(repos, 'workspace.mcp'))
+  app.use('/api/mcp-servers/*', requirePermission(repos, 'workspace.mcp'))
   // 部门简表仅供账号会话（建房归属选择等）
   app.use('/api/departments', accountOnly())
   // 访客会话只能访问自己绑定的房间
@@ -338,7 +352,12 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
   // 邀请链接需要把基址从 127.0.0.1 换成局域网地址；仅登录账号可读
   app.get('/api/network', (c) => {
     requireUserId(c)
-    return c.json(networkInfoResponseSchema.parse({ ipv4: lanIPv4Addresses() }))
+    return c.json(
+      networkInfoResponseSchema.parse({
+        ipv4: lanIPv4Addresses(),
+        port: serverPort ?? DEFAULT_SERVER_PORT,
+      }),
+    )
   })
 
   app.put('/api/profile', async (c) => {

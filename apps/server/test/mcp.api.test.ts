@@ -61,6 +61,9 @@ function seedUser(repos: Repositories, id: string): void {
     departmentId: null,
     createdAt: new Date(),
   })
+  // 普通成员默认挂内置「普通成员」角色，才有工作区模型/分身/技能/工具权限
+  const memberRole = repos.roles.findByName('member')
+  if (memberRole) repos.roles.assign(id, memberRole.id)
 }
 
 function accountCookie(repos: Repositories, userId: string): string {

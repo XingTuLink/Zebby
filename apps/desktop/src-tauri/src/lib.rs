@@ -1,11 +1,12 @@
 //! Zebby 桌面壳：启动器本体，不承载业务。
-//! 职责：单实例、选空闲端口、定数据目录、拉起 sidecar `zebby-server`、
-//! 就绪后把主窗口导航到本地服务地址、系统托盘、退出时回收 sidecar。
+//! 职责：单实例、定数据目录、拉起 sidecar `zebby-server`、
+//! 从 runtime-port 读取实际端口并导航主窗口、系统托盘、退出时回收 sidecar。
+//! 端口由服务端决定（默认 45321，可在管理后台修改），壳不再随机选端口。
 
-use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tauri::{
     menu::{Menu, MenuItem},
@@ -30,8 +31,10 @@ pub fn run() {
         .plugin(tauri_plugin_shell::init())
         .setup(|app| {
             let handle = app.handle().clone();
-            let port = pick_free_port()?;
             let data_dir = resolve_data_dir(app)?;
+            // 服务端监听成功后会把实际端口写到这里；先删旧值，避免读到上一次的端口
+            let port_file = data_dir.join("runtime-port");
+            let _ = std::fs::remove_file(&port_file);
             let web_dist = resolve_asset(app, "web/dist", "../../../apps/web/dist");
             let migrations = resolve_asset(app, "migrations", "../../../packages/db/drizzle");
 
@@ -40,7 +43,6 @@ pub fn run() {
                 .shell()
                 .sidecar("zebby-server")?
                 .envs([
-                    ("ZEBBY_PORT", port.to_string()),
                     ("ZEBBY_OPEN_BROWSER", "0".to_string()),
                     ("ZEBBY_DATA_DIR", data_dir.to_string_lossy().to_string()),
                     ("ZEBBY_WEB_DIST", web_dist.to_string_lossy().to_string()),
@@ -63,15 +65,10 @@ pub fn run() {
 
             build_tray(app)?;
 
-            // 端口就绪后导航主窗口并显示
-            let url = format!("http://127.0.0.1:{port}/");
+            // 等 sidecar 写出实际端口并连通后，导航主窗口
             std::thread::spawn(move || {
-                for _ in 0..160 {
-                    if TcpStream::connect(("127.0.0.1", port)).is_ok() {
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(250));
-                }
+                let port = wait_for_port(&port_file);
+                let url = format!("http://127.0.0.1:{port}/");
                 let app_for_nav = handle.clone();
                 let _ = handle.run_on_main_thread(move || {
                     if let Some(window) = app_for_nav.get_webview_window("main") {
@@ -142,12 +139,22 @@ fn kill_sidecar(app: &tauri::AppHandle) {
     }
 }
 
-/// 绑 127.0.0.1:0 取一个空闲端口后释放，交给 sidecar 用
-fn pick_free_port() -> Result<u16, Box<dyn std::error::Error>> {
-    let listener = TcpListener::bind(("127.0.0.1", 0))?;
-    let port = listener.local_addr()?.port();
-    drop(listener);
-    Ok(port)
+/// 轮询 runtime-port，直到服务端监听成功；超时回退到默认 45321
+fn wait_for_port(port_file: &Path) -> u16 {
+    let deadline = Instant::now() + Duration::from_secs(40);
+    loop {
+        if let Ok(text) = std::fs::read_to_string(port_file) {
+            if let Ok(port) = text.trim().parse::<u16>() {
+                if port > 0 && TcpStream::connect(("127.0.0.1", port)).is_ok() {
+                    return port;
+                }
+            }
+        }
+        if Instant::now() >= deadline {
+            return 45321;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
 }
 
 /// 数据目录用 OS 应用数据目录，避免写入安装目录

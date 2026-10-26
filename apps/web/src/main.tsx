@@ -16,6 +16,7 @@ import { RoomsPage } from './pages/RoomsPage.js'
 import { RoomPage } from './pages/RoomPage.js'
 import { SetupPage } from './pages/SetupPage.js'
 import { LoginPage } from './pages/LoginPage.js'
+import { RegisterPage } from './pages/RegisterPage.js'
 import { InvitePage } from './pages/InvitePage.js'
 import { AdminIndex, AdminShell } from './pages/admin/AdminShell.js'
 import { AdminAccountsPage } from './pages/admin/AdminAccountsPage.js'
@@ -41,16 +42,45 @@ createRoot(document.getElementById('root')!).render(
         <Routes>
           <Route path="/setup" element={<SetupPage />} />
           <Route path="/login" element={<LoginPage />} />
+          <Route path="/register" element={<RegisterPage />} />
           <Route path="/invite/:token" element={<InvitePage />} />
           <Route element={<RequireAuth />}>
             <Route element={<App />}>
               <Route path="/" element={<RoomsPage />} />
               <Route path="/rooms/:roomId" element={<RoomPage />} />
               <Route path="/settings/profile" element={<ProfilePage />} />
-              <Route path="/settings/models" element={<ModelsPage />} />
-              <Route path="/settings/personas" element={<PersonasPage />} />
-              <Route path="/settings/skills" element={<SkillsPage />} />
-              <Route path="/settings/mcp" element={<McpServersPage />} />
+              <Route
+                path="/settings/models"
+                element={
+                  <RequirePerm perm="workspace.models">
+                    <ModelsPage />
+                  </RequirePerm>
+                }
+              />
+              <Route
+                path="/settings/personas"
+                element={
+                  <RequirePerm perm="workspace.personas">
+                    <PersonasPage />
+                  </RequirePerm>
+                }
+              />
+              <Route
+                path="/settings/skills"
+                element={
+                  <RequirePerm perm="workspace.skills">
+                    <SkillsPage />
+                  </RequirePerm>
+                }
+              />
+              <Route
+                path="/settings/mcp"
+                element={
+                  <RequirePerm perm="workspace.mcp">
+                    <McpServersPage />
+                  </RequirePerm>
+                }
+              />
               <Route path="/admin" element={<AdminShell />}>
                 <Route index element={<AdminIndex />} />
                 <Route
@@ -64,7 +94,7 @@ createRoot(document.getElementById('root')!).render(
                 <Route
                   path="departments"
                   element={
-                    <RequirePerm perm="admin.org">
+                    <RequirePerm perm="admin.departments">
                       <AdminDepartmentsPage />
                     </RequirePerm>
                   }
@@ -72,7 +102,7 @@ createRoot(document.getElementById('root')!).render(
                 <Route
                   path="roles"
                   element={
-                    <RequirePerm perm="admin.org">
+                    <RequirePerm perm="admin.roles">
                       <AdminRolesPage />
                     </RequirePerm>
                   }
@@ -80,7 +110,7 @@ createRoot(document.getElementById('root')!).render(
                 <Route
                   path="rooms"
                   element={
-                    <RequirePerm perm="admin.org">
+                    <RequirePerm perm="admin.rooms">
                       <AdminRoomsPage />
                     </RequirePerm>
                   }
