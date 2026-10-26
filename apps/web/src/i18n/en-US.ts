@@ -179,7 +179,6 @@ export const enUS: TranslationDict = {
       'Inject the full text on every turn. Use it for short skills that must always apply; turn it off to expand only when the topic matches.',
     deleteConfirm:
       'Archive skill “{{name}}”? Persona bindings are kept, but the skill stops being injected.',
-    note: 'Always-injected skills are sent in full every turn. Other skills are matched against the current topic by name and description, and their full text is injected without truncation when they match. Unmatched skills still appear in an index so the persona knows it has that capability. Multiple personas can share one skill. Import follows the SKILL.md format: YAML frontmatter with name / description / requires, then the body; requires lists dependencies as server/tool.',
   },
   mcp: {
     title: 'Tools',
@@ -783,8 +782,6 @@ export const enUS: TranslationDict = {
     ms: 'ms',
     deleteConfirm:
       'Delete configuration “{{name}}”? Configurations used by a persona must be unlinked first.',
-    localKeyNote:
-      'Keys never leave this device. Requests go only to the endpoint you enter.',
     defaultBadge: 'Default',
     setDefault: 'Make default',
     setDefaultHint:

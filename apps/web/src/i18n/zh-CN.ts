@@ -179,7 +179,6 @@ export const zhCN = {
     estimated: '估算',
     ms: 'ms',
     deleteConfirm: '确定删除配置「{{name}}」？被分身引用的配置需先处理引用。',
-    localKeyNote: '密钥不落云、随机器走，出站请求仅发往你填写的接口地址。',
     defaultBadge: '默认',
     setDefault: '设为默认',
     setDefaultHint: '新建分身与开一桌时优先预选此模型',
@@ -299,7 +298,6 @@ export const zhCN = {
     alwaysInject: '常驻注入',
     alwaysInjectHint: '每轮发言都完整注入，适合必须始终遵守的短技能；关闭则按话题匹配命中后才展开。',
     deleteConfirm: '归档技能「{{name}}」？分身绑定关系会保留，归档后不再注入。',
-    note: '常驻技能每轮完整注入；其余技能按名称与描述匹配当前话题，命中后整块注入全文，不截断。未命中的技能仍会出现在索引里，让分身知道自己具备该能力。多个分身可共用同一技能。导入支持 SKILL.md 格式：开头 YAML 写 name / description / requires，后面是正文；requires 用 server/tool 的列表声明依赖工具。',
   },
   mcp: {
     title: '外部工具',

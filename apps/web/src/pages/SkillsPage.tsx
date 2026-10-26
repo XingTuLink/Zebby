@@ -188,8 +188,6 @@ export function SkillsPage() {
         />
       )}
 
-      <p className="mt-5 text-xs text-tertiary">{t('skills.note')}</p>
-
       {creating ? (
         <SkillFormModal
           title={t('skills.new')}

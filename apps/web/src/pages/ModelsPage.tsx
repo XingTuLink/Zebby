@@ -7,7 +7,6 @@ import {
   KeyRound,
   Pencil,
   Plus,
-  ShieldCheck,
   Star,
   Trash2,
   XCircle,
@@ -214,11 +213,6 @@ export function ModelsPage() {
       )}
 
       <EmbeddingSection />
-
-      <p className="mt-5 flex items-center gap-1.5 text-xs text-tertiary">
-        <ShieldCheck size={13} strokeWidth={1.5} />
-        {t('models.localKeyNote')}
-      </p>
 
       {creating ? (
         <ModelFormModal

@@ -2,6 +2,7 @@
   "name": "zebby",
   "version": "0.6.0",
   "private": true,
+  "license": "AGPL-3.0-only",
   "type": "module",
   "scripts": {
     "typecheck": "pnpm --filter @zebby/shared --filter @zebby/core --filter @zebby/model-gateway --filter @zebby/prompts --filter @zebby/db --filter @zebby/server --filter @zebby/web exec tsc --noEmit",
