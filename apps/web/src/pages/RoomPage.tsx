@@ -1513,6 +1513,9 @@ export function RoomPage() {
             setPwManageOpen(true)
           }}
           onSearch={() => setSearchOpen(true)}
+          onOpenWorkspace={() => setRightTab('workspace')}
+          onOpenMembers={() => setRightTab('members')}
+          workspaceBadge={roomDocs.length}
           onInvokePersona={(id) => void handleInvoke(id)}
           onAbort={() => void handleAbort()}
           onClose={() => void handleClose()}
@@ -1522,7 +1525,7 @@ export function RoomPage() {
 
         {/* 时间线筛选：按发送者类型或具体分身收窄 */}
         {timeline.length > 0 ? (
-          <div className="flex items-center gap-2 border-b border-line px-3 py-1.5 sm:px-6">
+          <div className="hidden items-center gap-2 border-b border-line px-3 py-1.5 sm:px-6 lg:flex">
             <Filter size={12} strokeWidth={1.6} className="shrink-0 text-tertiary" />
             <Select
               value={senderFilter}
@@ -1553,7 +1556,7 @@ export function RoomPage() {
         <div
           ref={timelineRef}
           onScroll={handleTimelineScroll}
-          className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-3 py-4 sm:px-6 sm:py-5"
+          className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-2 py-3 overscroll-contain sm:px-6 sm:py-5"
         >
           {timelineItems.length === 0 ? (
             <EmptyState
@@ -1695,28 +1698,6 @@ export function RoomPage() {
         {error ? (
           <div className="mx-3 mb-2 rounded-button bg-danger-soft px-3 py-2 text-[13px] text-danger sm:mx-6">
             {error}
-          </div>
-        ) : null}
-
-        {/* lg 以下：右栏页签内联在输入区上方，避免浮动坞压住输入框 */}
-        {railTabs.length > 0 && rightTab === null ? (
-          <div className="flex items-center gap-1 overflow-x-auto border-t border-line px-2 py-1.5 lg:hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-            {railTabs.map(({ key, icon: Icon, label, badge }) => (
-              <button
-                key={key}
-                type="button"
-                onClick={() => setRightTab(key)}
-                className="flex shrink-0 items-center gap-1.5 rounded-button px-2.5 py-1.5 text-xs text-secondary transition-colors duration-[180ms] hover:bg-muted hover:text-accent"
-              >
-                <Icon size={16} strokeWidth={1.5} />
-                <span>{label}</span>
-                {badge && badge > 0 ? (
-                  <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-accent px-1 text-[10px] font-medium leading-none text-on-accent">
-                    {badge}
-                  </span>
-                ) : null}
-              </button>
-            ))}
           </div>
         ) : null}
 

@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   FileText,
@@ -35,6 +35,20 @@ export interface Mentionable {
 
 /** 真人发言后的自动应答方式 */
 export type ReplyMode = 'round' | 'parallel' | 'off'
+
+/** 桌面宽度判定：只用于 placeholder 这类没法用 CSS 表达的差异 */
+function useIsWide(): boolean {
+  const [wide, setWide] = useState(() =>
+    typeof window === 'undefined' ? true : window.matchMedia('(min-width: 1024px)').matches,
+  )
+  useEffect(() => {
+    const mq = window.matchMedia('(min-width: 1024px)')
+    const onChange = () => setWide(mq.matches)
+    mq.addEventListener('change', onChange)
+    return () => mq.removeEventListener('change', onChange)
+  }, [])
+  return wide
+}
 
 export interface ComposerProps {
   isClosed: boolean
@@ -99,6 +113,7 @@ export function Composer({
   imageUploading,
 }: ComposerProps) {
   const { t } = useTranslation()
+  const wide = useIsWide()
   const typingSent = useRef(false)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
@@ -377,32 +392,22 @@ export function Composer({
               ))}
             </div>
           ) : null}
-          <div className="flex items-end gap-2">
+          {/* 一整条胶囊：图标、输入框、发送都在这条里，不再各占一个方块 */}
+          <div className="flex items-end gap-1.5 rounded-[22px] border border-line bg-surface py-1.5 pl-1.5 pr-1.5 transition-colors duration-[180ms] focus-within:border-accent/60">
             {canAttach && !isClosed ? (
               <Button
-                variant="secondary"
+                variant="ghost"
                 disabled={attaching || imageUploading}
                 onClick={() => fileInputRef.current?.click()}
                 title="选择文件或图片"
                 aria-label="选择文件或图片"
-                className="h-10 w-10 shrink-0 !px-0 sm:h-[38px] sm:w-[38px]"
+                className="h-9 w-9 shrink-0 rounded-full !px-0 text-tertiary"
               >
                 {attaching || imageUploading ? (
-                  <Loader2 size={16} strokeWidth={1.6} className="animate-spin" />
+                  <Loader2 size={17} strokeWidth={1.6} className="animate-spin" />
                 ) : (
-                  <Paperclip size={16} strokeWidth={1.6} />
+                  <Paperclip size={17} strokeWidth={1.6} />
                 )}
-              </Button>
-            ) : null}
-            {canComment && onComment ? (
-              <Button
-                variant="secondary"
-                onClick={onComment}
-                title={t('rooms.addComment')}
-                aria-label={t('rooms.addComment')}
-                className="h-10 w-10 shrink-0 !px-0 sm:h-[38px] sm:w-[38px]"
-              >
-                <MessageSquarePlus size={16} strokeWidth={1.6} />
               </Button>
             ) : null}
             <TextArea
@@ -411,8 +416,8 @@ export function Composer({
               rows={2}
               disabled={isClosed}
               // 小屏用 16px 避免 iOS 聚焦时自动放大
-              className="text-[16px] sm:text-[14px]"
-              placeholder={t('rooms.composerPlaceholder')}
+              className="flex-1 resize-none border-0 bg-transparent px-1 py-1.5 text-[16px] leading-relaxed shadow-none focus:border-0 focus:shadow-none sm:text-[14px]"
+              placeholder={wide ? t('rooms.composerPlaceholder') : t('rooms.composerPlaceholderMobile')}
               onChange={(e) => {
                 onDraftChange(e.target.value)
                 detectMention(e.target.value, e.target.selectionStart ?? e.target.value.length)
@@ -461,23 +466,35 @@ export function Composer({
                 }
               }}
             />
-            {!isClosed && canRaiseHand ? (
+            {/* 批注与举手是桌面动作：窄屏直接不渲染，别指望 hidden 盖住 Button 的 inline-flex */}
+            {wide && canComment && onComment ? (
               <Button
-                variant={myHandRaised ? 'primary' : 'secondary'}
+                variant="ghost"
+                onClick={onComment}
+                title={t('rooms.addComment')}
+                aria-label={t('rooms.addComment')}
+                className="h-9 w-9 shrink-0 rounded-full !px-0 text-tertiary"
+              >
+                <MessageSquarePlus size={17} strokeWidth={1.6} />
+              </Button>
+            ) : null}
+            {wide && !isClosed && canRaiseHand ? (
+              <Button
+                variant={myHandRaised ? 'primary' : 'ghost'}
                 onClick={onToggleHand}
                 aria-pressed={myHandRaised}
                 title={myHandRaised ? t('rooms.lowerHand') : t('rooms.raiseHand')}
                 aria-label={myHandRaised ? t('rooms.lowerHand') : t('rooms.raiseHand')}
-                className="h-10 w-10 shrink-0 !px-0 sm:h-[38px] sm:w-[38px]"
+                className="h-9 w-9 shrink-0 rounded-full !px-0"
               >
-                <Hand size={16} strokeWidth={1.6} />
+                <Hand size={17} strokeWidth={1.6} />
               </Button>
             ) : null}
             <Button
               onClick={submit}
               disabled={isClosed || draft.trim().length === 0}
               aria-label={t('rooms.send')}
-              className="h-10 w-10 shrink-0 !px-0 sm:h-[38px] sm:w-[38px]"
+              className="h-9 w-9 shrink-0 rounded-full !px-0"
             >
               <SendHorizontal size={17} strokeWidth={1.5} />
             </Button>

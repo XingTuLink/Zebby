@@ -109,11 +109,14 @@ export function MessageBubble({
   const copyText =
     message.payload.type === 'text' || message.payload.type === 'quote' ? message.payload.text : null
   const { copied, copy } = useCopyAction(copyText)
+  /** 本人最近一次触发动效的时间戳：用于抑制同一次点击被回执事件重复播放 */
+  const lastLocalFxAt = useRef(0)
   const bodyCollapsible =
     copyText !== null && message.status !== 'streaming' && copyText.length > 600
 
   /** 点击即播放花/茄动效并送出（连点连送，无数量限制） */
   const handleReactionClick = (kind: ReactionKind) => (ev: ReactMouseEvent<HTMLButtonElement>) => {
+    lastLocalFxAt.current = Date.now()
     spawnReactionFx({
       layer: fxLayerRef.current,
       kind,
@@ -126,6 +129,34 @@ export function MessageBubble({
     )
     onSendReaction?.(kind)
   }
+
+  /**
+   * 别人送花/茄：计数变化时在我这边也放一次动效，而不是只有数字跳。
+   * 自己刚点过的 600ms 内跳过，避免同一次点击播放两遍。
+   */
+  const prevReactions = useRef<ReactionCounts | undefined>(reactionCounts)
+  useEffect(() => {
+    const prev = prevReactions.current
+    const next = reactionCounts
+    prevReactions.current = next
+    if (!prev || !next) return
+    const flowers = (next.flower ?? 0) - (prev.flower ?? 0)
+    const tomatoes = (next.tomato ?? 0) - (prev.tomato ?? 0)
+    if (flowers <= 0 && tomatoes <= 0) return
+    if (Date.now() - lastLocalFxAt.current < 600) return
+    const bubble = bubbleRef.current
+    const layer = fxLayerRef.current
+    if (!bubble || !layer) return
+    // 不在视口内不播，避免长列表里同时炸开一堆粒子
+    const rect = bubble.getBoundingClientRect()
+    if (rect.bottom < 0 || rect.top > window.innerHeight) return
+    spawnReactionFx({
+      layer,
+      kind: flowers > 0 ? 'flower' : 'tomato',
+      fromEl: bubble,
+      bubbleEl: bubble,
+    })
+  }, [reactionCounts])
 
   /** 悬停行与右键菜单共用的操作项（顺序即展示顺序） */
   const actionItems: ActionItem[] = []
@@ -224,7 +255,7 @@ export function MessageBubble({
       ) : (
         <Avatar avatarRef={avatarRef} size={34} className="mt-0.5 shrink-0 self-start" />
       )}
-      <div className={cn('flex min-w-0 max-w-[86%] flex-col gap-1 sm:max-w-[78%]', isOwn ? 'items-end' : 'items-start')}>
+      <div className={cn('flex min-w-0 max-w-[92%] flex-col gap-1 sm:max-w-[78%]', isOwn ? 'items-end' : 'items-start')}>
         {/* 自己的发言反向排列：悬停操作按钮虽被隐藏仍占位，放在名字左侧，
             名字才能贴住右侧头像，而不是被挤到气泡中间 */}
         <div
@@ -383,7 +414,7 @@ export function MessageBubble({
           </button>
         ) : null}
         {message.status === 'done' && (message.tokensIn > 0 || message.cost > 0) ? (
-          <span className="text-[10px] text-tertiary">
+          <span className="hidden text-[10px] text-tertiary sm:inline">
             {message.tokensIn + message.tokensOut} tokens · ¥{message.cost.toFixed(6)}
             {message.costEstimated ? ' ~' : ''}
           </span>
@@ -573,7 +604,7 @@ function ReactionButton({
  */
 function ThoughtBlock({ reasoning, streaming }: { reasoning: string; streaming: boolean }) {
   const { t } = useTranslation()
-  const [open, setOpen] = useState(true)
+  const [open, setOpen] = useState(streaming)
   const wasStreaming = useRef(streaming)
   useEffect(() => {
     if (wasStreaming.current && !streaming) {

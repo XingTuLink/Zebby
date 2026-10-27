@@ -104,6 +104,19 @@
     height: 100%;
   }
 
+  /*
+   * 触摸端禁掉「双击缩放」：连点送花/扔番茄时会被浏览器识别成 double-tap zoom，
+   * 整页突然放大。manipulation 只关闭双击缩放，滚动与双指捏合缩放照常。
+   */
+  button,
+  a,
+  [role='button'],
+  input,
+  textarea,
+  select {
+    touch-action: manipulation;
+  }
+
   /* macOS 风格细滚动条：窄、圆角、半透明，悬停才加深 */
   :root {
     scrollbar-width: thin;

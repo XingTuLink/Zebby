@@ -553,6 +553,7 @@ export const zhCN = {
     searchFailed: '搜索失败，请稍后再试',
     searchJumpFailed: '消息加载失败，请稍后再试',
     composerPlaceholder: '输入消息，Enter 发送，Shift+Enter 换行',
+    composerPlaceholderMobile: '输入消息',
     dropToUpload: '松开即可上传到工作区',
     mentionPersonas: '引用分身',
     mentionFiles: '引用文件',

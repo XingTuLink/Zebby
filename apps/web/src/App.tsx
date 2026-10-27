@@ -136,7 +136,9 @@ export function App() {
     <div className="relative flex h-dvh w-full">
       <aside
         className={cn(
-          'flex h-dvh shrink-0 flex-col gap-1 border-r border-line transition-[width] duration-200 ease-[var(--ease)]',
+          'h-dvh shrink-0 flex-col gap-1 border-r border-line transition-[width] duration-200 ease-[var(--ease)]',
+          // 房间页在窄屏整条收起：左侧图标轨白占 56px，入口已在顶栏 ⋯ 里
+          isRoomRoute ? 'hidden md:flex' : 'flex',
           collapsed ? 'w-14 px-2 py-4' : 'w-52 px-3 py-6',
           // md 以下强制图标轨，给房间三栏让位
           'max-md:w-14 max-md:px-2 max-md:py-4',

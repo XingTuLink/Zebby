@@ -1,7 +1,18 @@
 import { Link } from 'react-router-dom'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ArrowLeft, Building2, CircleStop, Download, Hand, Lock, MoreHorizontal, Search, Users } from 'lucide-react'
+import {
+  ArrowLeft,
+  Building2,
+  CircleStop,
+  Download,
+  FolderOpen,
+  Hand,
+  Lock,
+  MoreHorizontal,
+  Search,
+  Users,
+} from 'lucide-react'
 import type { Persona, RoomMemberDto } from '@zebby/shared'
 import { Avatar } from '../../components/Avatar.js'
 import { api } from '../../lib/api.js'
@@ -55,6 +66,12 @@ export interface RoomHeaderProps {
   onManagePassword: () => void
   /** 打开房间内消息搜索 */
   onSearch: () => void
+  /** 手机端⋯菜单里的「工作区」入口 */
+  onOpenWorkspace: () => void
+  /** 手机端⋯菜单里的「成员」入口 */
+  onOpenMembers: () => void
+  /** 工作区未读/文档数角标 */
+  workspaceBadge?: number
 }
 
 /** 导出纪要：桌面壳走原生「另存为」，浏览器走 <a download>；失败要出声，不能再静默 */
@@ -90,6 +107,9 @@ export function RoomHeader({
   onClose,
   onManagePassword,
   onSearch,
+  onOpenWorkspace,
+  onOpenMembers,
+  workspaceBadge,
 }: RoomHeaderProps) {
   const { t } = useTranslation()
 
@@ -127,7 +147,7 @@ export function RoomHeader({
           {(() => {
             const totalPersonas = personaMembers.length
             return (
-              <div className="mt-1 flex items-center gap-1.5 text-[11px] text-tertiary">
+              <div className="mt-1 hidden items-center gap-1.5 text-[11px] text-tertiary lg:flex">
                 <Users size={13} strokeWidth={1.5} />
                 <span>
                   {totalPersonas}/{totalPersonas}{' '}
@@ -140,11 +160,33 @@ export function RoomHeader({
             <BudgetBar used={budget.usedTokens} limit={budget.limitTokens} hit={budget.hit} reason={budget.reason} />
           ) : null}
         </div>
-        {/* 窄屏：操作按钮整行横向滚动，避免把标题区挤扁 */}
-        <div className="flex w-full items-center gap-1.5 overflow-x-auto pb-0.5 sm:w-auto sm:overflow-visible [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-        {rightRailOpen ? (
-          // 右侧侧边栏已展开：顶栏空间紧张，搜索/导出/邀请/密码 合并进⋯菜单
-          <>
+        {/* 手机端：只留 ⋯。搜索/导出/邀请/密码都属于桌面场景，顶栏只保留返回与房间状态 */}
+        <div className="flex shrink-0 items-center justify-end gap-1.5 pb-0.5 lg:hidden">
+          <MoreMenu
+            roomId={roomId}
+            title={title}
+            mobile
+            workspaceBadge={workspaceBadge}
+            onOpenWorkspace={onOpenWorkspace}
+            onOpenMembers={onOpenMembers}
+            canExport={canExport}
+            canInvite={canInvite}
+            isHost={isHost}
+            passwordSet={passwordSet}
+            onSearch={onSearch}
+            onManageInvite={onManageInvite}
+            onManagePassword={onManagePassword}
+          />
+          {streamingCount > 0 ? (
+            <Button variant="danger" onClick={onAbort} className="shrink-0">
+              <CircleStop size={15} strokeWidth={1.5} />
+              {t('rooms.abortAll')}
+            </Button>
+          ) : null}
+        </div>
+        {/* 桌面端：右栏收起时平铺，展开时收进 ⋯ */}
+        <div className="hidden w-auto items-center gap-1.5 overflow-visible lg:flex">
+          {rightRailOpen ? (
             <MoreMenu
               roomId={roomId}
               title={title}
@@ -156,49 +198,47 @@ export function RoomHeader({
               onManageInvite={onManageInvite}
               onManagePassword={onManagePassword}
             />
-          </>
-        ) : (
-          // 右侧未展开：全部平铺
-          <>
-            <Button variant="ghost" onClick={onSearch} className="shrink-0">
-              <Search size={15} strokeWidth={1.5} />
-              {t('rooms.searchOpen')}
+          ) : (
+            <>
+              <Button variant="ghost" onClick={onSearch} className="shrink-0">
+                <Search size={15} strokeWidth={1.5} />
+                {t('rooms.searchOpen')}
+              </Button>
+              {canExport ? (
+                <Button
+                  variant="ghost"
+                  onClick={() => triggerExport(api.roomExportUrl(roomId, true), `${title || 'room'}-minutes.md`)}
+                  className="shrink-0"
+                >
+                  <Download size={15} strokeWidth={1.5} />
+                  {t('rooms.exportMinutes')}
+                </Button>
+              ) : null}
+              {canInvite ? (
+                <Button variant="ghost" onClick={onManageInvite} className="shrink-0">
+                  <Users size={15} strokeWidth={1.5} />
+                  {t('invite.title')}
+                </Button>
+              ) : null}
+              {isHost ? (
+                <Button variant="ghost" onClick={onManagePassword} className="shrink-0">
+                  <Lock size={15} strokeWidth={1.5} />
+                  {passwordSet ? t('rooms.passwordChange') : t('rooms.passwordSet')}
+                </Button>
+              ) : null}
+            </>
+          )}
+          {streamingCount > 0 ? (
+            <Button variant="danger" onClick={onAbort} className="shrink-0">
+              <CircleStop size={15} strokeWidth={1.5} />
+              {t('rooms.abortAll')}
             </Button>
-            {canExport ? (
-              <Button
-                variant="ghost"
-                onClick={() => triggerExport(api.roomExportUrl(roomId, true), `${title || 'room'}-minutes.md`)}
-                className="shrink-0"
-              >
-                <Download size={15} strokeWidth={1.5} />
-                {t('rooms.exportMinutes')}
-              </Button>
-            ) : null}
-            {canInvite ? (
-              <Button variant="ghost" onClick={onManageInvite} className="shrink-0">
-                <Users size={15} strokeWidth={1.5} />
-                {t('invite.title')}
-              </Button>
-            ) : null}
-            {isHost ? (
-              <Button variant="ghost" onClick={onManagePassword} className="shrink-0">
-                <Lock size={15} strokeWidth={1.5} />
-                {passwordSet ? t('rooms.passwordChange') : t('rooms.passwordSet')}
-              </Button>
-            ) : null}
-          </>
-        )}
-        {streamingCount > 0 ? (
-          <Button variant="danger" onClick={onAbort} className="shrink-0">
-            <CircleStop size={15} strokeWidth={1.5} />
-            {t('rooms.abortAll')}
-          </Button>
-        ) : null}
-        {!isClosed && isHost ? (
-          <Button variant="ghost" onClick={onClose} className="shrink-0">
-            {t('rooms.closeRoom')}
-          </Button>
-        ) : null}
+          ) : null}
+          {!isClosed && isHost ? (
+            <Button variant="ghost" onClick={onClose} className="shrink-0">
+              {t('rooms.closeRoom')}
+            </Button>
+          ) : null}
         </div>
       </div>
     </header>
@@ -209,6 +249,10 @@ export function RoomHeader({
 function MoreMenu({
   roomId,
   title,
+  mobile = false,
+  workspaceBadge,
+  onOpenWorkspace,
+  onOpenMembers,
   canExport,
   canInvite,
   isHost,
@@ -219,6 +263,11 @@ function MoreMenu({
 }: {
   roomId: string
   title: string
+  /** 手机端：把「工作区 / 成员」也放进来，底部不再占一整行 */
+  mobile?: boolean
+  workspaceBadge?: number
+  onOpenWorkspace?: () => void
+  onOpenMembers?: () => void
   canExport: boolean
   canInvite: boolean
   isHost: boolean
@@ -287,6 +336,21 @@ function MoreMenu({
           role="menu"
           className="absolute right-0 top-full z-50 mt-1 flex w-44 flex-col gap-0.5 rounded-card border border-line bg-surface p-1 shadow-card"
         >
+          {mobile ? (
+            <>
+              <Item
+                icon={FolderOpen}
+                label={
+                  workspaceBadge && workspaceBadge > 0
+                    ? `${t('rooms.workspace')} · ${workspaceBadge}`
+                    : t('rooms.workspace')
+                }
+                onClick={onOpenWorkspace}
+              />
+              <Item icon={Users} label={t('rooms.members')} onClick={onOpenMembers} />
+              <div className="my-0.5 border-t border-line" />
+            </>
+          ) : null}
           <Item icon={Search} label={t('rooms.searchOpen')} onClick={onSearch} />
           {canExport ? (
             <Item
@@ -299,7 +363,7 @@ function MoreMenu({
             />
           ) : null}
           <Item
-            icon={Search}
+            icon={Users}
             label={t('invite.title')}
             onClick={onManageInvite}
             show={canInvite}

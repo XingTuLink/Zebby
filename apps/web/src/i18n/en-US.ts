@@ -451,6 +451,7 @@ export const enUS: TranslationDict = {
     searchFailed: 'Search failed, try again later',
     searchJumpFailed: 'Failed to load the message, try again later',
     composerPlaceholder: 'Type a message. Enter to send, Shift+Enter for a new line',
+    composerPlaceholderMobile: 'Type a message',
     dropToUpload: 'Drop to upload to the workspace',
     mentionPersonas: 'Mention a persona',
     mentionFiles: 'Mention a file',
