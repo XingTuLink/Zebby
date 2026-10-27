@@ -936,7 +936,13 @@ export function RoomPage() {
     setDragActive(false)
     if (!canDropFiles) return
     const files = Array.from(e.dataTransfer.files)
-    if (files.length > 0) void handleAttachFiles(files)
+    if (files.length === 0) return
+    // 图片进聊天，其余进工作区——与 Composer 拖放区保持同一套分流规则，
+    // 否则拖 PNG 会走到工作区上传并被服务端以 workspace.notText / 415 拒掉
+    const images = files.filter((f) => f.type.startsWith('image/'))
+    const docs = files.filter((f) => !f.type.startsWith('image/'))
+    if (docs.length > 0) void handleAttachFiles(docs)
+    images.forEach((img) => void handleUploadImage(img))
   }
 
   async function togglePinDoc(doc: RoomDocDto) {
@@ -1592,6 +1598,17 @@ export function RoomPage() {
                   )
                 }
                 const m: MessageDto = item.node.msg
+                // 点名缓冲期的占位消息（streaming 但正文/推理/图都为空）在"三点正显示着
+                // 这个分身"时隐藏——缓冲期只留 ChainTypingRow 一份。服务端在真正调用模型
+                // 前会撤掉 typing，这时占位气泡（头像 + ▍）接管，任何时刻都不会出现两份。
+                const emptyPlaceholder =
+                  m.status === 'streaming' &&
+                  (m.payload.type === 'text' || m.payload.type === 'quote') &&
+                  !m.payload.text.trim() &&
+                  !m.payload.reasoning?.trim() &&
+                  !(m.payload.type === 'text' && m.payload.imageAssetIds?.length) &&
+                  chainTypingPersonaId === m.personaId
+                if (emptyPlaceholder) return null
                 const chain = messageChains.get(m.id)
                 // 只有分身已完成的发言才挂角标，真人原话保持原样
                 const citedEvidence =

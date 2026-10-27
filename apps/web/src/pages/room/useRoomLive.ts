@@ -113,10 +113,22 @@ export function useRoomLive(
           }
           break
         }
-        case 'message.updated':
+        case 'message.updated': {
           // 工具记录消息逐次推进：整行替换为最新快照
           upsertMessage(event.payload.message)
+          // 推理模型先流"思考"、工具调用推进都走 updated：一旦这条消息属于当前 typing
+          // 分身且已有可见内容（正文/推理/工具卡），三点就该让位，不能等第一个正文 token
+          const up = event.payload.message
+          const upHasVisible =
+            up.payload.type === 'text' || up.payload.type === 'quote'
+              ? Boolean(up.payload.text.trim() || up.payload.reasoning?.trim())
+              : true
+          if (upHasVisible && up.personaId === chainTypingPersonaIdRef.current) {
+            chainTypingPersonaIdRef.current = null
+            setChainTypingPersonaId(null)
+          }
           break
+        }
         case 'message.delta':
           // 正文开始流动：三点指示立即让位
           if (chainTypingPersonaIdRef.current) {

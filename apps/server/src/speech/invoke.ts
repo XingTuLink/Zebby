@@ -733,6 +733,11 @@ export class InvokeService {
       this.hub.sinkFor(room.id).emit('chain.typing', { personaId: target.persona.id })
     }
     await this.waitBeforeSpeak(controller.signal)
+    // 缓冲期结束、真正请求模型前撤掉"正在输入"三点：三点只负责给真人留反应时间，
+    // 一旦进入模型调用就该让位给占位气泡/正文，不能拖到第一个 token 才消失
+    if (opts.typing) {
+      this.hub.sinkFor(room.id).emit('chain.typing', { personaId: null })
+    }
 
     const runState = this.newRunState(room, invokeId, messageIds)
     runState.allowClose = opts.allowClose === true

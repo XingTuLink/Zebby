@@ -13,6 +13,7 @@ use tauri::{
     tray::TrayIconBuilder,
     Manager, Url,
 };
+use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 use tauri_plugin_shell::ShellExt;
 
@@ -29,6 +30,8 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_shell::init())
+        .plugin(tauri_plugin_dialog::init())
+        .invoke_handler(tauri::generate_handler![save_export])
         .setup(|app| {
             let handle = app.handle().clone();
             let data_dir = resolve_data_dir(app)?;
@@ -191,4 +194,31 @@ fn resolve_asset(app: &tauri::App, packaged_rel: &str, dev_rel: &str) -> PathBuf
         }
     }
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(dev_rel)
+}
+
+/// 桌面端「另存为」：前端把已鉴权取回的内容传进来，这里弹系统保存对话框并写盘。
+///
+/// 不交给前端 fs 插件，是因为 fs 作用域只放行白名单目录，用户一旦选到别处就会
+/// `forbidden path`；写盘放在 Rust 侧则用户可以保存到任意位置（与 dsh / 豆包一致）。
+/// 返回 `None` 表示用户在对话框里取消了。
+#[tauri::command]
+async fn save_export(
+    app: tauri::AppHandle,
+    suggested_name: String,
+    bytes: Vec<u8>,
+) -> Result<Option<String>, String> {
+    let mut builder = app.dialog().file().set_file_name(suggested_name);
+    // 挂到主窗口上，对话框才是模态的，不会跑到窗口后面去
+    if let Some(window) = app.get_webview_window("main") {
+        builder = builder.set_parent(&window);
+    }
+    let picked = builder.blocking_save_file();
+
+    let Some(picked) = picked else {
+        return Ok(None);
+    };
+
+    let path = picked.into_path().map_err(|e| e.to_string())?;
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    Ok(Some(path.display().to_string()))
 }

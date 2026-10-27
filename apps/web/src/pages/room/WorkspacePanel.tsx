@@ -3,6 +3,8 @@ import { useTranslation } from 'react-i18next'
 import { FileText, Upload } from 'lucide-react'
 import { XLSX_MIME, type RoomDocDto, type RoomDocSheetPreview, type VectorIndexStatusDto } from '@zebby/shared'
 import { api } from '../../lib/api.js'
+import { downloadUrl } from '../../lib/download.js'
+import { isTauriRuntime } from '../../lib/tauri.js'
 import { Markdown } from '../../components/Markdown.js'
 import { Badge, Button, Modal } from '../../components/ui.js'
 
@@ -236,6 +238,16 @@ export function WorkspacePanel({
               <a
                 href={api.roomDocDownloadUrl(doc.roomId, doc.id)}
                 download={roomDocFileName(doc)}
+                onClick={async (e) => {
+                  if (!isTauriRuntime()) return
+                  e.preventDefault()
+                  try {
+                    await downloadUrl(api.roomDocDownloadUrl(doc.roomId, doc.id), roomDocFileName(doc))
+                  } catch (err) {
+                    console.error('[workspace] download failed', err)
+                    window.alert('下载失败，请稍后重试（详见控制台）')
+                  }
+                }}
                 className="inline-flex items-center justify-center rounded-button px-2 py-1 text-xs font-medium text-secondary transition-colors hover:bg-muted hover:text-content"
               >
                 {t('rooms.workspaceDownload')}

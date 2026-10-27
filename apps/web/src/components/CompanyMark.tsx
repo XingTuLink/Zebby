@@ -1,50 +1,39 @@
 import { useTranslation } from 'react-i18next'
 import { ExternalLink } from 'lucide-react'
 import { cn } from './ui.js'
+import { openExternal } from '../lib/external.js'
+import { isTauriRuntime } from '../lib/tauri.js'
 
 /** 开发方站点：署名点击后新开页签跳转 */
 export const COMPANY_URL = 'https://zsoftym.com/'
 
-/** 是否运行在 Tauri 桌面壳（webview 环境） */
-function isTauri(): boolean {
-  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
-}
-
-/** Tauri 2 壳内用 shell plugin 打开系统浏览器；
- *  动态 import 避免 Vite 纯 web build 硬打包 tauri 依赖 */
-async function tauriOpenInBrowser(url: string): Promise<boolean> {
-  try {
-    const { open } = await import('@tauri-apps/plugin-shell')
-    await open(url)
-    return true
-  } catch {
-    return false
-  }
-}
-
 /** 开发方署名标记（未登录页与登录后侧栏底部共用） */
 export function CompanyMark({ className }: { className?: string }) {
   const { t } = useTranslation()
+  const cls = cn(
+    'inline-flex cursor-pointer items-center gap-1 border-0 bg-transparent p-0 text-[11px] text-tertiary transition-colors hover:text-accent',
+    className,
+  )
+  const label = (
+    <>
+      {t('app.company')}
+      <ExternalLink size={11} strokeWidth={1.6} />
+    </>
+  )
 
-  const handleClick = async (e: React.MouseEvent) => {
-    if (!isTauri()) return // 浏览器环境：<a target="_blank"> 正常工作
-    e.preventDefault()
-    await tauriOpenInBrowser(COMPANY_URL)
+  // 桌面壳里用 button 而不是 <a>：彻底没有默认跳转，只剩一次 shell.open，
+  // 避免 <a target="_blank"> 的默认行为与 IPC 各自开一次浏览器
+  if (isTauriRuntime()) {
+    return (
+      <button type="button" onClick={() => void openExternal(COMPANY_URL)} className={cls}>
+        {label}
+      </button>
+    )
   }
 
   return (
-    <a
-      href={COMPANY_URL}
-      target="_blank"
-      rel="noreferrer"
-      onClick={handleClick}
-      className={cn(
-        'inline-flex items-center gap-1 text-[11px] text-tertiary transition-colors hover:text-accent',
-        className,
-      )}
-    >
-      {t('app.company')}
-      <ExternalLink size={11} strokeWidth={1.6} />
+    <a href={COMPANY_URL} target="_blank" rel="noreferrer" className={cls}>
+      {label}
     </a>
   )
 }

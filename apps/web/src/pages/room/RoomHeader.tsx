@@ -5,6 +5,7 @@ import { ArrowLeft, Building2, CircleStop, Download, Hand, Lock, MoreHorizontal,
 import type { Persona, RoomMemberDto } from '@zebby/shared'
 import { Avatar } from '../../components/Avatar.js'
 import { api } from '../../lib/api.js'
+import { downloadUrl } from '../../lib/download.js'
 import { Badge, Button } from '../../components/ui.js'
 import { cn } from '../../components/ui.js'
 import type { PresenceMap, SeatRole } from './types.js'
@@ -56,20 +57,14 @@ export interface RoomHeaderProps {
   onSearch: () => void
 }
 
-/** 用 fetch + Blob 触发下载——Tauri webview 和浏览器都能用（原生 <a download> 在 Tauri 里不生效） */
+/** 导出纪要：桌面壳走原生「另存为」，浏览器走 <a download>；失败要出声，不能再静默 */
 async function triggerExport(url: string, filename?: string) {
-  const res = await fetch(url, { credentials: 'include' })
-  if (!res.ok) throw new Error(`Export failed: ${res.status}`)
-  const blob = await res.blob()
-  const objectUrl = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = objectUrl
-  if (filename) a.download = filename
-  a.style.display = 'none'
-  document.body.appendChild(a)
-  a.click()
-  document.body.removeChild(a)
-  setTimeout(() => URL.revokeObjectURL(objectUrl), 1000)
+  try {
+    await downloadUrl(url, filename)
+  } catch (err) {
+    console.error('[export] failed', err)
+    window.alert('导出失败，请稍后重试（详见控制台）')
+  }
 }
 
 export function RoomHeader({
@@ -299,11 +294,7 @@ function MoreMenu({
               label={t('rooms.exportMinutes')}
               onClick={async () => {
                 setOpen(false)
-                try {
-                  await triggerExport(api.roomExportUrl(roomId, true), `${title || 'room'}-minutes.md`)
-                } catch {
-                  /* swallow — 没有错误提示入口 */
-                }
+                await triggerExport(api.roomExportUrl(roomId, true), `${title || 'room'}-minutes.md`)
               }}
             />
           ) : null}

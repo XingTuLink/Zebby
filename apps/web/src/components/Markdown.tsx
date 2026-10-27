@@ -1,6 +1,8 @@
 import type { ComponentPropsWithoutRef, ReactNode } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import { openExternal } from '../lib/external.js'
+import { isTauriRuntime } from '../lib/tauri.js'
 
 /**
  * 消息正文的 Markdown 渲染。
@@ -67,31 +69,16 @@ function CiteAnchor({
   return <Anchor href={href}>{children}</Anchor>
 }
 
-/** 是否运行在 Tauri 桌面壳 */
-function isTauri(): boolean {
-  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
-}
-
-/** Tauri 2 壳内用 shell plugin 打开系统浏览器；动态 import 避免 Vite web build 硬打包 */
-async function tauriOpenInBrowser(url: string): Promise<void> {
-  try {
-    const { open } = await import('@tauri-apps/plugin-shell')
-    await open(url)
-  } catch (err) {
-    console.warn('shell.open failed', err)
-  }
-}
-
 /** 所有链接新窗口打开，并阻断 window.opener 与 referrer 泄漏；
  *  Tauri 壳内外部链接用 shell.open 打开（webview 默认拦截外部导航） */
 function Anchor({ children, ...rest }: ComponentPropsWithoutRef<'a'>) {
   const isExternal =
     typeof rest.href === 'string' &&
     /^https?:\/\//i.test(rest.href)
-  const handleClick = async (e: React.MouseEvent<HTMLAnchorElement>) => {
-    if (!isTauri() || !isExternal) return
+  const handleClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
+    if (!isTauriRuntime() || !isExternal) return
     e.preventDefault()
-    await tauriOpenInBrowser(rest.href as string)
+    void openExternal(rest.href as string)
   }
   return (
     <a target="_blank" rel="noreferrer noopener" onClick={handleClick} {...rest}>

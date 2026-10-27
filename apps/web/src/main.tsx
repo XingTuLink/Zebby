@@ -35,9 +35,10 @@ const queryClient = new QueryClient({
   },
 })
 
-/** Tauri 桌面壳会拦截文件拖放并直接打开文件，吞掉 React 的 onDrop 事件。
- *  在 window 级 preventDefault 掉默认行为，让 Composer 的拖放逻辑收到事件。
- *  浏览器环境下也无害——浏览器本来就会把拖进空白页的文件打开。 */
+/** 兜底：拖到非投放区时，WebView2/浏览器默认会把文件当导航打开（整页跳到 file://）。
+ *  在 window 级 preventDefault 掉这个默认行为；真正的上传逻辑在各拖放区的 onDrop 里。
+ *  Tauri 侧另需 tauri.conf.json 的 dragDropEnabled=false，否则 WebView2 的拖放被
+ *  Tauri 的 DragDropEvent 接管，DOM 的 drop 事件根本不会触发。 */
 window.addEventListener('dragover', (e) => {
   if (e.dataTransfer?.types.includes('Files')) e.preventDefault()
 })
