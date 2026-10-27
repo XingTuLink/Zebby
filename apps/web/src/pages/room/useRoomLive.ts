@@ -103,11 +103,11 @@ export function useRoomLive(
         case 'message.created': {
           upsertMessage(event.payload.message)
           onMessageCreated?.(event.payload.message)
-          // 分身的正文真正开始上墙（text 非空），三点指示让位给真实气泡。
-          // 点名缓冲期的提前 created 是空消息，不清 typing，让 ChainTypingRow 持续显示。
+          // 任何有正文的消息上墙，三点指示立即让位（不管是不是当前 typing 分身）。
+          // 点名缓冲期的提前 created 是空消息（text 为空），不清 typing。
           const p = event.payload.message.payload
           const hasText = (p.type === 'text' || p.type === 'quote') && p.text.trim()
-          if (event.payload.message.personaId === chainTypingPersonaIdRef.current && hasText) {
+          if (hasText && chainTypingPersonaIdRef.current) {
             chainTypingPersonaIdRef.current = null
             setChainTypingPersonaId(null)
           }

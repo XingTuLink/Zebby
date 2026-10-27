@@ -72,11 +72,11 @@ function isTauri(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
 }
 
-/** Tauri 2 壳内用全局 __TAURI__.shell.open 打开系统浏览器 */
+/** Tauri 2 壳内用 shell plugin 打开系统浏览器；动态 import 避免 Vite web build 硬打包 */
 async function tauriOpenInBrowser(url: string): Promise<void> {
   try {
-    // @ts-expect-error — __TAURI__ 是 Tauri 运行时注入的全局变量
-    await window.__TAURI__?.shell?.open?.(url)
+    const { open } = await import('@tauri-apps/plugin-shell')
+    await open(url)
   } catch (err) {
     console.warn('shell.open failed', err)
   }

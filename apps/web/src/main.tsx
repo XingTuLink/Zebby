@@ -35,6 +35,16 @@ const queryClient = new QueryClient({
   },
 })
 
+/** Tauri 桌面壳会拦截文件拖放并直接打开文件，吞掉 React 的 onDrop 事件。
+ *  在 window 级 preventDefault 掉默认行为，让 Composer 的拖放逻辑收到事件。
+ *  浏览器环境下也无害——浏览器本来就会把拖进空白页的文件打开。 */
+window.addEventListener('dragover', (e) => {
+  if (e.dataTransfer?.types.includes('Files')) e.preventDefault()
+})
+window.addEventListener('drop', (e) => {
+  if (e.dataTransfer?.types.includes('Files')) e.preventDefault()
+})
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>

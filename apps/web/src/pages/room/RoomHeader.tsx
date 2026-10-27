@@ -56,6 +56,22 @@ export interface RoomHeaderProps {
   onSearch: () => void
 }
 
+/** 用 fetch + Blob 触发下载——Tauri webview 和浏览器都能用（原生 <a download> 在 Tauri 里不生效） */
+async function triggerExport(url: string, filename?: string) {
+  const res = await fetch(url, { credentials: 'include' })
+  if (!res.ok) throw new Error(`Export failed: ${res.status}`)
+  const blob = await res.blob()
+  const objectUrl = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = objectUrl
+  if (filename) a.download = filename
+  a.style.display = 'none'
+  document.body.appendChild(a)
+  a.click()
+  document.body.removeChild(a)
+  setTimeout(() => URL.revokeObjectURL(objectUrl), 1000)
+}
+
 export function RoomHeader({
   roomId,
   title,
@@ -136,6 +152,7 @@ export function RoomHeader({
           <>
             <MoreMenu
               roomId={roomId}
+              title={title}
               canExport={canExport}
               canInvite={canInvite}
               isHost={isHost}
@@ -153,14 +170,14 @@ export function RoomHeader({
               {t('rooms.searchOpen')}
             </Button>
             {canExport ? (
-              <a
-                href={api.roomExportUrl(roomId, true)}
-                download
-                className="inline-flex shrink-0 items-center gap-1.5 rounded-button border border-line px-2.5 py-1 text-xs text-secondary transition-colors hover:border-accent hover:text-accent"
+              <Button
+                variant="ghost"
+                onClick={() => triggerExport(api.roomExportUrl(roomId, true), `${title || 'room'}-minutes.md`)}
+                className="shrink-0"
               >
-                <Download size={13} strokeWidth={1.6} />
+                <Download size={15} strokeWidth={1.5} />
                 {t('rooms.exportMinutes')}
-              </a>
+              </Button>
             ) : null}
             {canInvite ? (
               <Button variant="ghost" onClick={onManageInvite} className="shrink-0">
@@ -196,6 +213,7 @@ export function RoomHeader({
 /** ⋯ 更多菜单：搜索/导出/邀请/密码藏进下拉，不挤顶栏 */
 function MoreMenu({
   roomId,
+  title,
   canExport,
   canInvite,
   isHost,
@@ -205,6 +223,7 @@ function MoreMenu({
   onManagePassword,
 }: {
   roomId: string
+  title: string
   canExport: boolean
   canInvite: boolean
   isHost: boolean
@@ -275,15 +294,18 @@ function MoreMenu({
         >
           <Item icon={Search} label={t('rooms.searchOpen')} onClick={onSearch} />
           {canExport ? (
-            <a
-              href={api.roomExportUrl(roomId, true)}
-              download
-              className="flex items-center gap-2 rounded-button px-3 py-1.5 text-xs text-secondary transition-colors hover:bg-muted hover:text-content"
-              onClick={() => setOpen(false)}
-            >
-              <Download size={14} strokeWidth={1.5} className="text-tertiary" />
-              {t('rooms.exportMinutes')}
-            </a>
+            <Item
+              icon={Download}
+              label={t('rooms.exportMinutes')}
+              onClick={async () => {
+                setOpen(false)
+                try {
+                  await triggerExport(api.roomExportUrl(roomId, true), `${title || 'room'}-minutes.md`)
+                } catch {
+                  /* swallow — 没有错误提示入口 */
+                }
+              }}
+            />
           ) : null}
           <Item
             icon={Search}

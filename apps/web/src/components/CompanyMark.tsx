@@ -10,23 +10,16 @@ function isTauri(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
 }
 
-/** Tauri 2 壳内用全局 __TAURI__.shell.open 打开系统浏览器；
- *  不做 Vite/Rollup 静态 import，避免 web 纯前端 build 找不到 tauri 依赖 */
+/** Tauri 2 壳内用 shell plugin 打开系统浏览器；
+ *  动态 import 避免 Vite 纯 web build 硬打包 tauri 依赖 */
 async function tauriOpenInBrowser(url: string): Promise<boolean> {
-  const internals = (window as unknown as { __TAURI_INTERNALS__?: Record<string, unknown> })
-    .__TAURI_INTERNALS__
-  if (!internals) return false
   try {
-    // @ts-expect-error — __TAURI__ 是 Tauri 运行时注入的全局变量
-    const shell = window.__TAURI__?.shell
-    if (typeof shell?.open === 'function') {
-      await shell.open(url)
-      return true
-    }
+    const { open } = await import('@tauri-apps/plugin-shell')
+    await open(url)
+    return true
   } catch {
-    /* ignore */
+    return false
   }
-  return false
 }
 
 /** 开发方署名标记（未登录页与登录后侧栏底部共用） */
