@@ -5,6 +5,13 @@ import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { createRepositories, openDatabase, type OpenedDatabase } from '@zebby/db'
 import { buildPersonaContext } from '../src/speech/context.js'
+import type { ContentPart } from '@zebby/core'
+
+/** 把 ChatMessage.content union 折叠成纯文本（数组则把所有 text part 拼起来） */
+function contentText(c: string | ContentPart[]): string {
+  if (typeof c === 'string') return c
+  return c.filter((p): p is Extract<ContentPart, { type: 'text' }> => p.type === 'text').map((p) => p.text).join('\n')
+}
 
 let opened: OpenedDatabase | null = null
 let dbPath = ''
@@ -96,7 +103,7 @@ describe('ContextBuilder 双轨', () => {
     const pinned = say('persona', '被钉的关键结论', { pinned: true })
 
     const msgs = buildPersonaContext(repos, room, persona, Date.now())
-    const joined = msgs.map((m) => m.content).join('\n')
+    const joined = msgs.map((m) => contentText(m.content)).join('\n')
     expect(joined).toContain('先说一句')
     // 钉住消息在自由轨仍作为普通窗口原文在场，但历史行不带消息 ID（防模型复读前缀）
     expect(joined).toContain('被钉的关键结论')
@@ -125,7 +132,7 @@ describe('ContextBuilder 双轨', () => {
     const msgs = buildPersonaContext(repos, room, persona, Date.now() + 10, {
       currentSpeakOrder: [persona.id],
     })
-    const joined = msgs.map((m) => m.content).join('\n')
+    const joined = msgs.map((m) => contentText(m.content)).join('\n')
 
     // 滑出窗口的钉住原文仍逐字在场
     expect(joined).toContain('QPS 上限 800')
@@ -138,7 +145,7 @@ describe('ContextBuilder 双轨', () => {
 
     // 钉住项不在窗口区块重复：整条历史行只出现一次
     const occurrences = msgs
-      .map((m) => m.content.split('\n'))
+      .map((m) => contentText(m.content).split('\n'))
       .flat()
       .filter((line) => line.includes(`[${recentPinned.id}]`)).length
     expect(occurrences).toBe(1)
@@ -154,7 +161,7 @@ describe('ContextBuilder 双轨', () => {
     say('human', '流式真人话', { status: 'streaming', at: 1500 })
 
     const joined = buildPersonaContext(repos, room, persona, cutTs)
-      .map((m) => m.content)
+      .map((m) => contentText(m.content))
       .join('\n')
     expect(joined).toContain('触发前的发言')
     expect(joined).not.toContain('触发后的同批分身发言')
@@ -166,7 +173,7 @@ describe('ContextBuilder 双轨', () => {
       const { repos, room, persona, say } = setup('free')
       say('human', '我们来玩接龙，我说 1')
       const msgs = buildPersonaContext(repos, room, persona, Date.now())
-      const historyLines = msgs.filter((m) => m.role !== 'system').map((m) => m.content)
+      const historyLines = msgs.filter((m) => m.role !== 'system').map((m) => contentText(m.content))
       expect(historyLines.length).toBeGreaterThan(0)
       for (const line of historyLines) {
         expect(line).not.toMatch(/^\[[\w-]+\]/)
@@ -177,7 +184,9 @@ describe('ContextBuilder 双轨', () => {
       const { repos, room, persona, say } = setup('meeting')
       const row = say('human', '会议里的一句')
       const msgs = buildPersonaContext(repos, room, persona, Date.now())
-      expect(msgs.some((m) => m.content.includes(`[${row.id}] 栈上月明：会议里的一句`))).toBe(true)
+      expect(
+        msgs.some((m) => contentText(m.content).includes(`[${row.id}] 栈上月明：会议里的一句`)),
+      ).toBe(true)
     }
   })
 
@@ -196,7 +205,7 @@ describe('ContextBuilder 双轨', () => {
     })
 
     const joined = buildPersonaContext(repos, room, persona, Date.now())
-      .map((m) => m.content)
+      .map((m) => contentText(m.content))
       .join('\n')
     expect(joined).toContain('当前会议摘要')
     expect(joined).toContain('已确认：暂无')
@@ -221,7 +230,7 @@ describe('ContextBuilder 双轨', () => {
     const late = comment('触发后的旁注', 3000)
 
     const joined = buildPersonaContext(repos, room, persona, 2000)
-      .map((m) => m.content)
+      .map((m) => contentText(m.content))
       .join('\n')
     expect(joined).toContain('旁观批注')
     expect(joined).toContain('旁观者：旁注 10')
@@ -246,7 +255,7 @@ describe('ContextBuilder 双轨', () => {
     })
 
     const joined = buildPersonaContext(repos, room, persona, 2000)
-      .map((m) => m.content)
+      .map((m) => contentText(m.content))
       .join('\n')
     expect(joined).not.toContain('旁观批注')
     expect(joined).not.toContain('不该出现')
@@ -267,7 +276,7 @@ describe('ContextBuilder 双轨', () => {
     say('human', '开始讨论')
 
     const facCtx = buildPersonaContext(repos, room, fac, Date.now())
-      .map((m) => m.content)
+      .map((m) => contentText(m.content))
       .join('\n')
     expect(facCtx).toContain('你的会议职能')
     expect(facCtx).toContain('zebby-fac')
@@ -275,7 +284,7 @@ describe('ContextBuilder 双轨', () => {
 
     // 同室无职能席位的分身不注入职能层
     const plainCtx = buildPersonaContext(repos, room, persona, Date.now())
-      .map((m) => m.content)
+      .map((m) => contentText(m.content))
       .join('\n')
     expect(plainCtx).not.toContain('zebby-fac')
   })

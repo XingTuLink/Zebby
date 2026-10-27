@@ -620,7 +620,9 @@ describe('房间工作区 · 背景注入', () => {
     const meetingMsgs = buildPersonaContext(repos, meeting.room, meeting.persona, Date.now())
     // 会议轨：背景独立成 system 区块
     expect(
-      meetingMsgs.some((m) => m.role === 'system' && m.content.includes('甲方案优先')),
+      meetingMsgs.some(
+        (m) => m.role === 'system' && typeof m.content === 'string' && m.content.includes('甲方案优先'),
+      ),
     ).toBe(true)
   })
 

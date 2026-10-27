@@ -20,7 +20,7 @@ import {
 import { parseRoomSettingsJson, toEvidenceDto, toMessageDto } from '../serializers.js'
 import type { RoomHub } from '../ws/room-channel.js'
 import { buildPersonaContext } from './context.js'
-import { MeetingActionService } from './meeting-actions.js'
+import { MeetingActionService, type AutoWriteWiring } from './meeting-actions.js'
 import type { SummaryService } from './summarize.js'
 import { RoundCloseTagger } from './close-tag.js'
 import { nextRoundNumber } from './close-criteria.js'
@@ -56,6 +56,9 @@ export interface InvokeTarget {
   config: ModelConfigRow
 }
 
+/** 会议讨论默认轮次上限：房间未配置时兜底，避免无终止的自主讨论 */
+export const DISCUSSION_DEFAULT_ROUNDS = 8
+
 /** 一次受理在多轮工具调用间共享的状态 */
 interface InvokeRunState {
   invokeId: string
@@ -67,6 +70,10 @@ interface InvokeRunState {
   maxToolRounds: number
   /** 每轮最多调用数（房间设置覆盖缺省值） */
   maxToolCalls: number
+  /** 主持人本轮点名的目标：由讨论循环串行编排，不在动作执行时直接发起 */
+  pendingCallOns: Array<{ persona: PersonaRow; config: ModelConfigRow }>
+  /** 讨论最后一轮：允许主持人放宽客观条件闸门提议收尾 */
+  allowClose: boolean
 }
 
 /** 触发来源：人工批次计轮；主持人点名产生的批次不计轮 */
@@ -254,15 +261,12 @@ export class InvokeService {
     toolExecutor?: ToolExecutor,
     /** 向量检索：为本次发言预计算查询向量；未配置时为空，检索退回关键词 */
     private readonly embedding?: EmbeddingService,
+    /** 会议讨论模式下写作直接落盘（免房主确认）；未配置时退回提案 */
+    autoWrite?: AutoWriteWiring,
   ) {
     this.toolRunner = toolExecutor ?? null
-    // T-04：职能动作提议经白名单校验后才由代码执行；点名动作回到本受理链路
-    this.meetingActions = new MeetingActionService(
-      repos,
-      hub,
-      (room, persona, config) => this.start(room, [{ persona, config }], 'facilitator_call_on'),
-      drafter,
-    )
+    // T-04：职能动作提议经白名单校验后才由代码执行；点名目标交回讨论循环串行编排
+    this.meetingActions = new MeetingActionService(repos, hub, drafter, autoWrite)
   }
 
   private readonly meetingActions: MeetingActionService
@@ -271,6 +275,8 @@ export class InvokeService {
 
   /** 进行中的自动接龙房间（每房至多一条链，AI 消息不再触发链，天然一轮即停） */
   private readonly activeChainRooms = new Set<string>()
+  /** 真人插话打断讨论后待重开的房间：等上一轮循环退场再起新讨论 */
+  private readonly discussionRestart = new Set<string>()
 
   /**
    * 受理前预算预检（第一道闸）。返回触顶维度；触顶时广播 budget 事件并落审计，
@@ -463,6 +469,261 @@ export class InvokeService {
     }
   }
 
+  /**
+   * 会议模式（自由讨论）：主持人每回合先开口，再按点名串行请人发言；
+   * 发言完回到主持人，循环到轮次上限、预算触顶、真人打断或主持人收尾。
+   * 返回 'running' 已启动；'degraded' 无可用主持人，降级为轮流发言；'skipped' 未受理。
+   */
+  startDiscussion(room: RoomRow): 'running' | 'degraded' | 'skipped' {
+    const session = this.hub.manager.getOrCreate(room.id)
+    if (!session || !session.isOpen()) return 'skipped'
+    if (this.activeChainRooms.has(room.id)) {
+      // 真人插话：立刻中止当前回合与循环，等它退场后再按最新发言重开
+      session.abortAll()
+      this.discussionRestart.add(room.id)
+      return 'skipped'
+    }
+    if (this.precheck(room) !== null) return 'skipped'
+
+    const facilitator = this.resolveSeatTarget(room, 'facilitator')
+    if (!facilitator) {
+      // 主持人席位空缺/归档/模型停用：降级为按座次轮流各说一次，绝不 silence 掉真人发言
+      const targets = this.eligibleTargets(room)
+      if (targets.length === 0) return 'skipped'
+      this.repos.eventLogs.append({
+        roomId: room.id,
+        kind: 'discussion_degraded',
+        payload: {
+          reason: 'facilitator_unavailable',
+          personaIds: targets.map((t) => t.persona.id),
+        },
+      })
+      this.activeChainRooms.add(room.id)
+      let stopped = false
+      const unregisterChainAbort = session.registerChainAbort(() => {
+        stopped = true
+      })
+      void this.runDegradedRound(room, targets, () => stopped).finally(() => {
+        unregisterChainAbort()
+        this.activeChainRooms.delete(room.id)
+        this.hub.sinkFor(room.id).emit('chain.typing', { personaId: null })
+        this.resumeDiscussionIfNeeded(room)
+      })
+      return 'degraded'
+    }
+
+    this.activeChainRooms.add(room.id)
+    let stopped = false
+    const unregisterChainAbort = session.registerChainAbort(() => {
+      stopped = true
+    })
+    void this.runDiscussion(room, () => stopped)
+      .catch((err) => console.error('[zebby-server] discussion loop failed:', err))
+      .finally(() => {
+        unregisterChainAbort()
+        this.activeChainRooms.delete(room.id)
+        this.hub.sinkFor(room.id).emit('chain.typing', { personaId: null })
+        this.resumeDiscussionIfNeeded(room)
+      })
+    return 'running'
+  }
+
+  /** 被真人插话打断的讨论：上一轮退场后按最新房间状态重开 */
+  private resumeDiscussionIfNeeded(room: RoomRow): void {
+    if (!this.discussionRestart.delete(room.id)) return
+    const fresh = this.repos.rooms.get(room.id)
+    if (!fresh || fresh.mode !== 'meeting') return
+    this.startDiscussion(fresh)
+  }
+
+  /** 无主持人降级：在席分身按座次串行各说一次，行为与自由模式接龙一致 */
+  private async runDegradedRound(
+    room: RoomRow,
+    targets: InvokeTarget[],
+    isStopped: () => boolean,
+  ): Promise<void> {
+    for (const target of targets) {
+      if (isStopped()) return
+      const session = this.hub.manager.get(room.id)
+      if (!session || !session.isOpen()) return
+      if (this.precheck(room) !== null) return
+      const turn = await this.runTurn(room, target, { typing: true })
+      if (turn.outcome === 'aborted') return
+    }
+  }
+
+  /** 主持人-发言-回主持人的讨论循环；轮次上限默认 8，可由房间 maxRounds 覆盖 */
+  private async runDiscussion(room: RoomRow, isStopped: () => boolean): Promise<void> {
+    const maxRounds = room.maxRounds ?? DISCUSSION_DEFAULT_ROUNDS
+    const round = this.beginRound(room, Date.now(), this.eligibleTargets(room))
+    const roundMessageIds: string[] = []
+    const spoken = new Set<string>()
+    let lastCallSig: string | null = null
+    // 只有主持人一个人的房间不构成讨论：一轮即收，避免空转
+    const others = this.eligibleTargets(room).filter(
+      (t) => t.persona.id !== room.facilitatorPersonaId,
+    )
+    const effectiveMaxRounds = others.length === 0 ? 1 : maxRounds
+
+    for (let i = 1; i <= effectiveMaxRounds; i += 1) {
+      if (isStopped()) break
+      const session = this.hub.manager.get(room.id)
+      if (!session || !session.isOpen()) break
+      if (this.precheck(room) !== null) break
+
+      const facilitator = this.resolveSeatTarget(room, 'facilitator')
+      if (!facilitator) break
+
+      const lastRound = i >= effectiveMaxRounds
+      const facTurn = await this.runTurn(room, facilitator, { typing: true, allowClose: lastRound })
+      roundMessageIds.push(...facTurn.messageIds)
+      if (facTurn.outcome === 'aborted') break
+      // 静默/失败的回合直接收场；只输出职能块没有正文时仍按点名继续
+      if (facTurn.outcome !== 'spoken' && facTurn.callOns.length === 0) break
+      if (this.hasDraftDecision(room)) break
+
+      // 主持人重复同一份点名（讨论无推进）视为停滞，直接收场，避免空转到轮次上限
+      if (facTurn.callOns.length > 0) {
+        const sig = facTurn.callOns.map((c) => c.persona.id).sort().join(',')
+        if (sig === lastCallSig) break
+        lastCallSig = sig
+      }
+
+      const deduped = facTurn.callOns.filter(
+        (c, idx, arr) =>
+          c.persona.id !== facilitator.persona.id &&
+          arr.findIndex((x) => x.persona.id === c.persona.id) === idx,
+      )
+      // 主持人没点名：兜底请一位本轮还没说过的人，避免全场静默
+      const queue: InvokeTarget[] =
+        deduped.length > 0 ? deduped : this.nextUnspoken(room, spoken, facilitator.persona.id)
+      if (queue.length === 0) break
+
+      for (const target of queue) {
+        if (isStopped()) break
+        if (this.precheck(room) !== null) break
+        const turn = await this.runTurn(room, target, { typing: true, allowClose: lastRound })
+        roundMessageIds.push(...turn.messageIds)
+        spoken.add(target.persona.id)
+        if (turn.outcome === 'aborted') break
+        if (this.hasDraftDecision(room)) break
+      }
+      if (isStopped() || this.hasDraftDecision(room)) break
+      // 兜底点名已把最后一位请完：直接收场，不再多叫一次主持人
+      if (
+        deduped.length === 0 &&
+        this.nextUnspoken(room, spoken, facilitator.persona.id).length === 0
+      ) {
+        break
+      }
+    }
+
+    // 整场收口后统一打标，供后续客观收尾判定复用
+    void this.closeTagger?.tagRound(room, round, roundMessageIds).catch((err) => {
+      console.error('[zebby-server] round tagging hook failed:', err)
+    })
+  }
+
+  /** 兜底点名：优先选本轮未发过言的在席分身 */
+  private nextUnspoken(
+    room: RoomRow,
+    spoken: Set<string>,
+    facilitatorId: string,
+  ): InvokeTarget[] {
+    const next = this.eligibleTargets(room).find(
+      (t) => t.persona.id !== facilitatorId && !spoken.has(t.persona.id),
+    )
+    return next ? [next] : []
+  }
+
+  /** 按席位职能取可用目标：席位空缺、分身归档、模型停用一律视为不可用 */
+  private resolveSeatTarget(room: RoomRow, role: string): InvokeTarget | null {
+    for (const member of this.repos.roomMembers.listByRoom(room.id)) {
+      if (member.memberKind !== 'persona' || !member.personaId) continue
+      if (member.seatRole !== role) continue
+      const persona = this.repos.personas.get(member.personaId)
+      if (!persona || persona.archivedAt) return null
+      const config = persona.modelConfigId
+        ? this.repos.modelConfigs.get(persona.modelConfigId)
+        : null
+      if (!config || !config.enabled) return null
+      return { persona, config }
+    }
+    return null
+  }
+
+  /** 是否已有在途决议（主持人收尾起草成功） */
+  private hasDraftDecision(room: RoomRow): boolean {
+    return this.repos.decisions.listByRoom(room.id).some((d) => !d.archived)
+  }
+
+  /**
+   * 可等待的单人回合：建消息、登记中止句柄、等生成收口、收口后自动压缩上下文。
+   * 讨论循环据返回值决定下一位发言人与是否继续。
+   */
+  private async runTurn(
+    room: RoomRow,
+    target: InvokeTarget,
+    opts: { typing?: boolean; allowClose?: boolean } = {},
+  ): Promise<{
+    outcome: RunOutcome
+    callOns: Array<{ persona: PersonaRow; config: ModelConfigRow }>
+    messageIds: string[]
+  }> {
+    const session = this.hub.manager.get(room.id)
+    if (!session || !session.isOpen()) {
+      return { outcome: 'failed', callOns: [], messageIds: [] }
+    }
+    if (this.precheck(room) !== null) {
+      return { outcome: 'failed', callOns: [], messageIds: [] }
+    }
+
+    const invokeId = randomUUID()
+    const controller = new AbortController()
+    const message = this.repos.messages.create({
+      roomId: room.id,
+      senderKind: 'persona',
+      senderId: target.persona.id,
+      personaId: target.persona.id,
+      modelConfigId: target.config.id,
+      type: 'text',
+      status: 'streaming',
+      payloadJson: JSON.stringify({ type: 'text', text: '' }),
+    })
+    const messageIds = [message.id]
+    const ok = session.registerInvoke({
+      invokeId,
+      personaId: target.persona.id,
+      controller,
+      messageIds,
+    })
+    if (!ok) {
+      this.repos.messages.finish(message.id, { status: 'aborted' })
+      return { outcome: 'aborted', callOns: [], messageIds: [] }
+    }
+    if (opts.typing) {
+      this.hub.sinkFor(room.id).emit('chain.typing', { personaId: target.persona.id })
+    }
+
+    const runState = this.newRunState(room, invokeId, messageIds)
+    runState.allowClose = opts.allowClose === true
+    const outcome = await this.runOne(
+      room,
+      target,
+      message.id,
+      controller,
+      Date.now(),
+      false,
+      {},
+      runState,
+    ).finally(() => session.unregisterInvoke(invokeId))
+
+    // 每回合收口后按阈值尝试自动压缩，长讨论才不会撑爆上下文
+    await this.summarizer?.maybeAutoCompress(room)
+
+    return { outcome, callOns: runState.pendingCallOns, messageIds: runState.messageIds }
+  }
+
   /** 一次受理的工具额度：房间设置优先，未配置时用缺省上限 */
   private newRunState(room: RoomRow, invokeId: string, messageIds: string[]): InvokeRunState {
     const settings = parseRoomSettingsJson(room.settingsJson)
@@ -472,6 +733,8 @@ export class InvokeService {
       toolRound: 0,
       maxToolRounds: settings.toolMaxRounds ?? MAX_TOOL_ROUNDS,
       maxToolCalls: settings.toolCallsPerRound ?? TOOL_REQUESTS_PER_ROUND,
+      pendingCallOns: [],
+      allowClose: false,
     }
   }
 
@@ -740,6 +1003,11 @@ export class InvokeService {
       messageId,
       { personaId: target.persona.id, seatRole: seat?.seatRole ?? null },
       finalizedText,
+      {
+        // 点名只收集，由讨论循环在下一位开跑前串行消费
+        onCallOn: (persona, config) => runState.pendingCallOns.push({ persona, config }),
+        allowClose: runState.allowClose,
+      },
     )
     // 厂商内部通道记号（<|start|>assistant<|channel|>analysis 等）两轨都兜底截断，
     // 防止思考频道原文被当正文整条上墙

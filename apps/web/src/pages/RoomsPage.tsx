@@ -521,6 +521,11 @@ function NewRoomModal({
             </div>
           </Field>
         ) : null}
+        {mode === 'meeting' && selected.length > 0 && !seats.facilitator ? (
+          <p className="text-[11px] leading-snug text-tertiary">
+            {t('rooms.facilitatorMissingHint')}
+          </p>
+        ) : null}
         {mode === 'meeting' ? (
           <Field label={t('rooms.limitsLabel')} hint={t('rooms.limitsHint')}>
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
@@ -530,7 +535,7 @@ function NewRoomModal({
                   value={maxRounds}
                   inputMode="numeric"
                   min={1}
-                  placeholder={t('rooms.limitsUnset')}
+                  placeholder={t('rooms.maxRoundsPlaceholder')}
                   aria-invalid={limitsValues.maxRounds === null}
                   onChange={(e) => setMaxRounds(e.target.value)}
                 />

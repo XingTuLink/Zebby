@@ -2,6 +2,7 @@ import type { Repositories, RoomRow } from '@zebby/db'
 import { builtinError, type BuiltinToolContext, type BuiltinToolResult } from './common.js'
 import { sheetList, sheetRead, sheetWrite } from './sheet.js'
 import { runJs } from './run-js.js'
+import { webFetch } from './web-fetch.js'
 
 export { ARTIFACT_DIR, builtinError } from './common.js'
 export type { BuiltinToolContext, BuiltinToolResult } from './common.js'
@@ -82,6 +83,22 @@ export const BUILTIN_TOOLS: readonly BuiltinToolDef[] = [
       required: ['code'],
     },
   },
+  {
+    name: 'web.fetch',
+    description:
+      '抓取指定 URL 的网页正文并转换为 Markdown 返回；支持 HTTP/HTTPS，带 SSRF 防护（拒绝内网、localhost）',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        url: { type: 'string', description: '要读取的网页地址，必须是 http 或 https' },
+        maxBytes: {
+          type: 'number',
+          description: '响应体读取上限字节数，缺省 5MB，上限 5MB（可按需调小以节省 token）',
+        },
+      },
+      required: ['url'],
+    },
+  },
 ]
 
 /** 模型写的 server 名是否指向内置工具（容忍 ASCII 别名与大小写） */
@@ -119,6 +136,8 @@ export class BuiltinTools {
           return await sheetWrite(this.repos, this.filesDir, context, args, artifact)
         case 'run_js':
           return await runJs(this.repos, this.filesDir, context, args, artifact)
+        case 'web.fetch':
+          return await webFetch(this.repos, this.filesDir, context, args)
         default:
           return builtinError(`未知的内置工具 ${tool}`)
       }

@@ -317,6 +317,7 @@ export const zhCN = {
     transport: {
       stdio: 'stdio',
       http: 'HTTP',
+      sse: 'SSE',
     },
     form: {
       name: '名称',
@@ -407,6 +408,8 @@ export const zhCN = {
     limitsHint: '任一条件成立后，主持人才可提议收尾并自动起草决议；全部可留空',
     limitsUnset: '不限',
     maxRoundsField: '最大轮次',
+    maxRoundsPlaceholder: '默认 8',
+    facilitatorMissingHint: '未指派主持人：讨论会降级为按座次轮流发言',
     budgetTokensField: 'Token 预算',
     maxDurationField: '时长上限（分钟）',
     noPersona: '还没有分身，可先去分身配置创建',

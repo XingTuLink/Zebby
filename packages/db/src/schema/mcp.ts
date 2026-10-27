@@ -23,7 +23,7 @@ export const mcpServers = sqliteTable(
       .references(() => workspaces.id),
     name: text('name').notNull(),
     nameKey: text('name_key').notNull(),
-    transport: text('transport', { enum: ['stdio', 'http'] }).notNull(),
+    transport: text('transport', { enum: ['stdio', 'http', 'sse'] }).notNull(),
     /** stdio：可执行文件 */
     command: text('command'),
     /** stdio：参数数组的 JSON 文本 */

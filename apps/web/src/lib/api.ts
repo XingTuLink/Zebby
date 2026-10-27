@@ -288,6 +288,17 @@ export const api = {
       body: form,
     })
   },
+  uploadChatImage: (file: File) => {
+    const form = new FormData()
+    form.append('file', file, file.name || 'image.png')
+    return request<{ id: string; url: string; size: number; kind: string; mime: string }>(
+      '/api/assets/images',
+      {
+        method: 'POST',
+        body: form,
+      },
+    )
+  },
 
   listDepartments: () => request<DepartmentListResponse>('/api/departments'),
 
@@ -493,6 +504,8 @@ export const api = {
       threadRootId?: string | null
       replyToId?: string | null
       mentionPersonaIds?: string[]
+      /** 本条消息附带的聊天图片 asset id；最多 3 张 */
+      imageAssetIds?: string[]
     },
   ) =>
     request<MessageDto>(`/api/rooms/${roomId}/messages`, {
@@ -512,6 +525,7 @@ export const api = {
         ...(input.mentionPersonaIds?.length
           ? { mentionPersonaIds: input.mentionPersonaIds }
           : {}),
+        ...(input.imageAssetIds?.length ? { imageAssetIds: input.imageAssetIds } : {}),
       }),
     }),
   pinMessage: (roomId: string, messageId: string, pinned: boolean) =>

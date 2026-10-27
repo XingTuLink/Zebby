@@ -162,6 +162,9 @@ export function RoomPage() {
   /** 本条消息附件：上传后即落进工作区，发送时只带文档 id */
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([])
   const [attachUploading, setAttachUploading] = useState(false)
+  /** 本条消息附带的聊天图片 asset id（上传后存数组，最多 3 张） */
+  const [selectedImageAssetIds, setSelectedImageAssetIds] = useState<string[]>([])
+  const [imageUploading, setImageUploading] = useState(false)
   /** 拖拽文件进入聊天窗口：松手后上传到工作区并挂到本条发言 */
   const [dragActive, setDragActive] = useState(false)
   const dragDepth = useRef(0)
@@ -650,6 +653,7 @@ export function RoomPage() {
       attachmentDocIds?: string[]
       replyToId?: string | null
       mentionPersonaIds?: string[]
+      imageAssetIds?: string[]
     } = {},
   ): Promise<boolean> {
     if (!roomId || isClosed) return false
@@ -664,6 +668,7 @@ export function RoomPage() {
         ...(opts.mentionPersonaIds?.length
           ? { mentionPersonaIds: opts.mentionPersonaIds }
           : {}),
+        ...(opts.imageAssetIds?.length ? { imageAssetIds: opts.imageAssetIds } : {}),
       })
       upsertMessage(saved)
       return true
@@ -675,18 +680,21 @@ export function RoomPage() {
 
   async function handleSend(mentionIds: string[] = []) {
     const text = draft.trim()
-    if (!text || !roomId || isClosed) return
+    const hasImages = selectedImageAssetIds.length > 0
+    if ((!text && !hasImages) || !roomId || isClosed) return
     setDraft('')
-    const ok = await submitMessage(text, {
+    const ok = await submitMessage(text || '', {
       refs: quoteTargetId ? [quoteTargetId] : undefined,
       attachmentDocIds: attachments.map((a) => a.docId),
       replyToId: replyTargetId,
       mentionPersonaIds: mentionIds,
+      imageAssetIds: hasImages ? selectedImageAssetIds : undefined,
     })
     if (ok) {
       setQuoteTargetId(null)
       setReplyTargetId(null)
       setAttachments([])
+      setSelectedImageAssetIds([])
     } else {
       setDraft(text)
     }
@@ -705,6 +713,28 @@ export function RoomPage() {
     } finally {
       setCommentBusy(false)
     }
+  }
+
+  /** 上传聊天图片到资产服务，成功把 assetId 加进待发送列表 */
+  async function handleUploadImage(file: File) {
+    if (isClosed || imageUploading) return
+    if (selectedImageAssetIds.length >= 3) {
+      flashError('message.maxImages')
+      return
+    }
+    setImageUploading(true)
+    try {
+      const res = await api.uploadChatImage(file)
+      setSelectedImageAssetIds((prev) => [...prev, res.id].slice(0, 3))
+    } catch (err) {
+      flashError(err instanceof ApiError ? err.messageKey : 'error.generic')
+    } finally {
+      setImageUploading(false)
+    }
+  }
+
+  function handleRemoveImage(assetId: string) {
+    setSelectedImageAssetIds((prev) => prev.filter((id) => id !== assetId))
   }
 
   async function handleInvoke(target: 'all' | string) {
@@ -1264,7 +1294,9 @@ export function RoomPage() {
     ...(isVisitor
       ? []
       : [
-          { key: 'board' as const, icon: ListTodo, label: t('rooms.board'), badge: board.length },
+          ...(isMeetingRoom
+            ? [{ key: 'board' as const, icon: ListTodo, label: t('rooms.board'), badge: board.length }]
+            : []),
           ...(isMeetingRoom
             ? [
                 { key: 'seats' as const, icon: UserCog, label: t('rooms.seats') },
@@ -1457,7 +1489,8 @@ export function RoomPage() {
           onAbort={() => void handleAbort()}
           onClose={() => void handleClose()}
         />
-        <QueueBar speakNames={speakNames} handEntries={handEntries} />
+        {/* 发言队列与举手：议事模式专有，自由讨论房间不显示 */}
+        {isMeetingRoom ? <QueueBar speakNames={speakNames} handEntries={handEntries} /> : null}
 
         {/* 时间线筛选：按发送者类型或具体分身收窄 */}
         {timeline.length > 0 ? (
@@ -1640,6 +1673,7 @@ export function RoomPage() {
           onSend={(mentionIds) => void handleSend(mentionIds)}
           onTyping={(typing) => send({ op: 'typing', state: typing })}
           onToggleHand={() => send({ op: myHandRaised ? 'lower_hand' : 'raise_hand' })}
+          canRaiseHand={isMeetingRoom}
           mentionables={mentionables}
           onAttachDoc={(doc) =>
             setAttachments((prev) =>
@@ -1663,6 +1697,10 @@ export function RoomPage() {
             setCommentError(null)
             setCommentOpen(true)
           }}
+          selectedImageAssetIds={selectedImageAssetIds}
+          onUploadImage={(file) => void handleUploadImage(file)}
+          onRemoveImage={handleRemoveImage}
+          imageUploading={imageUploading}
         />
       </main>
 

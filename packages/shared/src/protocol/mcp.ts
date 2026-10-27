@@ -16,7 +16,7 @@ export const MCP_ARG_VALUE_MAX = 2000
 export const MCP_TIMEOUT_MIN_MS = 1_000
 export const MCP_TIMEOUT_MAX_MS = 120_000
 
-export const mcpTransportSchema = z.enum(['stdio', 'http'])
+export const mcpTransportSchema = z.enum(['stdio', 'http', 'sse'])
 export type McpTransport = z.infer<typeof mcpTransportSchema>
 
 const timeoutMs = z.number().int().min(MCP_TIMEOUT_MIN_MS).max(MCP_TIMEOUT_MAX_MS)
@@ -104,6 +104,9 @@ function checkTransport(
     })
   }
   if (value.transport === 'http' && !value.url) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['url'], message: 'mcp.urlRequired' })
+  }
+  if (value.transport === 'sse' && !value.url) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['url'], message: 'mcp.urlRequired' })
   }
 }

@@ -53,7 +53,7 @@ function pairsToText(values: string[]): string {
 
 interface FormState {
   name: string
-  transport: 'stdio' | 'http'
+  transport: 'stdio' | 'http' | 'sse'
   command: string
   argsText: string
   cwd: string
@@ -152,7 +152,7 @@ export function McpServersPage() {
       setFormError(tt('mcp.form.commandRequired'))
       return null
     }
-    if (form.transport === 'http' && !form.url.trim()) {
+    if (form.transport !== 'stdio' && !form.url.trim()) {
       setFormError(tt('mcp.form.urlRequired'))
       return null
     }
@@ -282,7 +282,11 @@ export function McpServersPage() {
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="truncate font-medium">{server.name}</span>
                       <Badge tone="muted">
-                        {server.transport === 'stdio' ? t('mcp.transport.stdio') : t('mcp.transport.http')}
+                        {server.transport === 'stdio'
+                          ? t('mcp.transport.stdio')
+                          : server.transport === 'sse'
+                            ? t('mcp.transport.sse')
+                            : t('mcp.transport.http')}
                       </Badge>
                       {!server.enabled ? <Badge tone="muted">{t('common.disabled')}</Badge> : null}
                       {server.envKeys.length > 0 || server.headerNames.length > 0 ? (
@@ -394,11 +398,12 @@ export function McpServersPage() {
             <Select
               value={form.transport}
               onChange={(e) =>
-                setForm({ ...form, transport: e.target.value as 'stdio' | 'http' })
+                setForm({ ...form, transport: e.target.value as 'stdio' | 'http' | 'sse' })
               }
             >
               <option value="stdio">{t('mcp.transport.stdio')}</option>
               <option value="http">{t('mcp.transport.http')}</option>
+              <option value="sse">{t('mcp.transport.sse')}</option>
             </Select>
           </Field>
 

@@ -207,6 +207,16 @@ export class McpClientManager {
     const url = new URL(row.url ?? '')
     const headers = unsealSecrets(this.cipher, row.headersEncrypted)
     const requestInit = Object.keys(headers).length > 0 ? { headers } : undefined
+    if (row.transport === 'sse') {
+      // 显式选 SSE：只走 SSEClientTransport，不先试 Streamable HTTP
+      return [
+        {
+          transport: new SSEClientTransport(url, requestInit ? { requestInit } : undefined),
+          stderrTail: () => '',
+        },
+      ]
+    }
+    // http：Streamable HTTP 优先，握手失败 fallback SSE
     return [
       {
         transport: new StreamableHTTPClientTransport(url, requestInit ? { requestInit } : undefined),

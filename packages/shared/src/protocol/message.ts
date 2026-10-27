@@ -3,6 +3,10 @@ import { messageStatusSchema, messageTypeSchema, senderKindSchema } from './enum
 
 /** 房间域长度约束（前后端共用） */
 export const MESSAGE_TEXT_MAX = 20_000
+/** 一条消息最多带几张图片（成本与上下文预算） */
+export const MESSAGE_IMAGES_MAX = 3
+/** 单张图片的尺寸上限（字节），服务端再校验一次 */
+export const IMAGE_MAX_BYTES = 4 * 1024 * 1024
 /** 旁观批注正文上限：旁注要短，避免变成第二战场 */
 export const COMMENT_TEXT_MAX = 2_000
 const EXCERPT_MAX = 500
@@ -93,7 +97,20 @@ export type ToolCallRecord = z.infer<typeof toolCallRecordSchema>
  */
 export const messagePayloadSchema = z.discriminatedUnion('type', [
   z
-    .object({ type: z.literal('text'), text: z.string(), reasoning: z.string().optional() })
+    .object({
+      type: z.literal('text'),
+      text: z.string(),
+      reasoning: z.string().optional(),
+      /** 本条消息附带的图片资产 id；最多 MESSAGE_IMAGES_MAX 张 */
+      imageAssetIds: z.array(z.string().min(1)).max(MESSAGE_IMAGES_MAX).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('image'),
+      imageAssetIds: z.array(z.string().min(1)).max(MESSAGE_IMAGES_MAX),
+      reasoning: z.string().optional(),
+    })
     .strict(),
   z
     .object({
@@ -170,14 +187,19 @@ export type MessageDto = z.infer<typeof messageDtoSchema>
  */
 export const messageCreateSchema = z
   .object({
-    text: z.string().trim().min(1).max(MESSAGE_TEXT_MAX),
+    text: z.string().trim().max(MESSAGE_TEXT_MAX).optional(),
     refs: z.array(messageRefInputSchema).max(20).optional(),
     threadRootId: z.string().min(1).nullable().optional(),
     replyToId: z.string().min(1).nullable().optional(),
     /** 消息内 @ 的分身 id；空/缺省=不触发，'all' 语义走 invoke 接口 */
     mentionPersonaIds: z.array(z.string().min(1)).max(20).optional(),
+    /** 本条消息附带的图片资产 id（图片须先通过 /api/assets/images 上传拿到 id）；最多 MESSAGE_IMAGES_MAX 张 */
+    imageAssetIds: z.array(z.string().min(1)).max(MESSAGE_IMAGES_MAX).optional(),
   })
   .strict()
+  .refine((p) => p.text || (p.imageAssetIds && p.imageAssetIds.length > 0), {
+    message: 'message.empty',
+  })
 export type MessageCreate = z.infer<typeof messageCreateSchema>
 
 /** 钉住/取消钉住请求体 */

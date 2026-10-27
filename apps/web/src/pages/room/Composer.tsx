@@ -61,6 +61,13 @@ export interface ComposerProps {
   /** 议事模式旁观批注入口 */
   canComment?: boolean
   onComment?: () => void
+  /** 举手发言：议事模式专有，自由讨论房间不显示 */
+  canRaiseHand?: boolean
+  /** 聊天图片：已上传 assetId + 上传回调 + 移除回调 + 状态 */
+  selectedImageAssetIds: string[]
+  onUploadImage: (file: File) => void
+  onRemoveImage: (assetId: string) => void
+  imageUploading: boolean
 }
 
 /** 光标前正在输入的 @ 查询：@ 前须是行首/空白/标点，查询中不含空白 */
@@ -85,6 +92,11 @@ export function Composer({
   onRemoveAttachment,
   canComment = false,
   onComment,
+  canRaiseHand = false,
+  selectedImageAssetIds,
+  onUploadImage,
+  onRemoveImage,
+  imageUploading,
 }: ComposerProps) {
   const { t } = useTranslation()
   const typingSent = useRef(false)
@@ -94,6 +106,8 @@ export function Composer({
   const pickedMentions = useRef<Map<string, string>>(new Map())
   const [mentionQuery, setMentionQuery] = useState<string | null>(null)
   const [activeIndex, setActiveIndex] = useState(0)
+  /** 拖拽文件进入输入区时高亮提示 */
+  const [dragOver, setDragOver] = useState(false)
 
   const mentionCandidates = useMemo(() => {
     if (mentionQuery === null) return []
@@ -218,7 +232,31 @@ export function Composer({
 
       {/* 输入区 */}
       <div className="border-t border-line px-3 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6 sm:py-4">
-        <div className="relative mx-auto max-w-3xl">
+        <div
+          className={cn(
+            'relative mx-auto max-w-3xl',
+            dragOver && 'rounded-card border-2 border-dashed border-accent/50 bg-accent/5',
+          )}
+          onDragOver={(e) => {
+            e.preventDefault()
+            if (!isClosed) setDragOver(true)
+          }}
+          onDragLeave={(e) => {
+            if (e.currentTarget.contains(e.relatedTarget as Node | null)) return
+            setDragOver(false)
+          }}
+          onDrop={(e) => {
+            e.preventDefault()
+            setDragOver(false)
+            if (isClosed) return
+            const droppedFiles = Array.from(e.dataTransfer?.files ?? [])
+            if (droppedFiles.length === 0) return
+            const images = droppedFiles.filter((f) => f.type.startsWith('image/'))
+            const docs = droppedFiles.filter((f) => !f.type.startsWith('image/'))
+            if (docs.length > 0) onAttachFiles(docs)
+            images.forEach((img) => onUploadImage(img))
+          }}
+        >
           {pickerOpen ? (
             <div className="absolute bottom-full left-0 mb-2 w-64 overflow-hidden rounded-card border border-line bg-surface shadow-card">
               <ul className="max-h-60 overflow-y-auto py-1">
@@ -302,27 +340,54 @@ export function Composer({
           <input
             ref={fileInputRef}
             type="file"
-            accept=".txt,.md,.pdf,.docx"
+            accept=".txt,.md,.pdf,.docx,image/*"
             multiple
             className="hidden"
             onChange={(e) => {
               const files = Array.from(e.target.files ?? [])
-              // 允许重复选择同一文件：清空值后再触发
               e.target.value = ''
-              if (files.length > 0) onAttachFiles(files)
+              if (files.length === 0) return
+              const images = files.filter((f) => f.type.startsWith('image/'))
+              const docs = files.filter((f) => !f.type.startsWith('image/'))
+              if (docs.length > 0) onAttachFiles(docs)
+              images.forEach((img) => onUploadImage(img))
             }}
           />
+          {selectedImageAssetIds.length > 0 ? (
+            <div className="mb-2 flex flex-wrap gap-2">
+              {selectedImageAssetIds.map((assetId) => (
+                <div
+                  key={assetId}
+                  className="flex h-16 w-16 items-center gap-1 rounded-[12px] bg-muted p-1"
+                >
+                  <img
+                    src={`/api/assets/${assetId}`}
+                    alt=""
+                    className="h-14 w-14 rounded-[10px] object-cover"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => onRemoveImage(assetId)}
+                    aria-label="移除图片"
+                    className="mb-auto ml-auto rounded-full p-0.5 text-tertiary transition-colors hover:bg-surface hover:text-danger"
+                  >
+                    <X size={14} strokeWidth={2} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          ) : null}
           <div className="flex items-end gap-2">
             {canAttach && !isClosed ? (
               <Button
                 variant="secondary"
-                disabled={attaching}
+                disabled={attaching || imageUploading}
                 onClick={() => fileInputRef.current?.click()}
-                title={t('rooms.attachFile')}
-                aria-label={t('rooms.attachFile')}
+                title="选择文件或图片"
+                aria-label="选择文件或图片"
                 className="h-10 w-10 shrink-0 !px-0 sm:h-[38px] sm:w-[38px]"
               >
-                {attaching ? (
+                {attaching || imageUploading ? (
                   <Loader2 size={16} strokeWidth={1.6} className="animate-spin" />
                 ) : (
                   <Paperclip size={16} strokeWidth={1.6} />
@@ -377,8 +442,26 @@ export function Composer({
                 }
               }}
               onKeyDown={onKeyDown}
+              onPaste={(e) => {
+                const items = e.clipboardData?.items
+                if (!items || items.length === 0) return
+                const files: File[] = []
+                for (const item of Array.from(items)) {
+                  if (item.kind === 'file') {
+                    const f = item.getAsFile()
+                    if (f) files.push(f)
+                  }
+                }
+                if (files.length > 0) {
+                  e.preventDefault()
+                  const images = files.filter((f) => f.type.startsWith('image/'))
+                  const docs = files.filter((f) => !f.type.startsWith('image/'))
+                  if (docs.length > 0) onAttachFiles(docs)
+                  images.forEach((img) => onUploadImage(img))
+                }
+              }}
             />
-            {!isClosed ? (
+            {!isClosed && canRaiseHand ? (
               <Button
                 variant={myHandRaised ? 'primary' : 'secondary'}
                 onClick={onToggleHand}

@@ -13,7 +13,22 @@ export function estimateTokens(text: string): number {
   return hanChars + Math.ceil(otherChars / 4)
 }
 
+/** 单张图片的保守 token 估算（GPT-4o 按分辨率算 300-1500，取中值） */
+const TOKENS_PER_IMAGE = 800
+
 /** 估算整组消息的输入 token（含每条消息 4 token 的角色/分隔开销） */
 export function estimateInputTokens(messages: ChatMessage[]): number {
-  return messages.reduce((sum, m) => sum + estimateTokens(m.content) + 4, 0)
+  return messages.reduce((sum, m) => {
+    let contentTokens: number
+    if (typeof m.content === 'string') {
+      contentTokens = estimateTokens(m.content)
+    } else {
+      contentTokens = m.content.reduce((s, part) => {
+        if (part.type === 'text') return s + estimateTokens(part.text)
+        if (part.type === 'image_url') return s + TOKENS_PER_IMAGE
+        return s
+      }, 0)
+    }
+    return sum + contentTokens + 4
+  }, 0)
 }

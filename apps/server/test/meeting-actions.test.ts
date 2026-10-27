@@ -11,7 +11,11 @@ import {
   type Repositories,
 } from '@zebby/db'
 import { RoomHub } from '../src/ws/room-channel.js'
-import { MeetingActionService, type CallOnHandler } from '../src/speech/meeting-actions.js'
+import {
+  MeetingActionService,
+  type CallOnHandler,
+  type SpeakerSeat,
+} from '../src/speech/meeting-actions.js'
 import type { DraftService } from '../src/speech/decision.js'
 import { extractTrailingFunctionBlocks } from '../src/speech/function-blocks.js'
 
@@ -70,10 +74,15 @@ function setup() {
   const plain = addSeat('普通分身', null)
 
   const calls: Array<{ persona: PersonaRow; config: ModelConfigRow }> = []
-  const callOn: CallOnHandler = (_room, persona, config) => {
+  const callOn: CallOnHandler = (persona, config) => {
     calls.push({ persona, config })
   }
-  const svc = new MeetingActionService(repos, hub, callOn)
+  const inner = new MeetingActionService(repos, hub)
+  // 点名现在只收集、不直接发起生成，测试里统一注入收集回调
+  const svc = {
+    apply: (room: RoomRow, messageId: string, seat: SpeakerSeat, raw: string) =>
+      inner.apply(room, messageId, seat, raw, { onCallOn: callOn }),
+  } as unknown as MeetingActionService
   return { repos, room, hub, fac, clerk, drafter, plain, cfg, svc, calls }
 }
 
@@ -238,22 +247,17 @@ describe('主持人收尾客观闸门', () => {
   test('条件成立且有起草服务：自动产出决议草案', async () => {
     const ctx = setup()
     let drafted = 0
-    const svc = new MeetingActionService(
-      ctx.repos,
-      ctx.hub,
-      undefined,
-      {
-        draft: async () => {
-          drafted += 1
-          return ctx.repos.decisions.create({
-            roomId: ctx.room.id,
-            body: '决议草案',
-            status: 'draft',
-            createdAt: new Date(),
-          })
-        },
-      } as unknown as DraftService,
-    )
+    const svc = new MeetingActionService(ctx.repos, ctx.hub, {
+      draft: async () => {
+        drafted += 1
+        return ctx.repos.decisions.create({
+          roomId: ctx.room.id,
+          body: '决议草案',
+          status: 'draft',
+          createdAt: new Date(),
+        })
+      },
+    } as unknown as DraftService)
     const room = ctx.repos.rooms.patch(ctx.room.id, { maxRounds: 1 })!
     ctx.repos.eventLogs.append({ roomId: room.id, kind: 'round_started', payload: { round: 1 } })
 
@@ -264,7 +268,7 @@ describe('主持人收尾客观闸门', () => {
   test('已有在途决议：闸门通过但不重复起草', async () => {
     const ctx = setup()
     let drafted = 0
-    const svc = new MeetingActionService(ctx.repos, ctx.hub, undefined, {
+    const svc = new MeetingActionService(ctx.repos, ctx.hub, {
       draft: async () => {
         drafted += 1
         return null

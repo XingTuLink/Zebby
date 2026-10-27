@@ -228,7 +228,7 @@ describe('分身自判写作提案', () => {
     expect(proposal.title).toBe('季度回顾')
   })
 
-  test('会议房间没有任何写作席位时块只剥离、不执行', async () => {
+  test('会议房间没有写作席位时由在席分身直接提议写作，不整体失效', async () => {
     const repos = setup()
     const roomId = randomUUID()
     seedRoom(repos, roomId)
@@ -241,6 +241,7 @@ describe('分身自判写作提案', () => {
       block('{"dir":"纪要","file":"讨论.md"}'),
     )
     expect(text).toBe('正文内容')
-    expect(repos.roomWriteProposals.listPendingByRoom(roomId)).toHaveLength(0)
+    // 席位空缺不再等于"谁都不能写"，退回待确认提案
+    expect(repos.roomWriteProposals.listPendingByRoom(roomId)).toHaveLength(1)
   })
 })

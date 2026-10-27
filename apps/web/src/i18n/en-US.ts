@@ -200,6 +200,7 @@ export const enUS: TranslationDict = {
     transport: {
       stdio: 'stdio',
       http: 'HTTP',
+      sse: 'SSE',
     },
     form: {
       name: 'Name',
@@ -293,6 +294,9 @@ export const enUS: TranslationDict = {
       'The facilitator can only propose closing and auto-draft a decision once any condition is met. All optional.',
     limitsUnset: 'No limit',
     maxRoundsField: 'Max rounds',
+    maxRoundsPlaceholder: 'Default 8',
+    facilitatorMissingHint:
+      'No facilitator assigned: discussion falls back to turn-taking by seat order.',
     budgetTokensField: 'Token budget',
     maxDurationField: 'Max duration (min)',
     noPersona: 'No personas yet. Create one in persona settings first.',

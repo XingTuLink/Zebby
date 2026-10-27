@@ -427,21 +427,26 @@ describe('自由模式自动接龙', () => {
     expect(h.captured).toHaveLength(0)
   })
 
-  test('会议模式未设主持人时不自动发言', async () => {
+  test('会议模式未设主持人时降级为轮流发言，不再静默', async () => {
     const h = await setup()
     const p1 = await makePersona(h.app, 'm1')
     const roomId = await openRoom(h.app, [p1.personaId], { mode: 'meeting' })
 
     await postHuman(h.app, roomId, '主持人开场')
-    await sleep(400)
+    await waitFor(async () => {
+      const ms = await listMessages(h.app, roomId)
+      return ms.some((m) => m.personaId === p1.personaId && m.status === 'done')
+    })
 
-    const ms = await listMessages(h.app, roomId)
-    expect(ms.filter((m) => m.senderKind === 'persona')).toHaveLength(0)
-    expect(h.captured).toHaveLength(0)
+    expect(modelCallCount(h.captured, 'm1')).toBe(1)
+    // 降级留痕，便于排查"为什么没有主持人还在说话"
+    expect(h.repos.eventLogs.listByRoom(roomId).some((e) => e.kind === 'discussion_degraded')).toBe(
+      true,
+    )
   })
 
-  test('会议模式无 @ 时主持人自动接棒，其他分身不自动开口', async () => {
-    const h = await setup({ fac: '先记下这个点，我们继续。', other: '不该自动说话' })
+  test('会议模式无 @ 时主持人自动接棒，无人可点时收场', async () => {
+    const h = await setup({ fac: '先记下这个点，我们继续。', other: '我来补充一句' })
     const fac = await makePersona(h.app, 'fac', '主持人')
     const other = await makePersona(h.app, 'other', '旁观者')
     const roomId = await openRoom(h.app, [fac.personaId, other.personaId], {
@@ -452,12 +457,16 @@ describe('自由模式自动接龙', () => {
     await postHuman(h.app, roomId, '今天评审登录方案')
     await waitFor(async () => {
       const ms = await listMessages(h.app, roomId)
-      return ms.some((m) => m.personaId === fac.personaId && m.status === 'done')
+      return (
+        ms.some((m) => m.personaId === fac.personaId && m.status === 'done') &&
+        ms.some((m) => m.personaId === other.personaId && m.status === 'done')
+      )
     })
     await sleep(200)
 
+    // 主持人开场 + 兜底请一位未发言者，随后无人可点即收场
     expect(modelCallCount(h.captured, 'fac')).toBe(1)
-    expect(modelCallCount(h.captured, 'other')).toBe(0)
+    expect(modelCallCount(h.captured, 'other')).toBe(1)
   })
 
   test('主持人动作块点名秘书时，秘书被自动请出发言', async () => {
@@ -480,8 +489,10 @@ describe('自由模式自动接龙', () => {
         ms.some((m) => m.personaId === clerk.personaId && m.status === 'done')
       )
     })
+    // 等主持人第二轮（重复点名 → 判定停滞收场）跑完再断言
+    await sleep(300)
 
-    expect(modelCallCount(h.captured, 'fac')).toBe(1)
+    expect(modelCallCount(h.captured, 'fac')).toBe(2)
     expect(modelCallCount(h.captured, 'clerk')).toBe(1)
   })
 

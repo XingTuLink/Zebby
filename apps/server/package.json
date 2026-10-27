@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.1",
+    "@types/turndown": "^5.0.6",
     "@zebby/core": "workspace:*",
     "@zebby/db": "workspace:*",
     "@zebby/model-gateway": "workspace:*",
@@ -18,7 +19,8 @@
     "exceljs": "^4.4.0",
     "hono": "^4.6.0",
     "mammoth": "1.13.0",
-    "pdfjs-dist": "4.10.38"
+    "pdfjs-dist": "4.10.38",
+    "turndown": "^7.2.4"
   },
   "devDependencies": {
     "@types/bun": "^1.2.0",

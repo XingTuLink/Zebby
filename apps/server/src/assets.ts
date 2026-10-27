@@ -1,11 +1,15 @@
 import { createHash } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { IMAGE_MAX_BYTES } from '@zebby/shared'
 
 /** 头像上传限制：前端已裁剪压缩到 256px，服务端再兜底限制大小与真实类型 */
 export const AVATAR_MAX_BYTES = 2 * 1024 * 1024
 
-type ImageKind = { ext: 'png' | 'jpeg' | 'webp'; mime: string }
+/** 聊天图片上传限制：比头像宽松，支持高清截图 */
+export const CHAT_IMAGE_MAX_BYTES = IMAGE_MAX_BYTES
+
+type ImageKind = { ext: 'png' | 'jpeg' | 'webp' | 'gif'; mime: string }
 
 /** 按文件头魔数判定真实图片类型，不信扩展名与客户端 content-type */
 export function sniffImage(bytes: Uint8Array): ImageKind | null {
@@ -23,6 +27,13 @@ export function sniffImage(bytes: Uint8Array): ImageKind | null {
     b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50
   ) {
     return { ext: 'webp', mime: 'image/webp' }
+  }
+  // GIF89a / GIF87a
+  if (
+    b.length >= 6 && b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46 &&
+    b[3] === 0x38 && (b[4] === 0x39 || b[4] === 0x37) && b[5] === 0x61
+  ) {
+    return { ext: 'gif', mime: 'image/gif' }
   }
   return null
 }

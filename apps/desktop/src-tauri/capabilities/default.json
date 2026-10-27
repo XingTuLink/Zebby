@@ -2,5 +2,5 @@
   "identifier": "default",
   "description": "Main window capability. The shell drives everything from Rust; the webview only loads the local server.",
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "permissions": ["core:default", "shell:allow-open"]
 }

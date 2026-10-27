@@ -16,6 +16,7 @@ import {
   isValidAiWriteFileName,
   isValidAiWriteName,
   normalizeAiWriteContent,
+  persistAiDocument,
 } from '../domain/ai-write.js'
 import { toWriteProposalDto } from '../serializers.js'
 import type { RoomHub } from '../ws/room-channel.js'
@@ -32,14 +33,26 @@ interface AppliedAction {
   type: string
   applied: boolean
   detail?: string
+  /** 写作已直接落盘（无待确认提案） */
+  autoCommitted?: boolean
 }
 
-/** 点名动作的执行回调：由发言主链路实现（复用既有受理链路，代码才真正发起生成） */
-export type CallOnHandler = (
-  room: RoomRow,
-  persona: PersonaRow,
-  config: ModelConfigRow,
-) => void
+/** 点名动作的收集回调：讨论循环据此决定下一位发言人，不在动作执行时直接发起生成 */
+export type CallOnHandler = (persona: PersonaRow, config: ModelConfigRow) => void
+
+/** 职能动作执行选项（讨论循环按轮传入） */
+export interface ApplyOptions {
+  /** 点名只收集目标，由调用方串行编排 */
+  onCallOn?: CallOnHandler
+  /** 最后一轮：允许主持人以"讨论收尾"为由提议关闭，放宽客观条件闸门 */
+  allowClose?: boolean
+}
+
+/** 会议模式写作自动落盘：落盘成功后广播工作区更新 */
+export interface AutoWriteWiring {
+  filesDir: string
+  onCommitted: (room: RoomRow) => void
+}
 
 const SEAT_ROLE_KEYWORDS: Record<string, string> = {
   facilitator: 'facilitator',
@@ -59,30 +72,39 @@ export class MeetingActionService {
   constructor(
     private readonly repos: Repositories,
     private readonly hub: RoomHub,
-    private readonly callOn?: CallOnHandler,
     /** 客观收尾条件成立时自动调起草人出草案（未配置则只留痕不起草） */
     private readonly drafter?: DraftService,
+    /** 会议模式写作直接落盘；未配置则退回"待房主确认"提案 */
+    private readonly autoWrite?: AutoWriteWiring,
   ) {}
 
   /** 处理一条分身终态消息的全部尾部职能块；无块时原样返回 */
-  async apply(room: RoomRow, messageId: string, seat: SpeakerSeat, raw: string): Promise<string> {
+  async apply(
+    room: RoomRow,
+    messageId: string,
+    seat: SpeakerSeat,
+    raw: string,
+    opts: ApplyOptions = {},
+  ): Promise<string> {
     const { text, blocks } = extractTrailingFunctionBlocks(raw)
     if (blocks.length === 0) return raw
 
     const results: AppliedAction[] = []
-    // 自由房间所有分身可提议写作；会议房间只认 起草人 → 书记 → 主持人 中的一位
+    // 自由房间所有分身可提议写作；会议房间只认 起草人 → 书记 → 主持人 中的一位；
+    // 三个席位都空缺时不做限制，避免写作能力整体失效
     const writerRole = room.mode === 'meeting' ? this.resolveWriterRole(room) : null
     for (const block of blocks) {
       const allowed =
         block.tag === 'zebby-write'
           ? room.mode === 'free' ||
+            writerRole === null ||
             (Boolean(seat.seatRole) && seat.seatRole === writerRole)
           : Boolean(seat.seatRole) && this.blockAllowedForSeat(block.tag, seat.seatRole!)
       if (!allowed) {
         results.push({ type: block.tag, applied: false, detail: 'seat_role_mismatch' })
         continue
       }
-      results.push(...(await this.executeBlock(room, messageId, seat, block, text)))
+      results.push(...(await this.executeBlock(room, messageId, seat, block, text, opts)))
     }
 
     if (results.length > 0) {
@@ -120,6 +142,7 @@ export class MeetingActionService {
     seat: SpeakerSeat,
     block: ExtractedBlock,
     text: string,
+    opts: ApplyOptions,
   ): Promise<AppliedAction[]> {
     let data: unknown
     try {
@@ -136,7 +159,7 @@ export class MeetingActionService {
       if (!parsed.success) return [{ type: 'zebby-fac', applied: false, detail: 'schema_rejected' }]
       const results: AppliedAction[] = []
       for (const action of parsed.data.actions) {
-        results.push(await this.executeFacAction(room, seat, action))
+        results.push(await this.executeFacAction(room, seat, action, opts))
       }
       return results
     }
@@ -165,7 +188,7 @@ export class MeetingActionService {
   /* -------------------------------- AI 写作 ------------------------------- */
 
   /**
-   * 分身自判写作只登记待确认提案，不直接落盘；
+   * 分身自判写作：自由房间登记待确认提案；会议房间（讨论模式）直接落盘，不再等房主确认。
    * 正文取该条发言剥离职能围栏后的纯文本，避免围栏内嵌代码块提前闭合。
    */
   private createWriteProposal(
@@ -198,6 +221,26 @@ export class MeetingActionService {
     if (this.repos.roomDocs.countByRoom(room.id) >= ROOM_DOC_MAX_COUNT) {
       return [{ type: 'zebby-write', applied: false, detail: 'doc_limit' }]
     }
+    // 讨论模式：主持人协调下的产物直接落盘，省掉房主逐条确认
+    if (room.mode === 'meeting' && this.autoWrite) {
+      const written = persistAiDocument(this.repos, this.autoWrite.filesDir, room, {
+        dir,
+        file,
+        title: parsed.data.title,
+        content,
+        uploaderId: seat.personaId,
+      })
+      if (!written.ok) {
+        return [{ type: 'zebby-write', applied: false, detail: written.error }]
+      }
+      this.repos.eventLogs.append({
+        roomId: room.id,
+        kind: 'ai_write_auto_committed',
+        payload: { messageId, personaId: seat.personaId, docId: written.doc.id, path: `${dir}/${file}` },
+      })
+      this.autoWrite.onCommitted(room)
+      return [{ type: 'zebby-write', applied: true, detail: `${dir}/${file}`, autoCommitted: true }]
+    }
     const proposal = this.repos.roomWriteProposals.create({
       roomId: room.id,
       messageId,
@@ -217,6 +260,7 @@ export class MeetingActionService {
     room: RoomRow,
     seat: SpeakerSeat,
     action: FacAction,
+    opts: ApplyOptions,
   ): Promise<AppliedAction> {
     const log = (kind: string, payload: Record<string, unknown>) => {
       this.repos.eventLogs.append({
@@ -235,7 +279,8 @@ export class MeetingActionService {
           return { type: 'call_on', applied: false, detail: 'already_speaking' }
         }
         log('facilitator_call_on', { target: action.target, personaId: target.member.personaId })
-        this.callOn?.(room, target.persona, target.config)
+        // 只收集目标：由讨论循环串行编排，等上一位说完再开口
+        opts.onCallOn?.(target.persona, target.config)
         return { type: 'call_on', applied: true, detail: action.target }
       }
       case 'queue_order':
@@ -257,10 +302,11 @@ export class MeetingActionService {
         }
       }
       case 'propose_close': {
-        // 闸门：主持人只能提议，客观条件由确定性函数裁决（F13）
+        // 闸门：主持人只能提议，客观条件由确定性函数裁决（F13）；
+        // 讨论循环判定已到最后一轮时放宽，保证能正经收尾出草案
         const fresh = this.repos.rooms.get(room.id) ?? room
         const state = evaluateCloseCriteria(this.repos, fresh, Date.now())
-        if (!state.satisfied) {
+        if (!state.satisfied && !opts.allowClose) {
           log('facilitator_propose_close_rejected', { condition: action.condition, state })
           return { type: 'propose_close', applied: false, detail: 'objective_criteria_unmet' }
         }
@@ -284,7 +330,7 @@ export class MeetingActionService {
         return {
           type: 'propose_close',
           applied: true,
-          detail: `objective:${state.reasons.join('+')}:${outcome}`,
+          detail: `objective:${state.reasons.length > 0 ? state.reasons.join('+') : 'discussion_end'}:${outcome}`,
         }
       }
       case 'correct_bias':

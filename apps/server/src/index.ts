@@ -178,6 +178,14 @@ async function main() {
     drafter,
     new ToolRunner(repos, mcp, builtinTools),
     embeddingService,
+    {
+      // 会议讨论模式下分身写的文档直接落盘，落盘后广播并补建向量索引
+      filesDir: roomFilesDir,
+      onCommitted: (room) => {
+        hub.sinkFor(room.id).emit('workspace.updated', { roomId: room.id })
+        vectorIndexer.enqueue(room.id)
+      },
+    },
   )
   const aiWriter = new AiWriteService(repos, cipher, undefined, embeddingService)
   const app = createApp({

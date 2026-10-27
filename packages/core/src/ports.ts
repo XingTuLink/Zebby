@@ -18,8 +18,17 @@ export interface Broadcaster {
 
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant'
-  content: string
+  /**
+   * 文本消息：纯字符串。多模态消息：content part 数组（兼容 OpenAI vision 格式）。
+   * provider 层统一透传；云端端点原生支持，Ollama 等本地端点后续做适配转换。
+   */
+  content: string | ContentPart[]
 }
+
+/** 多模态 content part（OpenAI vision 格式） */
+export type ContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string } }
 
 /** 归一化后的模型请求 */
 export interface NormalizedChatRequest {

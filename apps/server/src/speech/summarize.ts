@@ -148,9 +148,12 @@ export class SummaryService {
     for (const seat of order) {
       if (!seat?.personaId) continue
       const persona = this.repos.personas.get(seat.personaId)
-      if (!persona) continue
-      const config = this.repos.modelConfigs.get(persona.modelConfigId)
-      if (config) return { persona, config }
+      if (!persona || persona.archivedAt) continue
+      const config = persona.modelConfigId
+        ? this.repos.modelConfigs.get(persona.modelConfigId)
+        : null
+      // 停用的模型不能用来压缩，否则会静默失败
+      if (config?.enabled) return { persona, config }
     }
     return null
   }

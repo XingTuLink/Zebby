@@ -1,5 +1,7 @@
-import type { ChatMessage } from '@zebby/core'
+import { readFileSync } from 'node:fs'
+import type { ChatMessage, ContentPart } from '@zebby/core'
 import { parseSkillRequires } from '@zebby/shared'
+import { IMAGE_MAX_BYTES } from '@zebby/shared'
 import type {
   MessageRow,
   PersonaRow,
@@ -42,6 +44,8 @@ const PINNED_LIMIT = 20
 const COMMENTS_LIMIT = 10
 /** 会议日期时间注入：给分身一个挂在现实时间的锚点 */
 const WEEKDAY_ZH = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
+/** 历史窗口里最多保留图片的带图消息条数，更早的降级为纯文字占位 */
+const IMAGES_IN_HISTORY_KEEP = 3
 
 function formatDateTime(ts: number): string {
   const d = new Date(ts)
@@ -66,12 +70,70 @@ const SKILL_INDEX_PREAMBLE =
 
 function payloadText(payloadJson: string): string {
   try {
-    const p = JSON.parse(payloadJson) as { type?: string; text?: unknown }
+    const p = JSON.parse(payloadJson) as {
+      type?: string
+      text?: unknown
+      imageAssetIds?: unknown
+    }
     if ((p.type === 'text' || p.type === 'quote') && typeof p.text === 'string') return p.text
+    if (p.type === 'image') return '[图片]'
+    // text 类型但只有 imageAssetIds（极少数边界）
+    if (p.type === 'text' && typeof p.text !== 'string' && Array.isArray(p.imageAssetIds)) {
+      return `[${p.imageAssetIds.length} 张图片]`
+    }
     return ''
   } catch {
     return ''
   }
+}
+
+/** 从 payload 里提 imageAssetIds（可能不存在） */
+function payloadImageAssetIds(payloadJson: string): string[] {
+  try {
+    const p = JSON.parse(payloadJson) as { imageAssetIds?: unknown }
+    if (Array.isArray(p.imageAssetIds)) {
+      return p.imageAssetIds.filter((v): v is string => typeof v === 'string' && v.length > 0)
+    }
+    return []
+  } catch {
+    return []
+  }
+}
+
+/** 把 asset 行转成 data URL（可能因文件丢失/OOM 返回 null） */
+function assetRowToDataUrl(repos: Repositories, assetId: string): string | null {
+  const asset = repos.fileAssets.get(assetId)
+  if (!asset?.path) return null
+  try {
+    const buf = readFileSync(asset.path)
+    if (buf.length > IMAGE_MAX_BYTES) return null // 保险——历史窗口里丢弃超大图
+    const b64 = buf.toString('base64')
+    return `data:${asset.kind};base64,${b64}`
+  } catch {
+    return null
+  }
+}
+
+/** 多模态历史 → ChatMessage：text part + image_url part（只保留 keepImages 张图） */
+function multimodalUserContent(
+  repos: Repositories,
+  text: string,
+  imageAssetIds: string[],
+  keepImages: number,
+): ContentPart[] | string {
+  if (imageAssetIds.length === 0) return text
+  // 从最新往前数，只保留 keepImages 张图（数组末尾是最旧的？不——imageAssetIds 前端按选择顺序传，哪个更新不知道，保守取前 N 个）
+  const keepIds = imageAssetIds.slice(0, keepImages)
+  const parts: ContentPart[] = []
+  if (text.trim()) parts.push({ type: 'text', text })
+  for (const id of keepIds) {
+    const url = assetRowToDataUrl(repos, id)
+    if (url) parts.push({ type: 'image_url', image_url: { url } })
+    else parts.push({ type: 'text', text: '[图片无法加载]' })
+  }
+  if (parts.length === 0) return text
+  if (parts.length === 1 && parts[0]?.type === 'text') return text
+  return parts
 }
 
 /** 旁观批注载荷：作者名与正文；形状不符时整条丢弃 */
@@ -165,6 +227,7 @@ function isOwnMessage(m: MessageRow, persona: PersonaRow): boolean {
  * 历史行 → 对话消息。自己的发言不署名：模型只会模仿喂入格式，
  * 把带名字前缀的行当成"发言要先报名字"的示范，从而开口就吐自己的名字。
  * 只有别人（真人、其他分身）的行带「名字：正文」并归入 user 角色。
+ * keepImages：这条消息最多保留几张图片（历史窗口超阈值时更早消息传 0 降级）。
  */
 function historyMessage(
   repos: Repositories,
@@ -172,12 +235,45 @@ function historyMessage(
   m: MessageRow,
   persona: PersonaRow,
   withId: boolean,
+  keepImages: number,
 ): ChatMessage {
   const text = payloadText(m.payloadJson)
+  const imageAssetIds = payloadImageAssetIds(m.payloadJson)
+
+  // 无图：走原有路径
+  if (imageAssetIds.length === 0 || keepImages <= 0) {
+    if (isOwnMessage(m, persona)) {
+      return { role: 'assistant', content: withId ? `[${m.id}] ${text}` : text }
+    }
+    return { role: 'user', content: historyLine(repos, roomId, m, withId) }
+  }
+
+  // 有图：assistant 输出不带图（目前没有 AI 生图能力），只有 user（真人+其他分身）带图
   if (isOwnMessage(m, persona)) {
     return { role: 'assistant', content: withId ? `[${m.id}] ${text}` : text }
   }
-  return { role: 'user', content: historyLine(repos, roomId, m, withId) }
+
+  // 组装多模态 content
+  const baseText = historyLine(repos, roomId, m, withId)
+  const content = multimodalUserContent(repos, baseText, imageAssetIds, keepImages)
+  return { role: 'user', content }
+}
+
+/** 给历史窗口的消息按时间倒序分配 keepImages——最新的 IMAGES_IN_HISTORY_KEEP 条带图消息全量保留 */
+function assignKeepImages(rows: MessageRow[]): number[] {
+  // rows 是时间正序（旧→新），我们数带图的，从新到旧累积
+  const keepCounts = new Array(rows.length).fill(0) as number[]
+  let remaining = IMAGES_IN_HISTORY_KEEP
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const imageIds = payloadImageAssetIds(rows[i]!.payloadJson)
+    if (imageIds.length > 0) {
+      keepCounts[i] = remaining > 0 ? imageIds.length : 0
+      if (remaining > 0) remaining -= 1
+    } else {
+      keepCounts[i] = 0
+    }
+  }
+  return keepCounts
 }
 
 export interface BuildContextOptions {
@@ -267,7 +363,7 @@ export function buildPersonaContext(
     if (opts.autoChain) systemParts.push(AUTO_CHAIN_DIRECTIVE)
     if (opts.mentioned) systemParts.push(MENTION_DIRECTIVE)
     if (opts.toolsExhausted) systemParts.push(TOOLS_EXHAUSTED_DIRECTIVE)
-    const history = repos.messages
+    const filteredHistory = repos.messages
       .listLatest(room.id, HISTORY_WINDOW)
       .filter(
         (m) =>
@@ -276,7 +372,10 @@ export function buildPersonaContext(
           (m.senderKind === 'human' || m.senderKind === 'persona'),
       )
       .filter((m) => isContentful(m, speakerNames))
-      .map((m) => historyMessage(repos, room.id, m, persona, false))
+    const keepCounts = assignKeepImages(filteredHistory)
+    const window = filteredHistory.map((m, i) =>
+      historyMessage(repos, room.id, m, persona, false, keepCounts[i] ?? 0),
+    )
     const system = [
       systemParts.filter(Boolean).join('\n'),
       signalsBlock,
@@ -285,7 +384,7 @@ export function buildPersonaContext(
     ]
       .filter(Boolean)
       .join('\n\n')
-    return [{ role: 'system', content: system }, ...history]
+    return [{ role: 'system', content: system }, ...window]
   }
 
   // 会议轨：固定的技术方案评审场景，分区组装
@@ -372,7 +471,7 @@ export function buildPersonaContext(
     })
   }
 
-  const window = repos.messages
+  const windowRows = repos.messages
     .listLatest(room.id, HISTORY_WINDOW)
     .filter(
       (m) =>
@@ -382,7 +481,10 @@ export function buildPersonaContext(
         (m.senderKind === 'human' || m.senderKind === 'persona'),
     )
     .filter((m) => isContentful(m, speakerNames))
-    .map((m) => historyMessage(repos, room.id, m, persona, true))
+  const keepCounts = assignKeepImages(windowRows)
+  const window = windowRows.map((m, i) =>
+    historyMessage(repos, room.id, m, persona, true, keepCounts[i] ?? 0),
+  )
 
   blocks.push({ role: 'system', content: '【最近讨论原文】（真人发言为逐字原话）' })
   blocks.push(...window)

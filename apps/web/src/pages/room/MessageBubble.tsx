@@ -87,6 +87,18 @@ export function MessageBubble({
   const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null)
   /** 超长正文折叠状态；流式输出期间不折叠 */
   const [bodyExpanded, setBodyExpanded] = useState(false)
+  /** 点击图片全屏预览时的 assetId；非空时渲染 modal */
+  const [imagePreviewId, setImagePreviewId] = useState<string | null>(null)
+
+  // Esc 关闭图片预览 modal
+  useEffect(() => {
+    if (!imagePreviewId) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setImagePreviewId(null)
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [imagePreviewId])
   const quotable =
     canAct &&
     onQuote &&
@@ -284,6 +296,26 @@ export function MessageBubble({
               <Markdown text={message.payload.text} onCite={onCite} />
             </div>
           ) : null}
+          {(message.payload.type === 'text' || message.payload.type === 'image') &&
+          message.payload.imageAssetIds?.length ? (
+            <div className="mt-2 flex flex-wrap gap-2">
+              {message.payload.imageAssetIds.map((assetId) => (
+                <button
+                  key={assetId}
+                  type="button"
+                  onClick={() => setImagePreviewId(assetId)}
+                  className="group"
+                >
+                  <img
+                    src={`/api/assets/${assetId}`}
+                    alt=""
+                    loading="lazy"
+                    className="max-h-52 max-w-72 cursor-zoom-in rounded-[12px] object-contain transition-transform group-hover:scale-[1.02]"
+                  />
+                </button>
+              ))}
+            </div>
+          ) : null}
           {bodyCollapsible ? (
             <button
               type="button"
@@ -387,6 +419,24 @@ export function MessageBubble({
       {menuAt ? (
         <BubbleContextMenu items={actionItems} x={menuAt.x} y={menuAt.y} onClose={() => setMenuAt(null)} />
       ) : null}
+      {imagePreviewId
+        ? createPortal(
+            <div
+              role="dialog"
+              aria-modal="true"
+              className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm"
+              onClick={() => setImagePreviewId(null)}
+            >
+              <img
+                src={`/api/assets/${imagePreviewId}`}
+                alt=""
+                className="max-h-[88vh] max-w-[88vw] rounded-[16px] shadow-2xl"
+                onClick={(e) => e.stopPropagation()}
+              />
+            </div>,
+            document.body,
+          )
+        : null}
     </div>
   )
 }

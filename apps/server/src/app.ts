@@ -1,6 +1,6 @@
-import { readFileSync, unlinkSync } from 'node:fs'
+import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { networkInterfaces } from 'node:os'
-import { dirname } from 'node:path'
+import { dirname, join } from 'node:path'
 import { Hono, type Context } from 'hono'
 import type { ContentfulStatusCode } from 'hono/utils/http-status'
 import {
@@ -89,6 +89,7 @@ import {
 import { probeConnection, probeEmbedding, type SecretCipher } from '@zebby/model-gateway'
 import {
   AVATAR_MAX_BYTES,
+  CHAT_IMAGE_MAX_BYTES,
   parseTextDoc,
   saveAvatarFile,
   saveRoomDocFile,
@@ -2176,9 +2177,23 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
       threadRootId = root.threadRootId ?? root.id
     }
 
-    const type = refs.length > 0 ? ('quote' as const) : ('text' as const)
-    const payload =
-      refs.length > 0 ? { type, text: d.text, refs } : { type, text: d.text }
+    // 图片只有 assetId（不含 base64），provider 层才解码进 messages
+    const hasImages = !!d.imageAssetIds?.length
+    const type: 'text' | 'quote' | 'image' = refs.length > 0
+      ? 'quote'
+      : !d.text && hasImages
+        ? 'image'
+        : 'text'
+    const payload: Record<string, unknown> = { type }
+    if (refs.length > 0) {
+      payload.text = d.text
+      payload.refs = refs
+    } else if (type === 'image') {
+      payload.imageAssetIds = d.imageAssetIds
+    } else {
+      payload.text = d.text
+      if (hasImages) payload.imageAssetIds = d.imageAssetIds
+    }
 
     try {
       const row = repos.messages.create({
@@ -2192,7 +2207,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
         status: 'done',
         modelConfigId: null,
         personaId: null,
-        searchText: d.text,
+        searchText: d.text || (hasImages ? '[图片]' : ''),
         refs: refs.flatMap((r) =>
           r.kind === 'human' ? [{ refMessageId: r.messageId, excerpt: r.excerpt }] : [],
         ),
@@ -2229,15 +2244,9 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
             else if (mode === 'round') invoker.startChain(room, targets)
           }
         } else {
-          // 主持人不可用（席位空缺、已归档、模型停用）时静默跳过，不阻断真人发言
-          const facilitatorId = room.facilitatorPersonaId
-          if (facilitatorId) {
-            try {
-              invoker.start(room, resolveInvokeTargets(room, [facilitatorId]), 'human')
-            } catch {
-              // 等待房主手动点名或重新指派主持人
-            }
-          }
+          // 会议模式＝自主讨论：主持人开场并逐轮点名，发言完自动回到主持人；
+          // 主持人席位空缺/归档/模型停用时降级为按座次轮流发言，不会静默吞掉真人发言
+          invoker.startDiscussion(room)
         }
       }
       return c.json(toMessageDto(row), 201)
@@ -2522,6 +2531,52 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     )
   })
 
+  /* --------------------------------- 聊天图片 --------------------------------- */
+
+  const imagesDir = join(dirname(avatarsDir), 'images')
+
+  app.post('/api/assets/images', async (c) => {
+    let form: FormData
+    try {
+      form = await c.req.formData()
+    } catch {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest')
+    }
+    const file = form.get('file')
+    if (!(file instanceof File)) {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest')
+    }
+    if (file.size > CHAT_IMAGE_MAX_BYTES) {
+      return errorEnvelope(c, 413, 'payload_too_large', 'asset.tooLarge')
+    }
+    const bytes = new Uint8Array(await file.arrayBuffer())
+    const kind = sniffImage(bytes)
+    if (!kind) {
+      return errorEnvelope(c, 415, 'unsupported_media_type', 'asset.notImage')
+    }
+    const asset = repos.fileAssets.create({
+      workspaceId: DEFAULT_WORKSPACE_ID,
+      path: '',
+      kind: `image/${kind.ext}`,
+      size: bytes.length,
+      sha256: sha256Hex(bytes),
+    })
+    mkdirSync(imagesDir, { recursive: true })
+    const path = join(imagesDir, `${asset.id}.${kind.ext}`)
+    writeFileSync(path, bytes)
+    repos.fileAssets.updatePath(asset.id, path)
+    return c.json(
+      {
+        id: asset.id,
+        url: `/api/assets/${asset.id}`,
+        size: bytes.length,
+        kind: asset.kind,
+        mime: kind.mime,
+      },
+      201,
+    )
+  })
+
   app.get('/api/assets/:id', (c) => {
     const asset = repos.fileAssets.get(c.req.param('id'))
     if (!asset || asset.status !== 'ready' || !asset.path) {
@@ -2533,12 +2588,16 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     } catch {
       return errorEnvelope(c, 404, 'not_found', 'error.notFound')
     }
-    const mime =
-      asset.kind === 'avatar/png'
-        ? 'image/png'
-        : asset.kind === 'avatar/webp'
-          ? 'image/webp'
-          : 'image/jpeg'
+    // kind 形如 avatar/png、image/jpeg、image/webp、image/gif
+    const kindMatch = asset.kind.match(/\/(png|jpeg|jpg|webp|gif)$/i)
+    const ext = kindMatch?.[1]?.toLowerCase().replace('jpg', 'jpeg') ?? 'jpeg'
+    const mimeMap: Record<string, string> = {
+      png: 'image/png',
+      jpeg: 'image/jpeg',
+      webp: 'image/webp',
+      gif: 'image/gif',
+    }
+    const mime = mimeMap[ext] ?? 'application/octet-stream'
     return new Response(new Uint8Array(bytes), {
       status: 200,
       headers: {
