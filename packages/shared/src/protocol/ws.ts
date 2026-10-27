@@ -28,6 +28,14 @@ export const clientOpSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('raise_hand') }).strict(),
   z.object({ op: z.literal('lower_hand') }).strict(),
   z.object({ op: z.literal('abort'), invokeId: z.string().min(1).nullable().optional() }).strict(),
+  // 主持人 ask_user 后真人提交的决策选择：selected 为选项文本数组（单选长度 1）
+  z
+    .object({
+      op: z.literal('decision.submit'),
+      question: z.string().trim().min(1).max(500),
+      selected: z.array(z.string().trim().min(1).max(200)).min(1).max(10),
+    })
+    .strict(),
   z.object({ op: z.literal('ack'), lastEventId: z.number().int() }).strict(),
 ])
 export type ClientOp = z.infer<typeof clientOpSchema>
@@ -167,6 +175,10 @@ const broadcastEventSchema = z.discriminatedUnion('event', [
   envelope('board.updated', z.object({ items: z.array(boardItemDtoSchema) }).strict()),
   envelope('summary.updated', z.object({ version: z.number().int() }).strict()),
   envelope('summary.failed', z.object({ errorKey: z.string() }).strict()),
+  // 秘书开始压缩上下文：前端显示"秘书正在整理纪要…"
+  envelope('summary.compressing', z.object({ by: z.string() }).strict()),
+  // 秘书无法压缩（无可用分身/模型停用）：前端提示用户配置
+  envelope('summary.skipped', z.object({ reason: z.string() }).strict()),
   // 会议职能动作提议经代码校验/执行后的结果广播（审计与未来贴条 UI 用）
   envelope(
     'meeting.action',
@@ -187,6 +199,22 @@ const broadcastEventSchema = z.discriminatedUnion('event', [
       .strict(),
   ),
   envelope('decision.updated', z.object({ decisionId: z.string(), status: z.string() }).strict()),
+  // 主持人 ask_user 后讨论暂停，等待真人在弹窗里选择
+  envelope(
+    'discussion.paused',
+    z
+      .object({
+        question: z.string(),
+        options: z.array(z.string()),
+        multi: z.boolean(),
+        askedBy: z.string(),
+      })
+      .strict(),
+  ),
+  // 讨论恢复（真人已提交决策或插话重开）
+  envelope('discussion.resumed', z.object({}).strict()),
+  // 决议草案刚起草完成：前端主动弹出确认，不用等用户切到决议 tab
+  envelope('decision.drafted', z.object({ decisionId: z.string() }).strict()),
   // 房间工作区文档增删改：客户端据此重取列表
   envelope('workspace.updated', z.object({ roomId: z.string() }).strict()),
   // 宿主完成一轮工作区检索：证据卡上墙（不进入消息历史）

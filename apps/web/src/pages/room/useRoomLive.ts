@@ -62,6 +62,17 @@ export function useRoomLive(
   const [budgetHit, setBudgetHit] = useState<BudgetHit | null>(null)
   const clearBudgetHit = useCallback(() => setBudgetHit(null), [])
   const [summaryError, setSummaryError] = useState(false)
+  /** 秘书压缩状态：null=空闲，'compressing'=正在整理，'skipped'=无可用分身 */
+  const [summaryStatus, setSummaryStatus] = useState<null | 'compressing' | 'skipped'>(null)
+  /** 主持人 ask_user 等待真人决策的题目；null 表示无待决 */
+  const [askUser, setAskUser] = useState<{
+    question: string
+    options: string[]
+    multi: boolean
+    askedBy: string
+  } | null>(null)
+  /** 刚起草完成、需要主动弹窗确认的决议 id */
+  const [pendingDecisionId, setPendingDecisionId] = useState<string | null>(null)
   /** 被房主移出席位：服务端已收线，页面据此提示并离开 */
   const [kicked, setKicked] = useState(false)
   const clearSummaryError = useCallback(() => setSummaryError(false), [])
@@ -92,8 +103,11 @@ export function useRoomLive(
         case 'message.created': {
           upsertMessage(event.payload.message)
           onMessageCreated?.(event.payload.message)
-          // 该分身正文开始上墙：三点指示让位给真实气泡
-          if (event.payload.message.personaId === chainTypingPersonaIdRef.current) {
+          // 分身的正文真正开始上墙（text 非空），三点指示让位给真实气泡。
+          // 点名缓冲期的提前 created 是空消息，不清 typing，让 ChainTypingRow 持续显示。
+          const p = event.payload.message.payload
+          const hasText = (p.type === 'text' || p.type === 'quote') && p.text.trim()
+          if (event.payload.message.personaId === chainTypingPersonaIdRef.current && hasText) {
             chainTypingPersonaIdRef.current = null
             setChainTypingPersonaId(null)
           }
@@ -104,6 +118,11 @@ export function useRoomLive(
           upsertMessage(event.payload.message)
           break
         case 'message.delta':
+          // 正文开始流动：三点指示立即让位
+          if (chainTypingPersonaIdRef.current) {
+            chainTypingPersonaIdRef.current = null
+            setChainTypingPersonaId(null)
+          }
           setMessages((prev) =>
             prev.map((m) => {
               if (m.id !== event.payload.messageId) return m
@@ -234,12 +253,35 @@ export function useRoomLive(
           break
         case 'summary.updated':
           void queryClient.invalidateQueries({ queryKey: ['summary', roomId] })
+          setSummaryStatus(null)
           break
         case 'summary.failed':
           setSummaryError(true)
+          setSummaryStatus(null)
+          break
+        case 'summary.compressing':
+          setSummaryStatus('compressing')
+          break
+        case 'summary.skipped':
+          setSummaryStatus('skipped')
           break
         case 'decision.updated':
           void queryClient.invalidateQueries({ queryKey: ['decisions', roomId] })
+          break
+        case 'decision.drafted':
+          setPendingDecisionId(event.payload.decisionId)
+          void queryClient.invalidateQueries({ queryKey: ['decisions', roomId] })
+          break
+        case 'discussion.paused':
+          setAskUser({
+            question: event.payload.question,
+            options: event.payload.options,
+            multi: event.payload.multi,
+            askedBy: event.payload.askedBy,
+          })
+          break
+        case 'discussion.resumed':
+          setAskUser(null)
           break
         case 'workspace.updated':
           void queryClient.invalidateQueries({ queryKey: ['room-docs', roomId] })
@@ -354,6 +396,10 @@ export function useRoomLive(
     upsertMessage,
     summaryError,
     clearSummaryError,
+    summaryStatus,
+    askUser,
+    pendingDecisionId,
+    clearPendingDecision: () => setPendingDecisionId(null),
     kicked,
   }
 }

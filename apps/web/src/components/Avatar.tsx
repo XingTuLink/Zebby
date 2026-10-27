@@ -4,18 +4,26 @@ import { api } from '../lib/api.js'
 import { cropAvatar } from '../lib/image.js'
 import { useTranslation } from 'react-i18next'
 import { cn } from './ui.js'
-import zebra1 from '../assets/avatars/zebra-1.png'
-import zebra2 from '../assets/avatars/zebra-2.png'
-import zebra3 from '../assets/avatars/zebra-3.png'
-import zebra4 from '../assets/avatars/zebra-4.png'
-import zebra5 from '../assets/avatars/zebra-5.png'
-import zebra6 from '../assets/avatars/zebra-6.png'
-import zebra7 from '../assets/avatars/zebra-7.png'
-import zebra8 from '../assets/avatars/zebra-8.png'
-import zebra9 from '../assets/avatars/zebra-9.png'
-import zebra10 from '../assets/avatars/zebra-10.png'
+import zebra1 from '../assets/avatars/zebra-1.webp'
+import zebra2 from '../assets/avatars/zebra-2.webp'
+import zebra3 from '../assets/avatars/zebra-3.webp'
+import zebra4 from '../assets/avatars/zebra-4.webp'
+import zebra5 from '../assets/avatars/zebra-5.webp'
+import zebra6 from '../assets/avatars/zebra-6.webp'
+import zebra7 from '../assets/avatars/zebra-7.webp'
+import zebra8 from '../assets/avatars/zebra-8.webp'
+import zebra9 from '../assets/avatars/zebra-9.webp'
+import zebra10 from '../assets/avatars/zebra-10.webp'
+import zebra11 from '../assets/avatars/zebra-11.webp'
+import zebra12 from '../assets/avatars/zebra-12.webp'
+import zebra13 from '../assets/avatars/zebra-13.webp'
+import zebra14 from '../assets/avatars/zebra-14.webp'
+import zebra15 from '../assets/avatars/zebra-15.webp'
+import zebra16 from '../assets/avatars/zebra-16.webp'
+import zebra17 from '../assets/avatars/zebra-17.webp'
+import zebra18 from '../assets/avatars/zebra-18.webp'
 
-/* ----------------------- 默认头像集（后续直接扩 map） ----------------------- */
+/* ----------------------- 默认头像集 ----------------------- */
 
 /** key → 资源地址；avatarRef 约定 default:<key> */
 const DEFAULT_AVATARS: Record<string, string> = {
@@ -29,6 +37,14 @@ const DEFAULT_AVATARS: Record<string, string> = {
   'zebra-8': zebra8,
   'zebra-9': zebra9,
   'zebra-10': zebra10,
+  'zebra-11': zebra11,
+  'zebra-12': zebra12,
+  'zebra-13': zebra13,
+  'zebra-14': zebra14,
+  'zebra-15': zebra15,
+  'zebra-16': zebra16,
+  'zebra-17': zebra17,
+  'zebra-18': zebra18,
 }
 
 export const DEFAULT_AVATAR_KEYS = Object.keys(DEFAULT_AVATARS)

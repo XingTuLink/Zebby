@@ -29,18 +29,18 @@ export function AiWriteDialog({
   return (
     <Modal
       open={open}
-      title={t('workspace.aiWriteTitle')}
+      title={t('rooms.aiWriteTitle')}
       onClose={close}
       footer={
         <>
           <Button variant="secondary" disabled={busy} onClick={close}>
-            {t('workspace.writeCancel')}
+            {t('rooms.writeCancel')}
           </Button>
           <Button
             disabled={busy || instruction.trim().length === 0}
             onClick={() => onSubmit(instruction.trim())}
           >
-            {busy ? t('workspace.aiWriteRunning') : t('workspace.aiWriteSubmit')}
+            {busy ? t('rooms.aiWriteRunning') : t('rooms.aiWriteSubmit')}
           </Button>
         </>
       }
@@ -50,7 +50,7 @@ export function AiWriteDialog({
           autoFocus
           rows={5}
           value={instruction}
-          placeholder={t('workspace.aiWritePlaceholder')}
+          placeholder={t('rooms.aiWritePlaceholder')}
           onChange={(e) => setInstruction(e.target.value)}
         />
         {errorKey ? <p className="text-[13px] text-danger">{t(errorKey)}</p> : null}
@@ -81,7 +81,7 @@ export function WriteProposalDialog({
   return (
     <Modal
       open
-      title={t('workspace.writeProposalTitle')}
+      title={t('rooms.writeProposalTitle')}
       onClose={() => {
         if (!busy) onClose()
       }}
@@ -92,24 +92,24 @@ export function WriteProposalDialog({
             disabled={busy}
             onClick={() => onCancel(proposal)}
           >
-            {t('workspace.writeCancel')}
+            {t('rooms.writeCancel')}
           </Button>
           <Button disabled={busy} onClick={() => onConfirm(proposal)}>
-            {t('workspace.writeConfirm')}
+            {t('rooms.writeConfirm')}
           </Button>
         </>
       }
     >
       <div className="flex flex-col gap-3">
-        <p className="text-[13px] text-secondary">{t('workspace.writeProposalHint')}</p>
+        <p className="text-[13px] text-secondary">{t('rooms.writeProposalHint')}</p>
         <div className="flex flex-col gap-1">
-          <span className="text-[11px] text-tertiary">{t('workspace.writeTarget')}</span>
+          <span className="text-[11px] text-tertiary">{t('rooms.writeTarget')}</span>
           <span className="break-all rounded-button border border-line bg-page px-2 py-1 text-[13px] text-primary">
             {proposal.dirName}/{proposal.fileName}
           </span>
         </div>
         <div className="flex flex-col gap-1">
-          <span className="text-[11px] text-tertiary">{t('workspace.writePreview')}</span>
+          <span className="text-[11px] text-tertiary">{t('rooms.writePreview')}</span>
           <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-button border border-line bg-page px-2 py-1 text-[12px] leading-5 text-primary">
             {proposal.content}
           </pre>

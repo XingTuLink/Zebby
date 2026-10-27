@@ -1,4 +1,6 @@
 import { describe, expect, test, afterEach } from 'bun:test'
+// 测试环境跳过点名缓冲延迟，避免用例超时
+process.env.ZEBBY_SPEAK_DELAY_MS = '0'
 import { rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'

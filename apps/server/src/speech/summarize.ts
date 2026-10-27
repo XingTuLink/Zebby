@@ -7,7 +7,7 @@ import type { RoomHub } from '../ws/room-channel.js'
 /** 喂给压缩器的发言条数（比发言窗口大一倍，摘要承担窗口之外的记忆） */
 const SUMMARY_FEED_WINDOW = 60
 /** 自动压缩触发阈值：钉住原文 + 发言窗口的粗估字符数（本地小模型友好） */
-const AUTO_COMPRESS_CHARS = 10_000
+const AUTO_COMPRESS_CHARS = 5000
 /** 发言窗口条数（与 context.ts 保持一致，用于粗估上下文体积） */
 const CONTEXT_WINDOW = 30
 /** 压缩请求超时 */
@@ -84,6 +84,11 @@ export class SummaryService {
     }
   }
 
+  /** 该房间是否有压缩正在进行（自动或手动） */
+  isRunning(roomId: string): boolean {
+    return this.running.has(roomId)
+  }
+
   /** 发言收口后由主链路调用：仅会议模式、达阈值、无同室压缩在途时触发 */
   async maybeAutoCompress(room: RoomRow): Promise<void> {
     if (room.mode !== 'meeting') return
@@ -96,8 +101,12 @@ export class SummaryService {
   async compress(room: RoomRow): Promise<SummaryVersionRow | null> {
     if (this.running.has(room.id)) return null
     const target = this.pickTarget(room)
-    if (!target) return null
+    if (!target) {
+      this.hub.sinkFor(room.id).emit('summary.skipped', { reason: 'no_available_persona' })
+      return null
+    }
     this.running.add(room.id)
+    this.hub.sinkFor(room.id).emit('summary.compressing', { by: target.persona.name })
     try {
       const body = await this.callModel(room, target)
       if (!body) {

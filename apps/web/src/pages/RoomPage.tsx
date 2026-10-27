@@ -26,6 +26,7 @@ import { BoardPanel } from './room/BoardPanel.js'
 import { CommentDialog } from './room/CommentDialog.js'
 import { CommentPanel } from './room/CommentPanel.js'
 import { AiWriteDialog, WriteProposalDialog } from './room/AiWriteDialog.js'
+import { AskUserDialog } from './room/AskUserDialog.js'
 import {
   Composer,
   type ComposerAttachment,
@@ -122,6 +123,10 @@ export function RoomPage() {
     upsertMessage,
     summaryError,
     clearSummaryError,
+    summaryStatus,
+    askUser,
+    pendingDecisionId,
+    clearPendingDecision,
     kicked,
   } = useRoomLive(passwordRequired ? undefined : roomId, { onMessageCreated })
 
@@ -242,6 +247,7 @@ export function RoomPage() {
   })
   const [vectorIndexRebuilding, setVectorIndexRebuilding] = useState(false)
   const [docUploading, setDocUploading] = useState(false)
+  const [docTextBusy, setDocTextBusy] = useState(false)
   const [docPreview, setDocPreview] = useState<DocPreview | null>(null)
   // AI 写作：真人指令弹窗 + 待确认提案
   const [aiWriteOpen, setAiWriteOpen] = useState(false)
@@ -851,6 +857,21 @@ export function RoomPage() {
       flashError(err instanceof ApiError ? err.messageKey : 'error.generic')
     } finally {
       setDocUploading(false)
+    }
+  }
+
+  /** 手写文本补充工作区 */
+  async function handleSubmitDocText(title: string, text: string) {
+    if (!roomId) return
+    setDocTextBusy(true)
+    try {
+      await api.createRoomDocText(roomId, { title, text })
+      await queryClient.invalidateQueries({ queryKey: ['room-docs', roomId] })
+      await queryClient.invalidateQueries({ queryKey: ['vector-index', roomId] })
+    } catch (err) {
+      flashError(err instanceof ApiError ? err.messageKey : 'error.generic')
+    } finally {
+      setDocTextBusy(false)
     }
   }
 
@@ -1479,6 +1500,7 @@ export function RoomPage() {
           canInvite={canInvite}
           canExport={canExport}
           passwordSet={room.passwordSet}
+          rightRailOpen={rightTab !== null}
           onManageInvite={() => setInviteOpen(true)}
           onManagePassword={() => {
             setPwManageError(null)
@@ -1621,6 +1643,22 @@ export function RoomPage() {
               <ChainTypingRow name={chainTyping.name} avatarRef={chainTyping.avatarRef} />
             </div>
           ) : null}
+          {/* 秘书压缩上下文状态提示 */}
+          {summaryStatus === 'compressing' ? (
+            <div className="mx-auto mt-2 max-w-3xl">
+              <div className="flex items-center gap-1.5 rounded-card bg-accent-soft px-3 py-1.5 text-[12px] text-accent">
+                <span className="animate-pulse">●</span>
+                秘书正在整理会议纪要…
+              </div>
+            </div>
+          ) : null}
+          {summaryStatus === 'skipped' ? (
+            <div className="mx-auto mt-2 max-w-3xl">
+              <div className="rounded-card bg-muted px-3 py-1.5 text-[12px] text-tertiary">
+                秘书无法压缩上下文：暂无可用的分身或模型已停用。
+              </div>
+            </div>
+          ) : null}
           {/* 翻历史时新消息不抢滚动，给一个回到底部的入口 */}
           {unseenCount > 0 ? (
             <div className="sticky bottom-2 z-10 flex justify-center">
@@ -1729,6 +1767,8 @@ export function RoomPage() {
                 uploading={docUploading}
                 preview={docPreview}
                 onUpload={(file) => void handleUploadDoc(file)}
+                onSubmitText={!isVisitor ? (title, text) => handleSubmitDocText(title, text) : undefined}
+                textBusy={docTextBusy}
                 onTogglePin={(doc) => void togglePinDoc(doc)}
                 onDelete={(doc) => void deleteDoc(doc)}
                 onView={(doc) => void viewDoc(doc)}
@@ -1921,6 +1961,46 @@ export function RoomPage() {
         onConfirm={(proposal) => void confirmWriteProposal(proposal)}
         onCancel={(proposal) => void cancelWriteProposal(proposal)}
       />
+
+      {/* 主持人 ask_user：真人决策弹窗 */}
+      <AskUserDialog
+        open={askUser !== null}
+        question={askUser?.question ?? ''}
+        options={askUser?.options ?? []}
+        multi={askUser?.multi ?? false}
+        askedBy={askUser?.askedBy ?? ''}
+        busy={false}
+        onSubmit={(selected) => {
+          if (!askUser) return
+          send({ op: 'decision.submit', question: askUser.question, selected })
+        }}
+      />
+
+      {/* 决议草案刚生成：主动弹窗提醒房主确认 */}
+      <Modal
+        open={pendingDecisionId !== null}
+        title="决议草案已生成"
+        onClose={clearPendingDecision}
+        footer={
+          <>
+            <Button variant="secondary" onClick={clearPendingDecision}>
+              稍后处理
+            </Button>
+            <Button
+              onClick={() => {
+                setRightTab('decisions')
+                clearPendingDecision()
+              }}
+            >
+              查看并签字
+            </Button>
+          </>
+        }
+      >
+        <p className="text-[14px] leading-relaxed text-secondary">
+          起草人已根据讨论产出决议草案，请前往决议面板审阅、提出异议或签字确认。
+        </p>
+      </Modal>
 
       {/* 房主移出真人席位：二次确认，避免误触 */}
       <Modal

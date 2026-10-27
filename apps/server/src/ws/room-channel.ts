@@ -9,6 +9,7 @@ import {
   type SessionKind,
 } from '@zebby/shared'
 import { RoomSessionManager, type RoomEventSink } from '../session/room-session.js'
+import type { InvokeService } from '../speech/invoke.js'
 import { SESSION_COOKIE, parseCookie, resolveSession } from '../auth/session.js'
 import { canSeeRoom, roomUnlocked } from '../domain/access.js'
 import {
@@ -63,9 +64,16 @@ interface ChannelRoom {
 export class RoomHub {
   readonly manager: RoomSessionManager
   private readonly channels = new Map<string, ChannelRoom>()
+  /** 发言主链路：index.ts 创建 InvokeService 后回注，用于 WS 端提交真人决策 */
+  private invoker: InvokeService | null = null
 
   constructor(private readonly repos: Repositories) {
     this.manager = new RoomSessionManager(repos, (roomId) => this.sinkFor(roomId))
+  }
+
+  /** 由 index.ts 在 InvokeService 实例化后调用，打破构造顺序循环 */
+  setInvoker(invoker: InvokeService): void {
+    this.invoker = invoker
   }
 
   /** HTTP 面升级入口：/ws/room/:roomId；返回 undefined 表示已接管升级 */
@@ -157,6 +165,9 @@ export class RoomHub {
             break
           case 'abort':
             this.onAbort(ws, op)
+            break
+          case 'decision.submit':
+            this.onDecisionSubmit(ws, op)
             break
           case 'ack':
             // 纯接收确认：补发只由 hello.lastEventId 驱动，无需动作
@@ -293,6 +304,29 @@ export class RoomHub {
     // 半截消息的 aborted 落账由发言链路统一处理（register 时绑定 messageIds）
     if (op.invokeId) session.abortInvoke(op.invokeId)
     else session.abortAll()
+  }
+
+  /** 真人提交 ask_user 决策：落库为真人消息并唤醒挂起的讨论循环 */
+  private onDecisionSubmit(
+    ws: ServerWebSocket<WSData>,
+    op: Extract<ClientOp, { op: 'decision.submit' }>,
+  ): void {
+    const roomId = ws.data.roomId
+    if (!this.invoker) return
+    const identity = ws.data.identity
+    const senderId = identity.kind === 'visitor' ? identity.memberId : identity.userId
+    if (!senderId) return
+    const text = `【决策】${op.question}\n选择：${op.selected.join('、')}`
+    const row = this.repos.messages.create({
+      roomId,
+      senderKind: 'human',
+      senderId,
+      type: 'text',
+      status: 'done',
+      payloadJson: JSON.stringify({ type: 'text', text }),
+    })
+    this.sinkFor(roomId).emit('message.created', { message: toMessageDto(row) })
+    this.invoker.resolveUserDecision(roomId, op.selected)
   }
 
   /* -------------------------------- 扇出 -------------------------------- */

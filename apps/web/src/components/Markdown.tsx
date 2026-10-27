@@ -67,10 +67,34 @@ function CiteAnchor({
   return <Anchor href={href}>{children}</Anchor>
 }
 
-/** 所有链接新窗口打开，并阻断 window.opener 与 referrer 泄漏 */
+/** 是否运行在 Tauri 桌面壳 */
+function isTauri(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
+}
+
+/** Tauri 2 壳内用全局 __TAURI__.shell.open 打开系统浏览器 */
+async function tauriOpenInBrowser(url: string): Promise<void> {
+  try {
+    // @ts-expect-error — __TAURI__ 是 Tauri 运行时注入的全局变量
+    await window.__TAURI__?.shell?.open?.(url)
+  } catch (err) {
+    console.warn('shell.open failed', err)
+  }
+}
+
+/** 所有链接新窗口打开，并阻断 window.opener 与 referrer 泄漏；
+ *  Tauri 壳内外部链接用 shell.open 打开（webview 默认拦截外部导航） */
 function Anchor({ children, ...rest }: ComponentPropsWithoutRef<'a'>) {
+  const isExternal =
+    typeof rest.href === 'string' &&
+    /^https?:\/\//i.test(rest.href)
+  const handleClick = async (e: React.MouseEvent<HTMLAnchorElement>) => {
+    if (!isTauri() || !isExternal) return
+    e.preventDefault()
+    await tauriOpenInBrowser(rest.href as string)
+  }
   return (
-    <a target="_blank" rel="noreferrer noopener" {...rest}>
+    <a target="_blank" rel="noreferrer noopener" onClick={handleClick} {...rest}>
       {children}
     </a>
   )

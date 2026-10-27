@@ -1,4 +1,4 @@
-import { useRef } from 'react'
+import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { FileText, Upload } from 'lucide-react'
 import { XLSX_MIME, type RoomDocDto, type RoomDocSheetPreview, type VectorIndexStatusDto } from '@zebby/shared'
@@ -35,6 +35,9 @@ export interface WorkspacePanelProps {
   rebuildingIndex?: boolean
   /** 真人指令写作入口：仅会议模式且存在写作席位时传入 */
   onAiWrite?: () => void
+  /** 手写文本补充：提交给后端存为 text/plain 工作区文档 */
+  onSubmitText?: (title: string, text: string) => Promise<void>
+  textBusy?: boolean
 }
 
 /** 文档类型 → 扩展名：列表与下载都带后缀，下载后不会变成无类型文件 */
@@ -72,9 +75,23 @@ export function WorkspacePanel({
   onRebuildIndex,
   rebuildingIndex,
   onAiWrite,
+  onSubmitText,
+  textBusy,
 }: WorkspacePanelProps) {
   const { t } = useTranslation()
   const fileRef = useRef<HTMLInputElement>(null)
+  const [textTitle, setTextTitle] = useState('')
+  const [textContent, setTextContent] = useState('')
+
+  const resetText = () => {
+    setTextTitle('')
+    setTextContent('')
+  }
+  const submitText = async () => {
+    if (!onSubmitText || !textTitle.trim() || !textContent.trim()) return
+    await onSubmitText(textTitle.trim(), textContent.trim())
+    resetText()
+  }
 
   return (
     <div className="flex flex-col gap-2">
@@ -117,6 +134,50 @@ export function WorkspacePanel({
 
       {canUpload ? (
         <>
+          {/* 手写文本补充 —— 直接内联在上传按钮上方 */}
+          {onSubmitText ? (
+            <div className="flex flex-col gap-1.5 rounded-card border border-line bg-surface px-3 py-2">
+              <input
+                type="text"
+                value={textTitle}
+                onChange={(e) => setTextTitle(e.target.value)}
+                maxLength={200}
+                placeholder={t('rooms.textTitlePlaceholder')}
+                className="rounded-card border border-line bg-surface px-2 py-1 text-xs text-content placeholder:text-tertiary focus:border-accent focus:outline-none"
+              />
+              <textarea
+                value={textContent}
+                onChange={(e) => setTextContent(e.target.value)}
+                maxLength={50_000}
+                rows={4}
+                placeholder={t('rooms.textContentPlaceholder')}
+                className="resize-none rounded-card border border-line bg-surface px-2 py-1 text-xs text-content placeholder:text-tertiary focus:border-accent focus:outline-none"
+              />
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] text-tertiary">
+                  {textContent.length} / 50000
+                </span>
+                <div className="flex gap-1">
+                  <Button
+                    variant="ghost"
+                    className="!px-2 py-0.5 text-[11px]"
+                    onClick={resetText}
+                    disabled={textBusy || (!textTitle && !textContent)}
+                  >
+                    {t('common.cancel')}
+                  </Button>
+                  <Button
+                    className="!px-2 py-0.5 text-[11px]"
+                    onClick={() => void submitText()}
+                    disabled={textBusy || !textTitle.trim() || !textContent.trim()}
+                  >
+                    {textBusy ? t('common.saving') : t('common.save')}
+                  </Button>
+                </div>
+              </div>
+            </div>
+          ) : null}
+
           <input
             ref={fileRef}
             type="file"
@@ -145,7 +206,7 @@ export function WorkspacePanel({
       {onAiWrite ? (
         <Button variant="secondary" className="py-1.5 text-xs" onClick={onAiWrite}>
           <FileText size={14} strokeWidth={1.5} />
-          {t('workspace.aiWrite')}
+          {t('rooms.aiWrite')}
         </Button>
       ) : null}
 

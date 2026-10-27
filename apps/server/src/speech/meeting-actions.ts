@@ -40,10 +40,20 @@ interface AppliedAction {
 /** 点名动作的收集回调：讨论循环据此决定下一位发言人，不在动作执行时直接发起生成 */
 export type CallOnHandler = (persona: PersonaRow, config: ModelConfigRow) => void
 
+/** 主持人向真人提问的决策题：讨论循环据此暂停等真人选择 */
+export interface AskUserQuestion {
+  question: string
+  options: string[]
+  multi: boolean
+}
+export type AskUserHandler = (q: AskUserQuestion) => void
+
 /** 职能动作执行选项（讨论循环按轮传入） */
 export interface ApplyOptions {
   /** 点名只收集目标，由调用方串行编排 */
   onCallOn?: CallOnHandler
+  /** 主持人 ask_user：把决策题交给讨论循环暂停等待真人 */
+  onAskUser?: AskUserHandler
   /** 最后一轮：允许主持人以"讨论收尾"为由提议关闭，放宽客观条件闸门 */
   allowClose?: boolean
 }
@@ -318,6 +328,10 @@ export class MeetingActionService {
         } else if (this.drafter) {
           const drafted = await this.drafter.draft(fresh)
           outcome = drafted ? 'decision_drafted' : 'draft_unavailable'
+          if (drafted) {
+            // 决议草案刚生成：主动通知前端弹窗，不用等用户切到决议 tab
+            this.hub.sinkFor(room.id).emit('decision.drafted', { decisionId: drafted.id })
+          }
         } else {
           outcome = 'draft_unavailable'
         }
@@ -331,6 +345,24 @@ export class MeetingActionService {
           type: 'propose_close',
           applied: true,
           detail: `objective:${state.reasons.length > 0 ? state.reasons.join('+') : 'discussion_end'}:${outcome}`,
+        }
+      }
+      case 'ask_user': {
+        // 主持人需要真人决策：把题目交给讨论循环暂停，不要在同一回合 call_on 别人
+        opts.onAskUser?.({
+          question: action.question,
+          options: action.options,
+          multi: action.multi === true,
+        })
+        log('facilitator_ask_user', {
+          question: action.question,
+          options: action.options,
+          multi: action.multi === true,
+        })
+        return {
+          type: 'ask_user',
+          applied: true,
+          detail: action.options.length.toString(),
         }
       }
       case 'correct_bias':

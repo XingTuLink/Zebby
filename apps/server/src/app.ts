@@ -55,6 +55,7 @@ import {
   roomDocListResponseSchema,
   roomDocPatchRequestSchema,
   roomDocSheetPreviewSchema,
+  roomDocTextRequestSchema,
   roomDocUploadResponseSchema,
   ROOM_DOC_MAX_BYTES,
   ROOM_DOC_MAX_BYTES_BINARY,
@@ -1605,6 +1606,10 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
       throw new ResponseError(409, 'room_not_open', 'room.notOpen')
     }
     if (!summarizer) return errorEnvelope(c, 503, 'summary_unavailable', 'error.internal')
+    // 正在自动压缩（maybeAutoCompress 触发中）：返回 202，等 WS summary.updated 自然到
+    if (summarizer.isRunning(room.id)) {
+      return c.json({ kind: 'already_running' }, 202)
+    }
     const row = await summarizer.compress(room)
     if (!row) {
       // 无可用模型（无分身）或产出两次校验失败：后者已广播 summary.failed
@@ -1883,6 +1888,34 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
       indexRoomDoc(repos, doc)
       vectorIndexer?.enqueue(room.id)
     }
+    emitWorkspaceUpdated(room.id)
+    return c.json(roomDocUploadResponseSchema.parse({ doc: toRoomDocDto(repos, doc) }), 201)
+  })
+
+  // 手写文本补充（无原件，直接存为 text/plain 工作区文档）
+  app.post('/api/rooms/:id/docs/text', async (c) => {
+    const room = requireRoom(c.req.param('id'))
+    const user = requireAccountUser(c)
+    const parsed = roomDocTextRequestSchema.safeParse(await readJson(c))
+    if (!parsed.success) {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
+    }
+    if (repos.roomDocs.countByRoom(room.id) >= ROOM_DOC_MAX_COUNT) {
+      return errorEnvelope(c, 409, 'doc_limit_reached', 'workspace.limitReached')
+    }
+    const { title, text } = parsed.data
+    const doc = repos.roomDocs.create({
+      roomId: room.id,
+      assetId: null,
+      title,
+      mime: 'text/plain',
+      text,
+      pageMap: null,
+      uploaderId: user.id,
+      status: 'ready',
+    })
+    indexRoomDoc(repos, doc)
+    vectorIndexer?.enqueue(room.id)
     emitWorkspaceUpdated(room.id)
     return c.json(roomDocUploadResponseSchema.parse({ doc: toRoomDocDto(repos, doc) }), 201)
   })

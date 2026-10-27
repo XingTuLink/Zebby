@@ -35,11 +35,12 @@ export function MembersPanel({
 }: MembersPanelProps) {
   const { t } = useTranslation()
   const statusOf = (m: RoomMemberDto) => presence[m.id] ?? (m.online ? 'online' : 'offline')
-  const onlineCount = members.filter((m) => {
+  // 在线统计只算真人，分身不算（分身一直"在线"没意义）
+  const humans = members.filter((m) => m.memberKind === 'human')
+  const onlineCount = humans.filter((m) => {
     const status = statusOf(m)
     return status === 'online' || status === 'typing'
   }).length
-  const humans = members.filter((m) => m.memberKind === 'human')
   const personas = members.filter((m) => m.memberKind === 'persona')
 
   const renderRow = (m: RoomMemberDto) => {
@@ -109,7 +110,7 @@ export function MembersPanel({
     <div className="flex flex-col gap-3">
       <div className="flex items-center justify-between text-[11px] text-tertiary">
         <span>{t('rooms.membersHint')}</span>
-        <span>{t('rooms.membersOnline', { online: onlineCount, total: members.length })}</span>
+        <span>{t('rooms.membersOnline', { online: onlineCount, total: humans.length })}</span>
       </div>
       <section className="flex flex-col gap-1.5">
         <p className="text-[11px] font-medium text-tertiary">{t('rooms.membersHumans')}</p>

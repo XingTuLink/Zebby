@@ -380,6 +380,12 @@ export const api = {
       body: form,
     })
   },
+  /** 手写文本补充工作区：无原件，直接存为 text/plain 文档 */
+  createRoomDocText: (roomId: string, input: { title: string; text: string }) =>
+    request<RoomDocUploadResponse>(`/api/rooms/${roomId}/docs/text`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
   patchRoomDoc: (roomId: string, docId: string, patch: RoomDocPatchRequest) =>
     request<RoomDocUploadResponse>(`/api/rooms/${roomId}/docs/${docId}`, {
       method: 'PATCH',
@@ -573,7 +579,7 @@ export const api = {
       body: JSON.stringify(input),
     }),
   refreshSummary: (roomId: string) =>
-    request<SummaryVersionDto>(`/api/rooms/${roomId}/summary/refresh`, { method: 'POST' }),
+    request<SummaryVersionDto | { kind: 'already_running' }>(`/api/rooms/${roomId}/summary/refresh`, { method: 'POST' }),
 
   listDecisions: (roomId: string) =>
     request<DecisionListResponse>(`/api/rooms/${roomId}/decisions`),

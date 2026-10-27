@@ -187,6 +187,7 @@ async function main() {
       },
     },
   )
+  hub.setInvoker(invoker)
   const aiWriter = new AiWriteService(repos, cipher, undefined, embeddingService)
   const app = createApp({
     repos,

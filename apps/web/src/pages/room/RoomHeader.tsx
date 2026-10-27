@@ -1,9 +1,10 @@
 import { Link } from 'react-router-dom'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ArrowLeft, Building2, CircleStop, Hand, Lock, Search, UserPlus, Users } from 'lucide-react'
+import { ArrowLeft, Building2, CircleStop, Download, Hand, Lock, MoreHorizontal, Search, Users } from 'lucide-react'
 import type { Persona, RoomMemberDto } from '@zebby/shared'
 import { Avatar } from '../../components/Avatar.js'
-import { MinutesExportLinks } from '../../components/MinutesExport.js'
+import { api } from '../../lib/api.js'
 import { Badge, Button } from '../../components/ui.js'
 import { cn } from '../../components/ui.js'
 import type { PresenceMap, SeatRole } from './types.js'
@@ -44,6 +45,8 @@ export interface RoomHeaderProps {
   canExport: boolean
   /** 房间是否已设入口口令；房主据此显示「设置/更换」文案 */
   passwordSet: boolean
+  /** 右侧侧边栏是否已展开：true=合并进⋯菜单；false=平铺在顶栏 */
+  rightRailOpen: boolean
   onManageInvite: () => void
   onInvokePersona: (personaId: string) => void
   onAbort: () => void
@@ -69,6 +72,7 @@ export function RoomHeader({
   canInvite,
   canExport,
   passwordSet,
+  rightRailOpen,
   onManageInvite,
   onInvokePersona,
   onAbort,
@@ -108,81 +112,74 @@ export function RoomHeader({
               {!connected ? <Badge tone="danger">{t('rooms.reconnecting')}</Badge> : null}
             </span>
           </div>
-          {/* 窄屏：分身列表横向滚动，避免名字被挤成一字一行 */}
-          <div className="mt-1 flex items-center gap-1.5 overflow-x-auto pb-0.5 whitespace-nowrap [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-          <Users size={13} strokeWidth={1.5} className="shrink-0 text-tertiary" />
-          {personaMembers.map((m) => {
-            const persona = m.personaId ? personaById.get(m.personaId) : undefined
-            const state = presence[m.id]
-            const invokeDisabled = isClosed || isGuest
+          {/* 顶部分身摘要：分身随时可被点名，一律算在线 */}
+          {(() => {
+            const totalPersonas = personaMembers.length
             return (
-              <button
-                key={m.id}
-                type="button"
-                disabled={invokeDisabled}
-                onClick={() => m.personaId && onInvokePersona(m.personaId)}
-                title={t('rooms.invokePersona', { name: m.displayName })}
-                className={cn(
-                  'flex shrink-0 items-center gap-1.5 rounded-pill border px-2 py-0.5 text-xs transition-colors duration-[180ms]',
-                  invokeDisabled
-                    ? 'border-line text-tertiary'
-                    : 'border-line text-secondary hover:border-accent hover:text-accent',
-                )}
-              >
-                <Avatar avatarRef={persona?.avatarRef ?? null} size={18} />
-                <span>{m.displayName}</span>
-                {m.seatRole ? (
-                  <span className="rounded-tag bg-accent-soft px-1 text-[10px] text-accent">
-                    {t(SEAT_LABEL_KEY[m.seatRole as SeatRole])}
-                  </span>
-                ) : null}
-                <span
-                  className={cn(
-                    'h-1.5 w-1.5 rounded-full',
-                    state === 'typing'
-                      ? 'bg-accent'
-                      : state === 'online'
-                        ? 'bg-success'
-                        : state === 'reconnecting'
-                          ? 'animate-pulse bg-accent'
-                          : 'bg-tertiary',
-                  )}
-                />
-              </button>
+              <div className="mt-1 flex items-center gap-1.5 text-[11px] text-tertiary">
+                <Users size={13} strokeWidth={1.5} />
+                <span>
+                  {totalPersonas}/{totalPersonas}{' '}
+                  {t('rooms.personasOnline')}
+                </span>
+              </div>
             )
-          })}
-          </div>
+          })()}
           {budget && budget.limitTokens !== null ? (
             <BudgetBar used={budget.usedTokens} limit={budget.limitTokens} hit={budget.hit} reason={budget.reason} />
           ) : null}
         </div>
         {/* 窄屏：操作按钮整行横向滚动，避免把标题区挤扁 */}
         <div className="flex w-full items-center gap-1.5 overflow-x-auto pb-0.5 sm:w-auto sm:overflow-visible [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-        <Button variant="ghost" onClick={onSearch} className="shrink-0">
-          <Search size={15} strokeWidth={1.5} />
-          {t('rooms.searchOpen')}
-        </Button>
-        {canExport ? (
-          <span className="shrink-0">
-            <MinutesExportLinks roomId={roomId} compact />
-          </span>
-        ) : null}
-        {canInvite ? (
-          <Button variant="ghost" onClick={onManageInvite} className="shrink-0">
-            <UserPlus size={15} strokeWidth={1.5} />
-            {t('invite.title')}
-          </Button>
-        ) : null}
+        {rightRailOpen ? (
+          // 右侧侧边栏已展开：顶栏空间紧张，搜索/导出/邀请/密码 合并进⋯菜单
+          <>
+            <MoreMenu
+              roomId={roomId}
+              canExport={canExport}
+              canInvite={canInvite}
+              isHost={isHost}
+              passwordSet={passwordSet}
+              onSearch={onSearch}
+              onManageInvite={onManageInvite}
+              onManagePassword={onManagePassword}
+            />
+          </>
+        ) : (
+          // 右侧未展开：全部平铺
+          <>
+            <Button variant="ghost" onClick={onSearch} className="shrink-0">
+              <Search size={15} strokeWidth={1.5} />
+              {t('rooms.searchOpen')}
+            </Button>
+            {canExport ? (
+              <a
+                href={api.roomExportUrl(roomId, true)}
+                download
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-button border border-line px-2.5 py-1 text-xs text-secondary transition-colors hover:border-accent hover:text-accent"
+              >
+                <Download size={13} strokeWidth={1.6} />
+                {t('rooms.exportMinutes')}
+              </a>
+            ) : null}
+            {canInvite ? (
+              <Button variant="ghost" onClick={onManageInvite} className="shrink-0">
+                <Users size={15} strokeWidth={1.5} />
+                {t('invite.title')}
+              </Button>
+            ) : null}
+            {isHost ? (
+              <Button variant="ghost" onClick={onManagePassword} className="shrink-0">
+                <Lock size={15} strokeWidth={1.5} />
+                {passwordSet ? t('rooms.passwordChange') : t('rooms.passwordSet')}
+              </Button>
+            ) : null}
+          </>
+        )}
         {streamingCount > 0 ? (
           <Button variant="danger" onClick={onAbort} className="shrink-0">
             <CircleStop size={15} strokeWidth={1.5} />
             {t('rooms.abortAll')}
-          </Button>
-        ) : null}
-        {isHost ? (
-          <Button variant="ghost" onClick={onManagePassword} className="shrink-0">
-            <Lock size={15} strokeWidth={1.5} />
-            {passwordSet ? t('rooms.passwordChange') : t('rooms.passwordSet')}
           </Button>
         ) : null}
         {!isClosed && isHost ? (
@@ -193,6 +190,116 @@ export function RoomHeader({
         </div>
       </div>
     </header>
+  )
+}
+
+/** ⋯ 更多菜单：搜索/导出/邀请/密码藏进下拉，不挤顶栏 */
+function MoreMenu({
+  roomId,
+  canExport,
+  canInvite,
+  isHost,
+  passwordSet,
+  onSearch,
+  onManageInvite,
+  onManagePassword,
+}: {
+  roomId: string
+  canExport: boolean
+  canInvite: boolean
+  isHost: boolean
+  passwordSet: boolean
+  onSearch: () => void
+  onManageInvite: () => void
+  onManagePassword: () => void
+}) {
+  const { t } = useTranslation()
+  const [open, setOpen] = useState(false)
+  const ref = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+    const handler = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false)
+    }
+    document.addEventListener('mousedown', handler)
+    return () => document.removeEventListener('mousedown', handler)
+  }, [open])
+
+  const Item = ({
+    icon: Icon,
+    label,
+    onClick,
+    show,
+    children,
+  }: {
+    icon: typeof Search
+    label: string
+    onClick?: () => void
+    show?: boolean
+    children?: React.ReactNode
+  }) => {
+    if (show === false) return null
+    return (
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          onClick={() => {
+            onClick?.()
+            setOpen(false)
+          }}
+          className="flex flex-1 items-center gap-2 rounded-button px-3 py-1.5 text-left text-xs text-secondary transition-colors hover:bg-muted hover:text-content"
+        >
+          <Icon size={14} strokeWidth={1.5} className="text-tertiary" />
+          {label}
+        </button>
+        {children}
+      </div>
+    )
+  }
+
+  return (
+    <div ref={ref} className="relative shrink-0">
+      <Button
+        variant="ghost"
+        onClick={() => setOpen((v) => !v)}
+        aria-haspopup="menu"
+        aria-expanded={open}
+      >
+        <MoreHorizontal size={15} strokeWidth={1.5} />
+      </Button>
+      {open ? (
+        <div
+          role="menu"
+          className="absolute right-0 top-full z-50 mt-1 flex w-44 flex-col gap-0.5 rounded-card border border-line bg-surface p-1 shadow-card"
+        >
+          <Item icon={Search} label={t('rooms.searchOpen')} onClick={onSearch} />
+          {canExport ? (
+            <a
+              href={api.roomExportUrl(roomId, true)}
+              download
+              className="flex items-center gap-2 rounded-button px-3 py-1.5 text-xs text-secondary transition-colors hover:bg-muted hover:text-content"
+              onClick={() => setOpen(false)}
+            >
+              <Download size={14} strokeWidth={1.5} className="text-tertiary" />
+              {t('rooms.exportMinutes')}
+            </a>
+          ) : null}
+          <Item
+            icon={Search}
+            label={t('invite.title')}
+            onClick={onManageInvite}
+            show={canInvite}
+          />
+          <Item
+            icon={Lock}
+            label={passwordSet ? t('rooms.passwordChange') : t('rooms.passwordSet')}
+            onClick={onManagePassword}
+            show={isHost}
+          />
+        </div>
+      ) : null}
+    </div>
   )
 }
 

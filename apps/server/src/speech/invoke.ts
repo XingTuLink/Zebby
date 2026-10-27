@@ -72,6 +72,8 @@ interface InvokeRunState {
   maxToolCalls: number
   /** 主持人本轮点名的目标：由讨论循环串行编排，不在动作执行时直接发起 */
   pendingCallOns: Array<{ persona: PersonaRow; config: ModelConfigRow }>
+  /** 主持人本轮向真人提出的决策题：讨论循环据此暂停等真人选择 */
+  pendingAskUser: { question: string; options: string[]; multi: boolean } | null
   /** 讨论最后一轮：允许主持人放宽客观条件闸门提议收尾 */
   allowClose: boolean
 }
@@ -277,6 +279,11 @@ export class InvokeService {
   private readonly activeChainRooms = new Set<string>()
   /** 真人插话打断讨论后待重开的房间：等上一轮循环退场再起新讨论 */
   private readonly discussionRestart = new Set<string>()
+  /** 主持人 ask_user 后等待真人决策的 resolver：WS decision.submit 触发 resolve；null 表示被打断 */
+  private readonly userDecisionResolvers = new Map<
+    string,
+    (selected: string[] | null) => void
+  >()
 
   /**
    * 受理前预算预检（第一道闸）。返回触顶维度；触顶时广播 budget 事件并落审计，
@@ -480,6 +487,7 @@ export class InvokeService {
     if (this.activeChainRooms.has(room.id)) {
       // 真人插话：立刻中止当前回合与循环，等它退场后再按最新发言重开
       session.abortAll()
+      this.cancelUserDecision(room.id)
       this.discussionRestart.add(room.id)
       return 'skipped'
     }
@@ -578,6 +586,21 @@ export class InvokeService {
       const facTurn = await this.runTurn(room, facilitator, { typing: true, allowClose: lastRound })
       roundMessageIds.push(...facTurn.messageIds)
       if (facTurn.outcome === 'aborted') break
+      // 主持人 ask_user：暂停讨论等真人决策，决策落库后下一轮主持人能看到
+      if (facTurn.askUser) {
+        const sink = this.hub.sinkFor(room.id)
+        sink.emit('discussion.paused', {
+          question: facTurn.askUser.question,
+          options: facTurn.askUser.options,
+          multi: facTurn.askUser.multi,
+          askedBy: facilitator.persona.name,
+        })
+        const selected = await this.waitForUserDecision(room.id)
+        sink.emit('discussion.resumed', {})
+        if (selected === null) break // 被真人插话打断
+        // 真人决策已落库为消息，进入下一轮主持人回合
+        continue
+      }
       // 静默/失败的回合直接收场；只输出职能块没有正文时仍按点名继续
       if (facTurn.outcome !== 'spoken' && facTurn.callOns.length === 0) break
       if (this.hasDraftDecision(room)) break
@@ -668,15 +691,17 @@ export class InvokeService {
   ): Promise<{
     outcome: RunOutcome
     callOns: Array<{ persona: PersonaRow; config: ModelConfigRow }>
+    askUser: { question: string; options: string[]; multi: boolean } | null
     messageIds: string[]
   }> {
     const session = this.hub.manager.get(room.id)
     if (!session || !session.isOpen()) {
-      return { outcome: 'failed', callOns: [], messageIds: [] }
+      return { outcome: 'failed', callOns: [], askUser: null, messageIds: [] }
     }
     if (this.precheck(room) !== null) {
-      return { outcome: 'failed', callOns: [], messageIds: [] }
+      return { outcome: 'failed', callOns: [], askUser: null, messageIds: [] }
     }
+    const sink = this.hub.sinkFor(room.id)
 
     const invokeId = randomUUID()
     const controller = new AbortController()
@@ -699,11 +724,15 @@ export class InvokeService {
     })
     if (!ok) {
       this.repos.messages.finish(message.id, { status: 'aborted' })
-      return { outcome: 'aborted', callOns: [], messageIds: [] }
+      return { outcome: 'aborted', callOns: [], askUser: null, messageIds: [] }
     }
+    // 点名缓冲：先把空 streaming 消息上墙（头像+三点骨架），给真人 3 秒反应时间，
+    // 再启动模型流式输出。真人插话的 abort 会提前结束等待。
+    sink.emit('message.created', { message: toMessageDto(message) })
     if (opts.typing) {
       this.hub.sinkFor(room.id).emit('chain.typing', { personaId: target.persona.id })
     }
+    await this.waitBeforeSpeak(controller.signal)
 
     const runState = this.newRunState(room, invokeId, messageIds)
     runState.allowClose = opts.allowClose === true
@@ -716,12 +745,54 @@ export class InvokeService {
       false,
       {},
       runState,
+      true,
     ).finally(() => session.unregisterInvoke(invokeId))
 
     // 每回合收口后按阈值尝试自动压缩，长讨论才不会撑爆上下文
     await this.summarizer?.maybeAutoCompress(room)
 
-    return { outcome, callOns: runState.pendingCallOns, messageIds: runState.messageIds }
+    return { outcome, callOns: runState.pendingCallOns, askUser: runState.pendingAskUser, messageIds: runState.messageIds }
+  }
+
+  /** 点名后缓冲：头像上墙后等真人反应，abort 可提前打断。测试环境可设 ZEBBY_SPEAK_DELAY_MS=0 跳过 */
+  private waitBeforeSpeak(signal: AbortSignal): Promise<void> {
+    const delayMs = Number(process.env.ZEBBY_SPEAK_DELAY_MS ?? 3000)
+    if (delayMs <= 0 || signal.aborted) return Promise.resolve()
+    return new Promise((resolve) => {
+      const timer = setTimeout(resolve, delayMs)
+      const onAbort = (): void => {
+        clearTimeout(timer)
+        signal.removeEventListener('abort', onAbort)
+        resolve()
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+      timer.unref?.()
+    })
+  }
+
+  /** 主持人 ask_user 后挂起讨论循环，直到真人提交决策或被插话打断 */
+  private waitForUserDecision(roomId: string): Promise<string[] | null> {
+    return new Promise((resolve) => {
+      this.userDecisionResolvers.set(roomId, resolve)
+    })
+  }
+
+  /** 真人提交决策：WS decision.submit 调用，落库后唤醒讨论循环 */
+  resolveUserDecision(roomId: string, selected: string[]): void {
+    const resolve = this.userDecisionResolvers.get(roomId)
+    if (resolve) {
+      this.userDecisionResolvers.delete(roomId)
+      resolve(selected)
+    }
+  }
+
+  /** 真人插话打断：唤醒讨论循环并传 null 让其 break */
+  private cancelUserDecision(roomId: string): void {
+    const resolve = this.userDecisionResolvers.get(roomId)
+    if (resolve) {
+      this.userDecisionResolvers.delete(roomId)
+      resolve(null)
+    }
   }
 
   /** 一次受理的工具额度：房间设置优先，未配置时用缺省上限 */
@@ -734,6 +805,7 @@ export class InvokeService {
       maxToolRounds: settings.toolMaxRounds ?? MAX_TOOL_ROUNDS,
       maxToolCalls: settings.toolCallsPerRound ?? TOOL_REQUESTS_PER_ROUND,
       pendingCallOns: [],
+      pendingAskUser: null,
       allowClose: false,
     }
   }
@@ -764,6 +836,8 @@ export class InvokeService {
       toolsExhausted?: boolean
     } = {},
     runState: InvokeRunState,
+    /** runTurn 已提前 emit 过 message.created（点名缓冲），跳过首次 created 广播 */
+    preCreated = false,
   ): Promise<RunOutcome> {
     const sink = this.hub.sinkFor(room.id)
     const freeMode = room.mode === 'free'
@@ -771,7 +845,7 @@ export class InvokeService {
     // 避免两种闪烁：①整段静默/脏输出上墙后又被 removed；②流了一大段脚本
     // 残料，终审截断成半句导致气泡突然缩水。自由轨因此采用"边流边清洗、
     // 只推送清洗后的稳定前缀"；会议轨仍按原始流推送。
-    let createdEmitted = false
+    let createdEmitted = preCreated
     let displayedText = ''
     const ensureCreated = (): void => {
       if (createdEmitted) return
@@ -1006,6 +1080,10 @@ export class InvokeService {
       {
         // 点名只收集，由讨论循环在下一位开跑前串行消费
         onCallOn: (persona, config) => runState.pendingCallOns.push({ persona, config }),
+        // 主持人 ask_user：把决策题存进 runState，讨论循环据此暂停
+        onAskUser: (q) => {
+          runState.pendingAskUser = q
+        },
         allowClose: runState.allowClose,
       },
     )

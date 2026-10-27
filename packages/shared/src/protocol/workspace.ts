@@ -59,6 +59,16 @@ export const roomDocPatchRequestSchema = z
   .strict()
 export type RoomDocPatchRequest = z.infer<typeof roomDocPatchRequestSchema>
 
+/** 手写文本补充工作区：无原件，直接存为 text/plain 文档 */
+export const ROOM_DOC_TEXT_MAX = 50_000
+export const roomDocTextRequestSchema = z
+  .object({
+    title: z.string().trim().min(1).max(ROOM_DOC_TITLE_MAX),
+    text: z.string().trim().min(1).max(ROOM_DOC_TEXT_MAX),
+  })
+  .strict()
+export type RoomDocTextRequest = z.infer<typeof roomDocTextRequestSchema>
+
 /** 上传响应的载荷形态 */
 export const roomDocUploadResponseSchema = z
   .object({ doc: roomDocDtoSchema })
