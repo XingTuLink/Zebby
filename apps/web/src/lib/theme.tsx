@@ -25,9 +25,12 @@ function apply(mode: ThemeMode) {
 
 export function useThemeMode() {
   const [mode, setMode] = useState<ThemeMode>(readMode)
+  /** 当前实际是否暗色（mode=system 时跟随系统） */
+  const [isDark, setIsDark] = useState(() => resolveDark(readMode()))
 
   useEffect(() => {
     apply(mode)
+    setIsDark(resolveDark(mode))
     try {
       localStorage.setItem(STORAGE_KEY, mode)
     } catch {
@@ -35,11 +38,14 @@ export function useThemeMode() {
     }
     if (mode !== 'system') return
     const mq = window.matchMedia('(prefers-color-scheme: dark)')
-    const onChange = () => apply('system')
+    const onChange = () => {
+      apply('system')
+      setIsDark(resolveDark('system'))
+    }
     mq.addEventListener('change', onChange)
     return () => mq.removeEventListener('change', onChange)
   }, [mode])
 
   const change = useCallback((next: ThemeMode) => setMode(next), [])
-  return { mode, setMode: change }
+  return { mode, setMode: change, isDark }
 }

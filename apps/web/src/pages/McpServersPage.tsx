@@ -270,7 +270,7 @@ export function McpServersPage() {
             const busy = busyId === server.id
             return (
               <Card key={server.id} className="p-4">
-                <div className="flex items-start gap-4">
+                <div className="flex flex-wrap items-start gap-3 sm:flex-nowrap sm:gap-4">
                   <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-card bg-accent-soft text-accent">
                     {server.transport === 'stdio' ? (
                       <Terminal size={18} strokeWidth={1.5} />
@@ -280,7 +280,7 @@ export function McpServersPage() {
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="truncate font-medium">{server.name}</span>
+                      <span className="min-w-0 break-words font-medium">{server.name}</span>
                       <Badge tone="muted">
                         {server.transport === 'stdio'
                           ? t('mcp.transport.stdio')
@@ -293,7 +293,7 @@ export function McpServersPage() {
                         <Badge tone="accent">{t('mcp.secretsSaved')}</Badge>
                       ) : null}
                     </div>
-                    <div className="mt-0.5 truncate text-xs text-tertiary">
+                    <div className="mt-0.5 break-all text-xs text-tertiary">
                       {server.transport === 'stdio'
                         ? [server.command, ...server.args].filter(Boolean).join(' ')
                         : server.url}
@@ -323,7 +323,7 @@ export function McpServersPage() {
                       </div>
                     ) : null}
                   </div>
-                  <div className="flex shrink-0 items-center gap-1">
+                  <div className="flex w-full items-center gap-1 sm:w-auto sm:shrink-0">
                     <Button
                       variant="ghost"
                       onClick={() => void handleTest(server)}

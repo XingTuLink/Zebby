@@ -116,13 +116,16 @@ export function RoomHeader({
   return (
     <header className="border-b border-line px-3 py-2.5 sm:px-6 sm:py-3.5">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-2 sm:flex-nowrap sm:gap-3">
-        <Link
-          to="/"
-          className="shrink-0 rounded-button p-1.5 text-secondary transition-colors hover:bg-muted hover:text-content"
-          aria-label={t('rooms.backToList')}
-        >
-          <ArrowLeft size={18} strokeWidth={1.5} />
-        </Link>
+        {/* 访客没有返回目标（房间列表对他不可见），不给一个点了没用的箭头 */}
+        {isGuest ? null : (
+          <Link
+            to="/"
+            className="shrink-0 rounded-button p-1.5 text-secondary transition-colors hover:bg-muted hover:text-content"
+            aria-label={t('rooms.backToList')}
+          >
+            <ArrowLeft size={18} strokeWidth={1.5} />
+          </Link>
+        )}
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
             <h1 className="truncate text-[15px] sm:text-[16px]">{title}</h1>

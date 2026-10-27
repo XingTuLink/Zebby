@@ -128,12 +128,13 @@ export function ModelsPage() {
             const testing = testingId === m.id
             return (
               <Card key={m.id} className="p-4">
-                <div className="flex items-center gap-4">
-                  <div className="flex h-10 w-10 items-center justify-center rounded-card bg-accent-soft text-accent">
+                {/* 窄屏：信息在上、操作在下；宽屏回到一行 */}
+                <div className="flex flex-wrap items-start gap-3 sm:flex-nowrap sm:items-center sm:gap-4">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-card bg-accent-soft text-accent">
                     <Cpu size={18} strokeWidth={1.5} />
                   </div>
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="truncate font-medium">{m.name}</span>
                       {m.isDefault ? (
                         <Badge tone="accent">
@@ -152,18 +153,19 @@ export function ModelsPage() {
                           : t('models.protocolOpenai')}
                       </Badge>
                     </div>
-                    <div className="mt-0.5 truncate text-xs text-tertiary">
+                    <div className="mt-0.5 break-all text-xs text-tertiary">
                       {m.baseUrl} · {m.modelName} · ¥{m.priceInputPerMtok}/
                       {m.priceOutputPerMtok}
                     </div>
                   </div>
-                  <div className="flex shrink-0 items-center gap-1.5">
+                  <div className="flex w-full items-center gap-1.5 sm:w-auto sm:shrink-0">
                     {!m.isDefault ? (
                       <Button
                         variant="secondary"
                         onClick={() => setDefault.mutate(m.id)}
                         disabled={setDefault.isPending}
                         title={t('models.setDefaultHint')}
+                        className="whitespace-nowrap"
                       >
                         <Star size={14} strokeWidth={1.5} />
                         {t('models.setDefault')}
@@ -172,13 +174,14 @@ export function ModelsPage() {
                     <Button
                       variant="secondary"
                       onClick={() => void handleTest(m)}
+                      className="whitespace-nowrap"
                     >
                       {testing ? <Spinner /> : null}
                       {t('models.test')}
                     </Button>
                     <Button
                       variant="ghost"
-                      className="px-2"
+                      className="ml-auto shrink-0 px-2 sm:ml-0"
                       onClick={() => setEditing(m)}
                       aria-label={t('common.edit')}
                     >
@@ -186,7 +189,7 @@ export function ModelsPage() {
                     </Button>
                     <Button
                       variant="ghost"
-                      className="px-2 text-danger hover:text-danger"
+                      className="shrink-0 px-2 text-danger hover:text-danger"
                       onClick={() => void handleDelete(m)}
                       aria-label={t('common.delete')}
                     >
@@ -609,15 +612,15 @@ function EmbeddingSection() {
 
   return (
     <section className="mt-8">
-      <div className="mb-3 flex items-start justify-between gap-4">
-        <div>
+      <div className="mb-3 flex flex-wrap items-start justify-between gap-4">
+        <div className="min-w-0 flex-1">
           <h2 className="flex items-center gap-2 text-sm font-semibold">
             <Database size={15} strokeWidth={1.5} />
             {t('embedding.title')}
           </h2>
           <p className="mt-1 text-xs text-tertiary">{t('embedding.subtitle')}</p>
         </div>
-        <Button variant="secondary" onClick={() => setCreating(true)}>
+        <Button variant="secondary" onClick={() => setCreating(true)} className="shrink-0 whitespace-nowrap">
           <Plus size={15} strokeWidth={1.5} />
           {t('embedding.add')}
         </Button>
@@ -638,12 +641,12 @@ function EmbeddingSection() {
             const testing = testingId === item.id
             return (
               <Card key={item.id} className="p-4">
-                <div className="flex items-center gap-4">
-                  <div className="flex h-10 w-10 items-center justify-center rounded-card bg-accent-soft text-accent">
+                <div className="flex flex-wrap items-start gap-3 sm:flex-nowrap sm:items-center sm:gap-4">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-card bg-accent-soft text-accent">
                     <Database size={18} strokeWidth={1.5} />
                   </div>
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="truncate font-medium">{item.name}</span>
                       {item.enabled ? (
                         <Badge tone="accent">{t('embedding.enabledBadge')}</Badge>
@@ -656,28 +659,33 @@ function EmbeddingSection() {
                           : t('models.protocolOpenai')}
                       </Badge>
                     </div>
-                    <div className="mt-0.5 truncate text-xs text-tertiary">
+                    <div className="mt-0.5 break-all text-xs text-tertiary">
                       {item.baseUrl} · {item.modelName}
                       {item.dims > 0 ? ` · ${t('embedding.dims')} ${item.dims}` : ''}
                     </div>
                   </div>
-                  <div className="flex shrink-0 items-center gap-1.5">
+                  <div className="flex w-full items-center gap-1.5 sm:w-auto sm:shrink-0">
                     {!item.enabled ? (
                       <Button
                         variant="secondary"
                         onClick={() => enable.mutate(item.id)}
                         disabled={enable.isPending}
+                        className="whitespace-nowrap"
                       >
                         {t('embedding.enable')}
                       </Button>
                     ) : null}
-                    <Button variant="secondary" onClick={() => void handleTest(item)}>
+                    <Button
+                      variant="secondary"
+                      onClick={() => void handleTest(item)}
+                      className="whitespace-nowrap"
+                    >
                       {testing ? <Spinner /> : null}
                       {t('models.test')}
                     </Button>
                     <Button
                       variant="ghost"
-                      className="px-2"
+                      className="ml-auto shrink-0 px-2 sm:ml-0"
                       onClick={() => setEditing(item)}
                       aria-label={t('common.edit')}
                     >
@@ -685,7 +693,7 @@ function EmbeddingSection() {
                     </Button>
                     <Button
                       variant="ghost"
-                      className="px-2 text-danger hover:text-danger"
+                      className="shrink-0 px-2 text-danger hover:text-danger"
                       onClick={() => void handleDelete(item)}
                       aria-label={t('common.delete')}
                     >

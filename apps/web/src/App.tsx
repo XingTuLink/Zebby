@@ -73,7 +73,7 @@ function readCollapsed(): boolean {
 
 export function App() {
   const { t, i18n } = useTranslation()
-  const { mode, setMode } = useThemeMode()
+  const { mode, setMode, isDark } = useThemeMode()
   const queryClient = useQueryClient()
   const { data: auth } = useAuthStatus()
   const [collapsed, setCollapsed] = useState(readCollapsed)
@@ -146,9 +146,8 @@ export function App() {
       >
         <div
           className={cn(
-            'flex items-center pb-5',
+            'flex items-center pb-5 max-md:hidden',
             collapsed ? 'justify-center px-0' : 'justify-between px-2',
-            'max-md:justify-center max-md:px-0',
           )}
         >
           {collapsed ? null : (
@@ -331,48 +330,17 @@ export function App() {
           </div>
         )}
 
-        {/* 窄屏（侧栏退化为图标轨）：底部只留语言与主题的紧凑控件；手动收起即整块隐藏 */}
-        <div
-          className={cn(
-            'mt-auto hidden flex-col gap-2 px-0.5 pt-3',
-            collapsed ? null : 'max-md:flex',
-          )}
-        >
-          <Select
-            aria-label={t('prefs.language')}
-            value={i18n.language}
-            onChange={(e) => void i18n.changeLanguage(e.target.value)}
-            className="py-1 text-[12px]"
+        {/* 窄屏（侧栏退化为图标轨）：底部只留一个明暗切换按钮，图标显示当前模式 */}
+        <div className="mt-auto flex justify-center pb-1 pt-3 md:hidden">
+          <button
+            type="button"
+            onClick={() => setMode(isDark ? 'light' : 'dark')}
+            title={isDark ? t('prefs.themeDark') : t('prefs.themeLight')}
+            aria-label={isDark ? t('prefs.themeDark') : t('prefs.themeLight')}
+            className="flex h-9 w-9 items-center justify-center rounded-full text-tertiary transition-colors duration-[180ms] hover:bg-muted hover:text-content"
           >
-            {LANGS.map((l) => (
-              <option key={l} value={l}>
-                {LANG_LABELS[l]}
-              </option>
-            ))}
-          </Select>
-          <div role="radiogroup" className="flex justify-between gap-0.5">
-            {THEME_MODES.map((m) => {
-              const Icon = m === 'system' ? Monitor : m === 'light' ? Sun : Moon
-              return (
-                <button
-                  key={m}
-                  type="button"
-                  role="radio"
-                  aria-checked={mode === m}
-                  title={t(`prefs.theme${m === 'system' ? 'System' : m === 'light' ? 'Light' : 'Dark'}`)}
-                  onClick={() => setMode(m)}
-                  className={cn(
-                    'flex flex-1 items-center justify-center rounded-button py-1.5 transition-colors duration-[180ms]',
-                    mode === m
-                      ? 'bg-accent-soft text-accent'
-                      : 'text-tertiary hover:bg-muted hover:text-content',
-                  )}
-                >
-                  <Icon size={15} strokeWidth={1.5} />
-                </button>
-              )
-            })}
-          </div>
+            {isDark ? <Moon size={17} strokeWidth={1.5} /> : <Sun size={17} strokeWidth={1.5} />}
+          </button>
         </div>
 
         {/* 开发方署名：随侧栏展开常驻底部，窄屏与收起态隐藏以免挤压图标轨 */}
