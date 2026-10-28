@@ -27,11 +27,21 @@ RUN pnpm build && pnpm build:exe:linux
 # ---------- 运行阶段：只放二进制、前端产物与迁移 ----------
 FROM debian:bookworm-slim AS runtime
 
-# 语音识别要用 ffmpeg 把浏览器录音（webm/mp4/ogg）转成厂商要求的 mp3/wav。
-# 用 debian 官方源而不是第三方镜像，减少构建期的不确定性。
-RUN apt-get update \
- && apt-get install -y --no-install-recommends ffmpeg \
- && rm -rf /var/lib/apt/lists/*
+# ffmpeg 用于语音识别转码（浏览器 webm/mp4/ogg → 厂商要求的 mp3/wav）。
+# 默认**不**装进镜像，原因有两个：
+#   1) Debian 源在国内常因签名/代理问题装不上，会把整个构建卡死；
+#   2) 它会让镜像多出约 100MB。
+# 需要转码时二选一：
+#   A) 构建时装入：docker compose build --build-arg INSTALL_FFMPEG=1
+#   B) 用宿主机的静态 ffmpeg 挂进容器（国内推荐，见 docker-compose.yml 注释）：
+#      - /path/to/ffmpeg:/usr/local/bin/ffmpeg:ro
+#   /usr/local/bin 在 PATH 里，挂进去就能直接被调用。
+ARG INSTALL_FFMPEG=0
+RUN if [ "$INSTALL_FFMPEG" = "1" ]; then \
+      apt-get update \
+      && apt-get install -y --no-install-recommends ffmpeg \
+      && rm -rf /var/lib/apt/lists/*; \
+    fi
 
 # 基础镜像已含 glibc、libstdc++6、bash；CA 证书与时区数据从 Bun 镜像按数据拷贝，
 # 避免构建期依赖系统包源
