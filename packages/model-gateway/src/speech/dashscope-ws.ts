@@ -6,6 +6,8 @@ import {
   type SpeechConnection,
   type SynthesizeRequest,
   type SynthesizeResult,
+  type SynthesizeStreamHandlers,
+  type SynthesizeStreamResult,
 } from './types.js'
 
 /**
@@ -46,25 +48,34 @@ export interface DashscopeWsOptions {
   sampleRate?: number
 }
 
-async function synthesizeWs(
+/**
+ * 核心：跑一次 WS 合成，音频帧一到就交给 handlers.onChunk。
+ * 不攒整段音频，调用方自己决定是落盘还是直接推给浏览器。
+ */
+async function runSynthesize(
   conn: SpeechConnection,
   req: SynthesizeRequest,
   opts: { timeoutMs?: number } = {},
-): Promise<SynthesizeResult> {
+  handlers?: SynthesizeStreamHandlers,
+): Promise<{ mime: string; usage?: { characters?: number }; byteLength: number }> {
   const url = resolveDashscopeWsUrl(conn.baseUrl)
   const timeoutMs = opts.timeoutMs ?? DEFAULT_AUDIO_TIMEOUT_MS
   const format = req.format ?? 'mp3'
   const wsOptions = (conn.options ?? {}) as DashscopeWsOptions
   const taskId = crypto.randomUUID()
 
-  return await new Promise<SynthesizeResult>((resolve, reject) => {
-    const chunks: Uint8Array[] = []
+  return await new Promise<{ mime: string; usage?: { characters?: number }; byteLength: number }>(
+    (resolve, reject) => {
+    let byteLength = 0
     let usage: { characters?: number } | undefined
     let settled = false
     let timer: ReturnType<typeof setTimeout> | null = null
     let ws: WebSocket
 
-    const finish = (err?: Error, value?: SynthesizeResult) => {
+    const finish = (
+      err?: Error,
+      value?: { mime: string; usage?: { characters?: number }; byteLength: number },
+    ) => {
       if (settled) return
       settled = true
       if (timer) clearTimeout(timer)
@@ -88,6 +99,13 @@ async function synthesizeWs(
       () => finish(new GatewayError('model.timeout', 'ws tts timed out')),
       timeoutMs,
     )
+
+    // 客户端断开（关页面 / 切歌）时立刻中止上游，避免白烧额度
+    if (handlers?.signal) {
+      const abort = () => finish(new GatewayError('model.aborted', 'aborted by client'))
+      if (handlers.signal.aborted) abort()
+      else handlers.signal.addEventListener('abort', abort, { once: true })
+    }
 
     ws.onopen = () => {
       send({
@@ -136,12 +154,11 @@ async function synthesizeWs(
         if (event === 'task-finished') {
           const characters = msg.payload?.usage?.characters
           if (typeof characters === 'number') usage = { characters }
-          const bytes = concatBytes(chunks)
-          if (bytes.byteLength === 0) {
+          if (byteLength === 0) {
             finish(new GatewayError('model.bad_response', 'ws tts returned no audio'))
             return
           }
-          finish(undefined, { bytes, mime: mimeOf(format), usage })
+          finish(undefined, { mime: mimeOf(format), usage, byteLength })
           return
         }
         if (event === 'task-failed') {
@@ -153,18 +170,16 @@ async function synthesizeWs(
         return
       }
 
-      // 二进制帧 = 音频分片
-      if (data instanceof ArrayBuffer) {
-        chunks.push(new Uint8Array(data))
-        return
+      // 二进制帧 = 音频分片：立刻交出去，不再攒在内存里
+      let chunk: Uint8Array | null = null
+      if (data instanceof ArrayBuffer) chunk = new Uint8Array(data)
+      else if (data instanceof Uint8Array) chunk = data
+      else if (typeof Blob !== 'undefined' && data instanceof Blob) {
+        chunk = new Uint8Array(await data.arrayBuffer())
       }
-      if (data instanceof Uint8Array) {
-        chunks.push(data)
-        return
-      }
-      if (typeof Blob !== 'undefined' && data instanceof Blob) {
-        chunks.push(new Uint8Array(await data.arrayBuffer()))
-      }
+      if (!chunk) return
+      byteLength += chunk.byteLength
+      handlers?.onChunk?.(chunk)
     }
 
     ws.onmessage = (ev) => {
@@ -183,12 +198,37 @@ async function synthesizeWs(
   })
 }
 
+/** 一次性合成：累积所有分片后返回，供探活与非流式调用方使用 */
+async function synthesizeWs(
+  conn: SpeechConnection,
+  req: SynthesizeRequest,
+  opts: { timeoutMs?: number } = {},
+): Promise<SynthesizeResult> {
+  const chunks: Uint8Array[] = []
+  const out = await runSynthesize(conn, req, opts, {
+    onChunk: (chunk) => chunks.push(chunk),
+  })
+  return { bytes: concatBytes(chunks), mime: out.mime, usage: out.usage }
+}
+
+/** 流式合成：来一帧发一帧，返回时音频已全部发出 */
+async function synthesizeStreamWs(
+  conn: SpeechConnection,
+  req: SynthesizeRequest,
+  handlers: SynthesizeStreamHandlers,
+  opts: { timeoutMs?: number } = {},
+): Promise<SynthesizeStreamResult> {
+  const out = await runSynthesize(conn, req, opts, handlers)
+  return { mime: out.mime, usage: out.usage }
+}
+
 export const dashscopeWsAdapter: SpeechAdapter = {
   id: 'dashscope_ws',
   label: '千问（WebSocket）',
   supports: ['tts'],
 
   synthesize: synthesizeWs,
+  synthesizeStream: synthesizeStreamWs,
 
   async transcribe() {
     throw new GatewayError(

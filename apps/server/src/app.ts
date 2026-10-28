@@ -92,6 +92,7 @@ import {
   probeEmbedding,
   probeSpeech,
   speak,
+  speakStream,
   transcribeAudio,
   GatewayError,
   type SecretCipher,
@@ -2081,6 +2082,93 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     const path = saveMediaFile(mediaDir, room.id, asset.id, out.bytes, 'mp3')
     repos.fileAssets.updatePath(asset.id, path)
     return c.json({ assetId: asset.id, mime: out.mime, size: out.bytes.length }, 201)
+  })
+
+  // 朗读一条消息（流式）：边合成边推给浏览器，<audio> 收到第一段就能出声。
+  // 长文本不必等整段合成完，首字延迟从十几秒降到 1~2 秒。
+  app.get('/api/rooms/:id/messages/:messageId/speech/stream', async (c) => {
+    const room = requireRoom(c.req.param('id'))
+    // 在席者都能听（含访客），与发言用同一套身份判定
+    resolveRoomActor(repos, room, c)
+    const tts = repos.modelConfigs.getDefault(DEFAULT_WORKSPACE_ID, 'tts')
+    if (!tts) return errorEnvelope(c, 409, 'tts_not_configured', 'error.badRequest')
+    const message = repos.messages.get(c.req.param('messageId'))
+    if (!message || message.roomId !== room.id) {
+      return errorEnvelope(c, 404, 'not_found', 'error.notFound')
+    }
+    let text = ''
+    try {
+      const payload = JSON.parse(message.payloadJson) as { text?: unknown }
+      if (typeof payload.text === 'string') text = payload.text.trim()
+    } catch {
+      text = ''
+    }
+    if (!text) return errorEnvelope(c, 400, 'bad_request', 'error.badRequest')
+
+    let conn
+    try {
+      conn = toSpeechConnection(tts, cipher)
+    } catch {
+      return errorEnvelope(c, 500, 'key_unseal_failed', 'model.keyUnsealFailed')
+    }
+    const personaVoiceId = message.personaId
+      ? (repos.personas.get(message.personaId)?.voiceId ?? null)
+      : null
+    const voice = pickVoice(conn.options, personaVoiceId)
+    if (!voice) return errorEnvelope(c, 409, 'tts_voice_missing', 'error.badRequest')
+
+    const input = text.slice(0, maxSpeechChars(conn.options))
+    const rawFormat = conn.options?.format
+    const format = rawFormat === 'wav' || rawFormat === 'opus' ? rawFormat : 'mp3'
+    const mime = format === 'wav' ? 'audio/wav' : format === 'opus' ? 'audio/ogg' : 'audio/mpeg'
+    const encoder = new TextEncoder()
+    const abort = new AbortController()
+    // 用户关页面 / 切换到别的消息时立刻停掉上游合成，别白烧额度
+    c.req.raw.signal.addEventListener('abort', () => abort.abort(), { once: true })
+
+    const stream = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        let sent = false
+        try {
+          await speakStream(
+            conn,
+            { text: input, voice, format },
+            {
+              signal: abort.signal,
+              onChunk: (chunk: Uint8Array) => {
+                if (abort.signal.aborted) return
+                sent = true
+                controller.enqueue(chunk)
+              },
+            },
+          )
+        } catch (err) {
+          const key = err instanceof GatewayError ? err.errorKey : 'model.upstream_error'
+          // 一个音频都没发出：把错误写成 JSON，前端收到播放失败后会再拉一次取原因
+          if (!sent) {
+            controller.enqueue(encoder.encode(JSON.stringify({ error: { messageKey: key } })))
+          }
+        } finally {
+          try {
+            controller.close()
+          } catch {
+            // 客户端已断开
+          }
+        }
+      },
+      cancel() {
+        abort.abort()
+      },
+    })
+
+    return new Response(stream, {
+      headers: {
+        'content-type': mime,
+        'cache-control': 'no-store',
+        // 关掉反向代理的缓冲，否则流式会被中间层攒成一次性响应
+        'x-accel-buffering': 'no',
+      },
+    })
   })
 
   // ------------------------------- 房间工作区 -------------------------------

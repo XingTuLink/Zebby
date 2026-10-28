@@ -54,6 +54,7 @@ export type {
 
 export {
   speak,
+  speakStream,
   transcribeAudio,
   probeSpeech,
   listSpeechAdapters,
@@ -71,6 +72,8 @@ export type {
   SpeechCapability,
   SpeechConnection,
   SpeechRuntimeOptions,
+  SynthesizeStreamHandlers,
+  SynthesizeStreamResult,
   SynthesizeRequest,
   SynthesizeResult,
   TranscribeRequest,

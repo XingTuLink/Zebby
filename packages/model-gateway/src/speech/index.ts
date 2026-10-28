@@ -8,6 +8,8 @@ import type {
   SpeechCapability,
   SpeechConnection,
   SpeechRuntimeOptions,
+  SynthesizeStreamHandlers,
+  SynthesizeStreamResult,
   SynthesizeRequest,
   SynthesizeResult,
   TranscribeRequest,
@@ -67,6 +69,29 @@ export async function speak(
   return adapter.synthesize(conn, req, opts)
 }
 
+/**
+ * 流式合成：适配器支持就边收边发（首字延迟降到 1~2 秒），
+ * 否则回退成「一次性合成后交出去一片」，行为与 speak 等价。
+ */
+export async function speakStream(
+  conn: SpeechConnection,
+  req: SynthesizeRequest,
+  handlers: SynthesizeStreamHandlers,
+  opts: SpeechRuntimeOptions = {},
+): Promise<SynthesizeStreamResult & { streamed: boolean }> {
+  const adapter = requireAdapter(conn, 'tts')
+  if (adapter.synthesizeStream) {
+    const out = await adapter.synthesizeStream(conn, req, handlers, opts)
+    return { ...out, streamed: true }
+  }
+  if (!adapter.synthesize) {
+    throw new GatewayError('model.config_invalid', `${adapter.label} 没有实现语音合成`)
+  }
+  const out = await adapter.synthesize(conn, req, opts)
+  handlers.onChunk(out.bytes)
+  return { mime: out.mime, usage: out.usage, streamed: false }
+}
+
 /** 把一段音频转成文本 */
 export async function transcribeAudio(
   conn: SpeechConnection,
@@ -117,6 +142,8 @@ export type {
   SpeechCapability,
   SpeechConnection,
   SpeechRuntimeOptions,
+  SynthesizeStreamHandlers,
+  SynthesizeStreamResult,
   SynthesizeRequest,
   SynthesizeResult,
   TranscribeRequest,

@@ -605,7 +605,10 @@ export const api = {
     }
     return await res.blob()
   },
-  /** 朗读一条消息：返回已落盘的派生音频资产 id */
+  /** 朗读一条消息（流式）：可直接作为 <audio src>，边合成边播 */
+  speechStreamUrl: (roomId: string, messageId: string) =>
+    `/api/rooms/${roomId}/messages/${messageId}/speech/stream`,
+  /** 朗读一条消息：返回已落盘的派生音频资产 id（非流式，保留给后台任务用） */
   speakMessage: (roomId: string, messageId: string) =>
     request<{ assetId: string; mime: string; size: number }>(
       `/api/rooms/${roomId}/messages/${messageId}/speech`,

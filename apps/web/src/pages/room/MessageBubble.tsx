@@ -127,31 +127,50 @@ export function MessageBubble({
   const speakableText = 'text' in message.payload ? message.payload.text.trim() : ''
   const canSpeak = message.senderKind === 'persona' && speakableText.length > 0
   const [speaking, setSpeaking] = useState(false)
+  const [speakError, setSpeakError] = useState<string | null>(null)
   const speechRef = useRef<HTMLAudioElement | null>(null)
 
-  /** 朗读：首次点击合成并播放，播放中再点击则停止 */
+  /**
+   * 朗读：直接播流式地址，服务端边合成边推，收到第一段就开始出声。
+   * 播放中再点击则停止（同时会中止上游合成，不白烧额度）。
+   */
   async function handleSpeak() {
     if (speechRef.current) {
-      speechRef.current.pause()
+      const current = speechRef.current
       speechRef.current = null
+      current.onended = null
+      current.onerror = null
+      current.pause()
+      current.src = ''
       setSpeaking(false)
       return
     }
     setSpeaking(true)
+    setSpeakError(null)
+    const url = api.speechStreamUrl(message.roomId, message.id)
+    const audio = new Audio(url)
+    audio.preload = 'auto'
+    speechRef.current = audio
+    audio.onended = () => {
+      speechRef.current = null
+      setSpeaking(false)
+    }
+    audio.onerror = () => {
+      speechRef.current = null
+      setSpeaking(false)
+      // 流式响应状态码恒为 200，播放失败只能靠再拉一次拿服务端的 messageKey
+      void fetch(url, { credentials: 'same-origin' })
+        .then((res) => res.json())
+        .then((body: unknown) => {
+          const key = (body as { error?: { messageKey?: string } } | null)?.error?.messageKey
+          setSpeakError(key ?? 'model.upstream_error')
+        })
+        .catch(() => setSpeakError('model.upstream_error'))
+    }
     try {
-      const out = await api.speakMessage(message.roomId, message.id)
-      const audio = new Audio(`/api/assets/${out.assetId}`)
-      speechRef.current = audio
-      audio.onended = () => {
-        speechRef.current = null
-        setSpeaking(false)
-      }
-      audio.onerror = () => {
-        speechRef.current = null
-        setSpeaking(false)
-      }
       await audio.play()
     } catch {
+      speechRef.current = null
       setSpeaking(false)
     }
   }
@@ -379,6 +398,9 @@ export function MessageBubble({
                 {speaking ? <Loader2 size={12} className="animate-spin" /> : <Volume2 size={12} />}
                 {speaking ? t('room.stopSpeaking') : t('room.speak')}
               </button>
+              {speakError ? (
+                <span className="text-[11px] text-danger">{t(speakError)}</span>
+              ) : null}
             </div>
           ) : null}
           {(message.payload.type === 'text' || message.payload.type === 'image') &&

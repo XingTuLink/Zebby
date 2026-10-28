@@ -43,6 +43,18 @@ export interface SynthesizeResult {
   usage?: { characters?: number }
 }
 
+/** 流式合成的回调：每收到一段音频就交出去，调用方负责立即写入响应流 */
+export interface SynthesizeStreamHandlers {
+  onChunk: (chunk: Uint8Array) => void
+  /** 客户端断开时触发，适配器应尽快中止上游，避免白烧额度 */
+  signal?: AbortSignal
+}
+
+export interface SynthesizeStreamResult {
+  mime: string
+  usage?: { characters?: number }
+}
+
 export interface TranscribeRequest {
   bytes: Uint8Array
   filename: string
@@ -74,6 +86,16 @@ export interface SpeechAdapter {
     req: SynthesizeRequest,
     opts?: SpeechRuntimeOptions,
   ): Promise<SynthesizeResult>
+  /**
+   * 流式合成：边收边回调，Promise 结束时表示音频已全部发出。
+   * 未实现该方法的适配器由调用方回退到 synthesize（一次性拿到全部再发一片）。
+   */
+  synthesizeStream?(
+    conn: SpeechConnection,
+    req: SynthesizeRequest,
+    handlers: SynthesizeStreamHandlers,
+    opts?: SpeechRuntimeOptions,
+  ): Promise<SynthesizeStreamResult>
   transcribe?(
     conn: SpeechConnection,
     req: TranscribeRequest,
