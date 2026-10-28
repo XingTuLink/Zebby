@@ -1962,7 +1962,13 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
   // 语音上传：仅登录账号；只按魔数判定容器，扩展名与客户端 content-type 不作为依据
   app.post('/api/rooms/:id/media', async (c) => {
     const room = requireRoom(c.req.param('id'))
-    requireAccountUser(c)
+    if (room.status !== 'open') {
+      throw new ResponseError(409, 'room_not_open', 'room.notOpen')
+    }
+    // 在席者（房主 / 成员 / 访客）都能发语音。
+    // 访客扫码进场后只能打字、不能说话，等于把最自然的输入方式关掉；
+    // 这里与发言接口保持同一套身份判定，不再要求登录账号。
+    resolveRoomActor(repos, room, c)
     let form: FormData
     try {
       form = await c.req.formData()
