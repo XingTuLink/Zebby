@@ -3034,22 +3034,62 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     } catch {
       return errorEnvelope(c, 404, 'not_found', 'error.notFound')
     }
-    // kind 形如 avatar/png、image/jpeg、image/webp、image/gif
-    const kindMatch = asset.kind.match(/\/(png|jpeg|jpg|webp|gif)$/i)
-    const ext = kindMatch?.[1]?.toLowerCase().replace('jpg', 'jpeg') ?? 'jpeg'
+    // 扩展名以落盘路径为准：kind 只记大类（image / audio），分不出容器格式。
+    // 语音可能是 webm / ogg / mp4 / mp3 / wav，MIME 报错会让手机浏览器直接拒播
+    // （桌面浏览器会猜内容，所以这个 bug 只在移动端暴露）。
+    const ext = asset.path.split('.').pop()?.toLowerCase() ?? ''
     const mimeMap: Record<string, string> = {
       png: 'image/png',
+      jpg: 'image/jpeg',
       jpeg: 'image/jpeg',
       webp: 'image/webp',
       gif: 'image/gif',
+      mp3: 'audio/mpeg',
+      wav: 'audio/wav',
+      ogg: 'audio/ogg',
+      opus: 'audio/ogg',
+      webm: 'audio/webm',
+      m4a: 'audio/mp4',
+      mp4: 'audio/mp4',
+      aac: 'audio/aac',
+      pdf: 'application/pdf',
     }
     const mime = mimeMap[ext] ?? 'application/octet-stream'
+
+    // iOS Safari 与微信内置浏览器必须先发 Range 探测请求、拿到 206 才肯播；
+    // 只回 200 全量会表现为「点了没反应」，进度条拖动也会失效。
+    const total = bytes.length
+    const baseHeaders: Record<string, string> = {
+      'content-type': mime,
+      'accept-ranges': 'bytes',
+      'cache-control': 'private, max-age=31536000, immutable',
+    }
+    const rangeHeader = c.req.header('range')
+    if (rangeHeader) {
+      const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim())
+      if (match) {
+        const start = match[1] ? Number(match[1]) : 0
+        const end = match[2] ? Math.min(Number(match[2]), total - 1) : total - 1
+        if (Number.isFinite(start) && start <= end && start < total) {
+          const slice = bytes.subarray(start, end + 1)
+          return new Response(new Uint8Array(slice), {
+            status: 206,
+            headers: {
+              ...baseHeaders,
+              'content-range': `bytes ${start}-${end}/${total}`,
+              'content-length': String(slice.length),
+            },
+          })
+        }
+      }
+      return new Response(null, {
+        status: 416,
+        headers: { ...baseHeaders, 'content-range': `bytes */${total}` },
+      })
+    }
     return new Response(new Uint8Array(bytes), {
       status: 200,
-      headers: {
-        'content-type': mime,
-        'cache-control': 'private, max-age=31536000, immutable',
-      },
+      headers: { ...baseHeaders, 'content-length': String(total) },
     })
   })
 
