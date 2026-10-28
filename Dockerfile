@@ -27,6 +27,12 @@ RUN pnpm build && pnpm build:exe:linux
 # ---------- 运行阶段：只放二进制、前端产物与迁移 ----------
 FROM debian:bookworm-slim AS runtime
 
+# 语音识别要用 ffmpeg 把浏览器录音（webm/mp4/ogg）转成厂商要求的 mp3/wav。
+# 用 debian 官方源而不是第三方镜像，减少构建期的不确定性。
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ffmpeg \
+ && rm -rf /var/lib/apt/lists/*
+
 # 基础镜像已含 glibc、libstdc++6、bash；CA 证书与时区数据从 Bun 镜像按数据拷贝，
 # 避免构建期依赖系统包源
 COPY --from=oven/bun:1.4.2 /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt

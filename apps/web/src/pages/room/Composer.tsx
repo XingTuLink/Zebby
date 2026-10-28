@@ -495,7 +495,9 @@ export function Composer({
             </div>
           ) : null}
           {/* 一整条胶囊：图标、输入框、发送都在这条里，不再各占一个方块 */}
-          <div className="flex items-end gap-1.5 rounded-[22px] border border-line bg-surface py-1.5 pl-1.5 pr-1.5 transition-colors duration-[180ms] focus-within:border-accent/60">
+          <div className="flex items-center gap-1 rounded-[22px] border border-line bg-surface py-1.5 pl-2 pr-1.5 transition-colors duration-[180ms] focus-within:border-accent/60">
+            {/* 左侧工具聚成一簇：跟输入框垂直居中，间距一致，不再各占一个方块 */}
+            <div className="flex shrink-0 items-center gap-0.5">
             {canAttach && !isClosed ? (
               <Button
                 variant="ghost"
@@ -503,12 +505,12 @@ export function Composer({
                 onClick={() => fileInputRef.current?.click()}
                 title="选择文件或图片"
                 aria-label="选择文件或图片"
-                className="h-9 w-9 shrink-0 rounded-full !px-0 text-tertiary"
+                className="h-8 w-8 shrink-0 rounded-full !px-0 text-secondary transition-colors hover:bg-muted hover:text-accent"
               >
                 {attaching || imageUploading ? (
-                  <Loader2 size={17} strokeWidth={1.6} className="animate-spin" />
+                  <Loader2 size={16} strokeWidth={1.7} className="animate-spin" />
                 ) : (
-                  <Paperclip size={17} strokeWidth={1.6} />
+                  <Paperclip size={16} strokeWidth={1.7} />
                 )}
               </Button>
             ) : null}
@@ -519,24 +521,27 @@ export function Composer({
                 aria-label={recording ? t('rooms.voiceStop') : t('rooms.voiceStart')}
                 onClick={() => void toggleRecord()}
                 className={cn(
-                  'h-9 w-9 shrink-0 rounded-full !px-0',
-                  recording ? 'animate-pulse bg-danger-soft text-danger' : 'text-tertiary',
+                  'h-8 w-8 shrink-0 rounded-full !px-0 transition-colors',
+                  recording
+                    ? 'animate-pulse bg-danger-soft text-danger'
+                    : 'text-secondary hover:bg-muted hover:text-accent',
                 )}
               >
                 {recording ? (
-                  <Square size={15} strokeWidth={1.6} />
+                  <Square size={14} strokeWidth={1.7} />
                 ) : (
-                  <Mic size={17} strokeWidth={1.6} />
+                  <Mic size={16} strokeWidth={1.7} />
                 )}
               </Button>
             ) : null}
+            </div>
             <TextArea
               ref={textareaRef}
               value={draft}
               rows={2}
               disabled={isClosed}
               // 小屏用 16px 避免 iOS 聚焦时自动放大
-              className="flex-1 resize-none border-0 bg-transparent px-1 py-1.5 text-[16px] leading-relaxed shadow-none focus:border-0 focus:shadow-none sm:text-[14px]"
+              className="flex-1 resize-none border-0 bg-transparent px-2 py-1.5 text-[16px] leading-relaxed shadow-none focus:border-0 focus:shadow-none sm:text-[14px]"
               placeholder={wide ? t('rooms.composerPlaceholder') : t('rooms.composerPlaceholderMobile')}
               onChange={(e) => {
                 onDraftChange(e.target.value)
@@ -593,7 +598,7 @@ export function Composer({
                 onClick={onComment}
                 title={t('rooms.addComment')}
                 aria-label={t('rooms.addComment')}
-                className="h-9 w-9 shrink-0 rounded-full !px-0 text-tertiary"
+                className="h-8 w-8 shrink-0 rounded-full !px-0 text-secondary transition-colors hover:bg-muted hover:text-accent"
               >
                 <MessageSquarePlus size={17} strokeWidth={1.6} />
               </Button>
@@ -605,7 +610,7 @@ export function Composer({
                 aria-pressed={myHandRaised}
                 title={myHandRaised ? t('rooms.lowerHand') : t('rooms.raiseHand')}
                 aria-label={myHandRaised ? t('rooms.lowerHand') : t('rooms.raiseHand')}
-                className="h-9 w-9 shrink-0 rounded-full !px-0"
+                className="h-8 w-8 shrink-0 rounded-full !px-0"
               >
                 <Hand size={17} strokeWidth={1.6} />
               </Button>
@@ -614,7 +619,7 @@ export function Composer({
               onClick={submit}
               disabled={isClosed || draft.trim().length === 0}
               aria-label={t('rooms.send')}
-              className="h-9 w-9 shrink-0 rounded-full !px-0"
+              className="ml-0.5 h-9 w-9 shrink-0 rounded-full !px-0"
             >
               <SendHorizontal size={17} strokeWidth={1.5} />
             </Button>
