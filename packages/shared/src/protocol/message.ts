@@ -15,6 +15,31 @@ export const HISTORY_LIMIT_MAX = 100
 
 /* --------------------------------- 载荷 --------------------------------- */
 
+/** 一条消息最多带几个媒体附件（成本与上下文预算） */
+export const MESSAGE_ATTACHMENTS_MAX = 4
+
+/** 媒体附件的种类：语音、视频、工作区文档 */
+export const mediaKindSchema = z.enum(['audio', 'video', 'doc'])
+export type MediaKind = z.infer<typeof mediaKindSchema>
+
+/**
+ * 媒体附件：入站为 source（用户提供的证据），出站为 derived（由文本生成的呈现）。
+ * 派生物可重建，source 原件必须保留。
+ */
+export const mediaAttachmentSchema = z
+  .object({
+    assetId: z.string().min(1),
+    mediaKind: mediaKindSchema,
+    role: z.enum(['source', 'derived']),
+    status: z.enum(['processing', 'ready', 'failed']),
+    /** 语音转写稿或视频描述；正文列已有时可省略，便于检索与引用定位 */
+    transcript: z.string().max(MESSAGE_TEXT_MAX).optional(),
+    /** 失败原因键，前端按 i18n 渲染 */
+    errorKey: z.string().max(80).optional(),
+  })
+  .strict()
+export type MediaAttachment = z.infer<typeof mediaAttachmentSchema>
+
 /** 人言引用：指向房间内一条消息；摘录由服务端从原文截取/兜底 */
 const humanRefSchema = z
   .object({
@@ -103,6 +128,8 @@ export const messagePayloadSchema = z.discriminatedUnion('type', [
       reasoning: z.string().optional(),
       /** 本条消息附带的图片资产 id；最多 MESSAGE_IMAGES_MAX 张 */
       imageAssetIds: z.array(z.string().min(1)).max(MESSAGE_IMAGES_MAX).optional(),
+      /** 本条消息附带的媒体（语音等）；图片仍走 imageAssetIds 的多模态通道 */
+      attachments: z.array(mediaAttachmentSchema).max(MESSAGE_ATTACHMENTS_MAX).optional(),
     })
     .strict(),
   z
@@ -118,6 +145,8 @@ export const messagePayloadSchema = z.discriminatedUnion('type', [
       text: z.string(),
       reasoning: z.string().optional(),
       refs: z.array(messageRefSchema),
+      /** 带引用的消息同样可以携带媒体（例如「引用这条并补一段语音」） */
+      attachments: z.array(mediaAttachmentSchema).max(MESSAGE_ATTACHMENTS_MAX).optional(),
     })
     .strict(),
   z
@@ -195,11 +224,17 @@ export const messageCreateSchema = z
     mentionPersonaIds: z.array(z.string().min(1)).max(20).optional(),
     /** 本条消息附带的图片资产 id（图片须先通过 /api/assets/images 上传拿到 id）；最多 MESSAGE_IMAGES_MAX 张 */
     imageAssetIds: z.array(z.string().min(1)).max(MESSAGE_IMAGES_MAX).optional(),
+    /** 本条消息附带的语音/视频资产 id（须先通过 /api/rooms/:id/media 上传）；最多 MESSAGE_ATTACHMENTS_MAX 个 */
+    attachmentAssetIds: z.array(z.string().min(1)).max(MESSAGE_ATTACHMENTS_MAX).optional(),
   })
   .strict()
-  .refine((p) => p.text || (p.imageAssetIds && p.imageAssetIds.length > 0), {
-    message: 'message.empty',
-  })
+  .refine(
+    (p) =>
+      p.text ||
+      (p.imageAssetIds && p.imageAssetIds.length > 0) ||
+      (p.attachmentAssetIds && p.attachmentAssetIds.length > 0),
+    { message: 'message.empty' },
+  )
 export type MessageCreate = z.infer<typeof messageCreateSchema>
 
 /** 钉住/取消钉住请求体 */

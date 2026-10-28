@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { CheckCircle2 } from 'lucide-react'
+import { CheckCircle2, Info } from 'lucide-react'
+
 import { useTranslation } from 'react-i18next'
 import type { SystemSettingsPatchRequest, SystemSettingsSnapshot } from '@zebby/shared'
 import { api } from '../../lib/api.js'
@@ -54,6 +55,106 @@ function parsePositiveOrNull(raw: string): number | null | false {
   return Number.isFinite(n) && n > 0 ? n : false
 }
 
+/** 本地 HTTPS 证书：一键生成自签证书，供手机端录音使用 */
+function TlsCard() {
+  const { t } = useTranslation()
+  const [status, setStatus] = useState<{
+    enabled: boolean
+    info: { subject: string; validTo: string; san: string[] } | null
+    desktop: boolean
+    httpsPort: number | null
+    lanIps: string[]
+  } | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const [san, setSan] = useState<string[] | null>(null)
+
+  useEffect(() => {
+    let alive = true
+    void api
+      .getTlsStatus()
+      .then((s) => {
+        if (alive) setStatus(s)
+      })
+      .catch(() => {
+        if (alive) setStatus({ enabled: false, info: null, desktop: false, httpsPort: null, lanIps: [] })
+      })
+    return () => {
+      alive = false
+    }
+  }, [])
+
+  async function generate() {
+    setBusy(true)
+    setFailed(false)
+    try {
+      const out = await api.generateTls()
+      setSan(out.san)
+      setStatus(await api.getTlsStatus())
+    } catch {
+      setFailed(true)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const enabled = status?.enabled ?? false
+
+  return (
+    <Card className="flex flex-col gap-3">
+      <div>
+        <div className="flex items-center gap-1.5">
+          <span className="text-[14px] font-medium">{t('admin.tlsTitle')}</span>
+          <span title={t('admin.tlsWhy')} aria-label={t('admin.tlsWhy')} className="inline-flex">
+            <Info size={13} strokeWidth={1.6} className="text-tertiary" />
+          </span>
+        </div>
+        <div className="mt-0.5 text-xs text-tertiary">{t('admin.tlsHint')}</div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2 text-[13px]">
+        <span className={enabled ? 'text-success' : 'text-tertiary'}>
+          {enabled ? t('admin.tlsEnabled') : t('admin.tlsDisabled')}
+        </span>
+        {status?.info?.validTo ? (
+          <span className="text-tertiary">
+            {t('admin.tlsValidTo')} {status.info.validTo}
+          </span>
+        ) : null}
+      </div>
+
+      {status?.info?.san?.length ? (
+        <div className="text-xs text-tertiary">{status.info.san.join('  ·  ')}</div>
+      ) : null}
+
+      {status?.httpsPort && status.lanIps.length > 0 ? (
+        <div className="rounded-button bg-accent-soft px-3 py-2 text-xs leading-relaxed text-secondary">
+          <div className="mb-1 font-medium text-content">{t('admin.tlsLanTitle')}</div>
+          {status.lanIps.map((ip) => (
+            <div key={ip} className="font-mono text-[11px] text-content">
+              https://{ip}:{status.httpsPort}
+            </div>
+          ))}
+          <div className="mt-1 text-tertiary">{t('admin.tlsLanHint')}</div>
+        </div>
+      ) : null}
+
+      <div className="flex flex-wrap items-center gap-3">
+        <Button onClick={() => void generate()} disabled={busy}>
+          {busy ? t('admin.tlsGenerating') : enabled ? t('admin.tlsRegenerate') : t('admin.tlsGenerate')}
+        </Button>
+        {failed ? <span className="text-[13px] text-danger">{t('admin.tlsFailed')}</span> : null}
+        {san?.length ? (
+          <span className="text-[13px] text-success">{t('admin.tlsGeneratedHint')}</span>
+        ) : null}
+      </div>
+
+      <div className="rounded-button bg-muted px-3 py-2 text-xs leading-relaxed text-secondary">
+        {t('admin.tlsNotes')}
+      </div>
+    </Card>
+  )
+}
 export function AdminSettingsPage() {
   const { t } = useTranslation()
   const tt = t as (key: string, options?: Record<string, unknown>) => string
@@ -232,6 +333,8 @@ export function AdminSettingsPage() {
           </Field>
         </div>
       </Card>
+
+      <TlsCard />
 
       {formError ? <p className="text-sm text-danger">{formError}</p> : null}
       <div className="flex items-center gap-3">

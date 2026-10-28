@@ -169,6 +169,10 @@ export function RoomPage() {
   const [attachUploading, setAttachUploading] = useState(false)
   /** 本条消息附带的聊天图片 asset id（上传后存数组，最多 3 张） */
   const [selectedImageAssetIds, setSelectedImageAssetIds] = useState<string[]>([])
+  /** 本条消息附带的语音资产 id（录完即上传，随消息一起提交） */
+  const [voiceAssetId, setVoiceAssetId] = useState<string | null>(null)
+  /** 语音上传 + 转写进行中（输入区显示"转写中"） */
+  const [voiceBusy, setVoiceBusy] = useState(false)
   const [imageUploading, setImageUploading] = useState(false)
   /** 拖拽文件进入聊天窗口：松手后上传到工作区并挂到本条发言 */
   const [dragActive, setDragActive] = useState(false)
@@ -660,6 +664,7 @@ export function RoomPage() {
       replyToId?: string | null
       mentionPersonaIds?: string[]
       imageAssetIds?: string[]
+      attachmentAssetIds?: string[]
     } = {},
   ): Promise<boolean> {
     if (!roomId || isClosed) return false
@@ -675,6 +680,9 @@ export function RoomPage() {
           ? { mentionPersonaIds: opts.mentionPersonaIds }
           : {}),
         ...(opts.imageAssetIds?.length ? { imageAssetIds: opts.imageAssetIds } : {}),
+        ...(opts.attachmentAssetIds?.length
+          ? { attachmentAssetIds: opts.attachmentAssetIds }
+          : {}),
       })
       upsertMessage(saved)
       return true
@@ -684,10 +692,27 @@ export function RoomPage() {
     }
   }
 
+  /** 录完语音：先上传拿转写稿，转写稿回填输入框，音频随后随消息一起提交 */
+  async function handleVoiceCaptured(blob: Blob) {
+    if (!roomId || isClosed) return
+    setVoiceBusy(true)
+    try {
+      const out = await api.uploadAudio(roomId, blob)
+      setVoiceAssetId(out.assetId)
+      if (out.transcript) setDraft(out.transcript)
+      if (out.asrErrorKey) flashError(out.asrErrorKey)
+    } catch (err) {
+      flashError(err instanceof ApiError ? err.messageKey : 'error.generic')
+    } finally {
+      setVoiceBusy(false)
+    }
+  }
+
   async function handleSend(mentionIds: string[] = []) {
     const text = draft.trim()
     const hasImages = selectedImageAssetIds.length > 0
-    if ((!text && !hasImages) || !roomId || isClosed) return
+    const hasVoice = Boolean(voiceAssetId)
+    if ((!text && !hasImages && !hasVoice) || !roomId || isClosed) return
     setDraft('')
     const ok = await submitMessage(text || '', {
       refs: quoteTargetId ? [quoteTargetId] : undefined,
@@ -695,12 +720,14 @@ export function RoomPage() {
       replyToId: replyTargetId,
       mentionPersonaIds: mentionIds,
       imageAssetIds: hasImages ? selectedImageAssetIds : undefined,
+      attachmentAssetIds: voiceAssetId ? [voiceAssetId] : undefined,
     })
     if (ok) {
       setQuoteTargetId(null)
       setReplyTargetId(null)
       setAttachments([])
       setSelectedImageAssetIds([])
+      setVoiceAssetId(null)
     } else {
       setDraft(text)
     }
@@ -878,6 +905,11 @@ export function RoomPage() {
   /** 发言附件：先落进房间工作区，成功后挂到待发送消息上 */
   async function handleAttachFiles(files: File[]) {
     if (!roomId) return
+    // 访客可以发图片（走 /api/assets/images），但不能上传工作区文档（服务端要求账号）
+    if (isVisitor) {
+      flashError('rooms.visitorNoFiles')
+      return
+    }
     setAttachUploading(true)
     try {
       for (const file of files) {
@@ -1722,7 +1754,7 @@ export function RoomPage() {
             setReplyTargetId(null)
           }}
           attachments={attachments}
-          canAttach={!isVisitor}
+          canAttach={!isClosed}
           attaching={attachUploading}
           onAttachFiles={(files) => void handleAttachFiles(files)}
           onRemoveAttachment={(docId) =>
@@ -1737,6 +1769,9 @@ export function RoomPage() {
           onUploadImage={(file) => void handleUploadImage(file)}
           onRemoveImage={handleRemoveImage}
           imageUploading={imageUploading}
+          onVoiceCaptured={(blob) => void handleVoiceCaptured(blob)}
+          onVoiceError={flashError}
+          voiceBusy={voiceBusy}
         />
       </main>
 

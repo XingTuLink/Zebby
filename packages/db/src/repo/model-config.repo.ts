@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { asc, eq, sql } from 'drizzle-orm'
+import { and, asc, eq, sql } from 'drizzle-orm'
 import type { Db } from '../client.js'
-import { modelConfigs } from '../schema/index.js'
+import { modelConfigs, type ModelConfigKind } from '../schema/index.js'
 import type {
   ModelConfigPatch,
   ModelConfigRow,
@@ -67,22 +67,24 @@ export class ModelConfigRepository {
   }
 
   /**
-   * 把指定配置设为工作区唯一默认：同事务先清空同工作区其余标记，
-   * 保证「至多一个默认」的不变量。
+   * 把指定配置设为该能力的默认：同事务先清空同工作区、同能力下的其余标记。
+   * 按能力分域，避免设默认 ASR 顶掉默认 LLM。
    */
   setDefault(workspaceId: string, id: string): SafeModelConfig | null {
     try {
       const row = this.db.transaction((tx) => {
         // 目标不存在时直接中止事务，不得先清空现有默认
         const target = tx
-          .select({ id: modelConfigs.id })
+          .select({ id: modelConfigs.id, kind: modelConfigs.kind })
           .from(modelConfigs)
           .where(eq(modelConfigs.id, id))
           .get()
         if (!target) return null
         tx.update(modelConfigs)
           .set({ isDefault: false })
-          .where(eq(modelConfigs.workspaceId, workspaceId))
+          .where(
+            and(eq(modelConfigs.workspaceId, workspaceId), eq(modelConfigs.kind, target.kind)),
+          )
           .run()
         return tx
           .update(modelConfigs)
@@ -97,12 +99,30 @@ export class ModelConfigRepository {
     }
   }
 
-  /** 工作区内是否已有任何模型配置（首个配置自动成为默认） */
-  existsInWorkspace(workspaceId: string): boolean {
+  /** 取某能力当前可用的默认配置（停用的配置不参与）；无默认时返回 null */
+  getDefault(workspaceId: string, kind: ModelConfigKind): ModelConfigRow | null {
+    return (
+      this.db
+        .select()
+        .from(modelConfigs)
+        .where(
+          and(
+            eq(modelConfigs.workspaceId, workspaceId),
+            eq(modelConfigs.kind, kind),
+            eq(modelConfigs.isDefault, true),
+            eq(modelConfigs.enabled, true),
+          ),
+        )
+        .get() ?? null
+    )
+  }
+
+  /** 工作区某能力下是否已有任何配置（首个配置自动成为该能力的默认） */
+  existsInWorkspace(workspaceId: string, kind: ModelConfigKind): boolean {
     const row = this.db
       .select({ one: sql<number>`1` })
       .from(modelConfigs)
-      .where(eq(modelConfigs.workspaceId, workspaceId))
+      .where(and(eq(modelConfigs.workspaceId, workspaceId), eq(modelConfigs.kind, kind)))
       .limit(1)
       .get()
     return row !== undefined

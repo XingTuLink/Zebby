@@ -148,6 +148,20 @@
       "when": 1792824699110,
       "tag": "0020_illegal_nuke",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "6",
+      "when": 1793199981188,
+      "tag": "0021_small_deathbird",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "6",
+      "when": 1793200536856,
+      "tag": "0022_dizzy_marvel_zombies",
+      "breakpoints": true
     }
   ]
 }

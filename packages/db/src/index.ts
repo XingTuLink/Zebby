@@ -3,6 +3,7 @@ export type { Db, OpenedDatabase, OpenDatabaseOptions } from './client.js'
 export { buildFtsMatch, searchRoomMessages, syncMessageFts, tokenizeForFts } from './search.js'
 export type { MessageSearchHit } from './search.js'
 export * as schema from './schema/index.js'
+export type { ModelConfigKind } from './schema/index.js'
 export { createRepositories } from './repo/index.js'
 export {
   WorkspaceRepository,

@@ -3,6 +3,9 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { IMAGE_MAX_BYTES } from '@zebby/shared'
 
+/** 扩展名只允许 1-8 位字母数字：调用方已净化，这里再挡一层，避免拼出跨目录路径 */
+const SAFE_EXT_RE = /^[a-z0-9]{1,8}$/
+
 /** 头像上传限制：前端已裁剪压缩到 256px，服务端再兜底限制大小与真实类型 */
 export const AVATAR_MAX_BYTES = 2 * 1024 * 1024
 
@@ -42,6 +45,65 @@ export function sha256Hex(bytes: Uint8Array): string {
   return createHash('sha256').update(bytes).digest('hex')
 }
 
+/* -------------------------------- 语音媒体 -------------------------------- */
+
+/** 语音上传限制：浏览器录音约 32–128kbps，10MB 对应十几分钟量级 */
+export const AUDIO_MAX_BYTES = 10 * 1024 * 1024
+
+type AudioKind = { ext: 'webm' | 'ogg' | 'wav' | 'mp3' | 'm4a'; mime: string }
+
+/**
+ * 按文件头魔数判定语音容器：扩展名与客户端 content-type 一律不作为依据。
+ * WebM/MP4 容器同时能装视频，这里按「语音上传」用途统一归为语音。
+ */
+export function sniffAudio(bytes: Uint8Array): AudioKind | null {
+  const b = bytes
+  // WebM / Matroska：浏览器 MediaRecorder 的默认容器
+  if (b.length >= 4 && b[0] === 0x1a && b[1] === 0x45 && b[2] === 0xdf && b[3] === 0xa3) {
+    return { ext: 'webm', mime: 'audio/webm' }
+  }
+  // Ogg：OggS
+  if (b.length >= 4 && b[0] === 0x4f && b[1] === 0x67 && b[2] === 0x67 && b[3] === 0x53) {
+    return { ext: 'ogg', mime: 'audio/ogg' }
+  }
+  // WAV：RIFF....WAVE
+  if (
+    b.length >= 12 &&
+    b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 &&
+    b[8] === 0x57 && b[9] === 0x41 && b[10] === 0x56 && b[11] === 0x45
+  ) {
+    return { ext: 'wav', mime: 'audio/wav' }
+  }
+  // MP3：ID3 标签或帧同步
+  if (b.length >= 3 && b[0] === 0x49 && b[1] === 0x44 && b[2] === 0x33) {
+    return { ext: 'mp3', mime: 'audio/mpeg' }
+  }
+  if (b.length >= 2 && b[0] === 0xff && ((b[1] ?? 0) & 0xe0) === 0xe0) {
+    return { ext: 'mp3', mime: 'audio/mpeg' }
+  }
+  // MP4 家族：Safari 的 MediaRecorder 输出 audio/mp4
+  if (b.length >= 12 && b[4] === 0x66 && b[5] === 0x74 && b[6] === 0x79 && b[7] === 0x70) {
+    return { ext: 'm4a', mime: 'audio/mp4' }
+  }
+  return null
+}
+
+/** 落盘语音：按房间分目录，文件名由服务端生成，原始文件名只进库 */
+export function saveMediaFile(
+  filesDir: string,
+  roomId: string,
+  assetId: string,
+  bytes: Uint8Array,
+  ext: string,
+): string {
+  const safeExt = SAFE_EXT_RE.test(ext) ? ext : 'bin'
+  const roomDir = join(filesDir, roomId)
+  mkdirSync(roomDir, { recursive: true })
+  const path = join(roomDir, `${assetId}.${safeExt}`)
+  writeFileSync(path, bytes)
+  return path
+}
+
 export interface SavedAvatar {
   id: string
   path: string
@@ -63,40 +125,7 @@ export function saveAvatarFile(
   return path
 }
 
-/* ---------------------------- 房间工作区纯文本 ---------------------------- */
-
-type TextDocKind = { ext: 'txt' | 'md'; mime: 'text/plain' | 'text/markdown' }
-
-export interface ParsedTextDoc extends TextDocKind {
-  /** 去掉 BOM 后的纯文本，直接作为注入分身上下文的内容 */
-  text: string
-}
-
-/**
- * 按内容判定是否纯文本并抽取正文：出现 NUL 字节、非法 UTF-8 或多余控制字符即拒绝；
- * 通过后按文件名后缀区分 Markdown 与普通文本。
- */
-export function parseTextDoc(bytes: Uint8Array, filename: string | undefined): ParsedTextDoc | null {
-  if (bytes.length === 0) return null
-  for (const b of bytes) {
-    if (b === 0) return null
-  }
-  let text: string
-  try {
-    text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
-  } catch {
-    return null
-  }
-  for (const ch of text) {
-    const code = ch.codePointAt(0) ?? 0
-    if (code < 0x20 && ch !== '\n' && ch !== '\r' && ch !== '\t') return null
-  }
-  if (text.charCodeAt(0) === 0xfeff) text = text.slice(1)
-  const isMarkdown = /\.(md|markdown)$/i.test(filename ?? '')
-  return isMarkdown
-    ? { ext: 'md', mime: 'text/markdown', text }
-    : { ext: 'txt', mime: 'text/plain', text }
-}
+/* ------------------------------ 房间工作区文档 ------------------------------ */
 
 /** 落盘工作区文档：按房间分目录，文件名由服务端按文档 id 生成，原文件名只进库 */
 export function saveRoomDocFile(
@@ -104,11 +133,12 @@ export function saveRoomDocFile(
   roomId: string,
   docId: string,
   bytes: Uint8Array,
-  ext: 'txt' | 'md' | 'pdf' | 'docx' | 'xlsx',
+  ext: string,
 ): string {
+  const safeExt = SAFE_EXT_RE.test(ext) ? ext : 'bin'
   const roomDir = join(filesDir, roomId)
   mkdirSync(roomDir, { recursive: true })
-  const path = join(roomDir, `${docId}.${ext}`)
+  const path = join(roomDir, `${docId}.${safeExt}`)
   writeFileSync(path, bytes)
   return path
 }

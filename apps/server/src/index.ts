@@ -3,7 +3,7 @@
  * Bun 单进程：Hono HTTP 面 + 静态托管 web/dist。
  */
 
-import { existsSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { serveStatic } from 'hono/bun'
@@ -116,6 +116,28 @@ async function main() {
   // 本地主密钥（首次启动生成 data/config/master.key）
   const cipher = loadOrCreateCipher(join(dataDir, 'config', 'master.key'))
 
+  /**
+   * 管理后台一键生成的自签证书。存在即启用 HTTPS：
+   * 手机端录音要求安全上下文，局域网 http 下浏览器不给麦克风。
+   * 读不到或损坏时退回 HTTP，不让证书问题挡住服务启动。
+   */
+  let tlsOption: { cert: Buffer; key: Buffer } | undefined
+  try {
+    const certPath = join(dataDir, 'config', 'tls', 'cert.pem')
+    const keyPath = join(dataDir, 'config', 'tls', 'key.pem')
+    /**
+     * 有证书就额外开一个 HTTPS 监听（不替换主监听）：
+     * 桌面壳与 localhost 继续走 http，局域网设备走 https，
+     * 因此桌面窗口不会因为启用证书而打不开。
+     * ZEBBY_TLS=0 可手工彻底关闭 HTTPS。
+     */
+    if (process.env.ZEBBY_TLS !== '0' && existsSync(certPath) && existsSync(keyPath)) {
+      tlsOption = { cert: readFileSync(certPath), key: readFileSync(keyPath) }
+    }
+  } catch (err) {
+    console.warn('[zebby-server] 证书读取失败，回退到 HTTP：', (err as Error).message)
+  }
+
   // 默认工作区与本地用户资料
   ensureDefaults(repos)
   // 既有资料接管为账号（无密码管理员，等待首启设置）
@@ -189,6 +211,15 @@ async function main() {
   )
   hub.setInvoker(invoker)
   const aiWriter = new AiWriteService(repos, cipher, undefined, embeddingService)
+  /**
+   * HTTPS 监听句柄：证书生成后要能不停机地换掉它，所以放在闭包外。
+   * applyTlsRuntime 在监听启动后被赋值，接口调用时一定已经就绪。
+   */
+  let httpsServer: { stop: (closeActive?: boolean) => Promise<void> | void } | null = null
+  let applyTlsRuntime: (() => Promise<{ httpsPort: number | null }>) | null = null
+  /** 当前生效的局域网 HTTPS 端口；/api/network 据此生成分享链接 */
+  let currentHttpsPort: number | null = null
+
   const app = createApp({
     repos,
     cipher,
@@ -204,6 +235,9 @@ async function main() {
     embedding: embeddingService,
     vectorIndexer,
     serverPort: port,
+    applyTls: () => (applyTlsRuntime ? applyTlsRuntime() : Promise.resolve({ httpsPort: null })),
+    getServerPort: () => actualPort,
+    getHttpsPort: () => currentHttpsPort,
   })
 
   // 退出前关闭 MCP 子进程，避免 stdio server 变成孤儿
@@ -244,9 +278,103 @@ async function main() {
 
   const url = `http://${HOST === '0.0.0.0' ? '127.0.0.1' : HOST}:${actualPort}`
   console.log(`[zebby-server] listening on ${url}`)
+
+  // 有证书时另开 HTTPS 端口给局域网（桌面窗口仍走上面的 http）
+  const httpsPortFile = join(dataDir, 'runtime-port-tls')
+
+  /** 读证书文件；没有或不合法就返回 null */
+  function readCert(): { cert: Buffer; key: Buffer } | null {
+    try {
+      const certPath = join(dataDir, 'config', 'tls', 'cert.pem')
+      const keyPath = join(dataDir, 'config', 'tls', 'key.pem')
+      if (!existsSync(certPath) || !existsSync(keyPath)) return null
+      return { cert: readFileSync(certPath), key: readFileSync(keyPath) }
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * 重启 HTTPS 监听（不必重启进程）：生成或删除证书后调用。
+   * 主 HTTP 监听始终不动，所以桌面窗口不会断。
+   */
+  async function applyTls(): Promise<{ httpsPort: number | null }> {
+    if (httpsServer) {
+      try {
+        await httpsServer.stop(true)
+      } catch {
+        // 已经停了
+      }
+      httpsServer = null
+    }
+    const tls = process.env.ZEBBY_TLS === '0' ? null : readCert()
+    if (!tls) {
+      currentHttpsPort = null
+      try {
+        unlinkSync(httpsPortFile)
+      } catch {
+        // 文件本来就不存在
+      }
+      return { httpsPort: null }
+    }
+    const started = listenHttpsOnPort(actualPort + 1, tls)
+    if (!started) return { httpsPort: null }
+    httpsServer = started.server
+    currentHttpsPort = started.port
+    writeFileSync(httpsPortFile, String(started.port), 'utf8')
+    console.log(`[zebby-server] LAN HTTPS on https://<本机IP>:${started.port}`)
+    return { httpsPort: started.port }
+  }
+
+  applyTlsRuntime = applyTls
+  const initialTls = await applyTls()
+  if (!initialTls.httpsPort && tlsOption) {
+    console.warn('[zebby-server] HTTPS 未能启动，局域网仍可用 http，但手机端无法录音')
+  }
   // 绿色包双击启动后自动打开浏览器；开发态前端在 Vite 端口，不开；
   // 被桌面壳以 sidecar 拉起时（ZEBBY_OPEN_BROWSER=0）由壳的 WebView 承载，不开系统浏览器
   if (isStandalone && process.env.ZEBBY_OPEN_BROWSER !== '0') openBrowser(url)
+
+  /**
+   * 额外起一个 HTTPS 监听，供局域网设备访问（手机录音要求安全上下文）。
+   * 与主 HTTP 监听并存：桌面壳与本机 localhost 走 http，不受影响。
+   */
+  function listenHttpsOnPort(
+    start: number,
+    tls: { cert: Buffer; key: Buffer },
+  ): { port: number; server: { stop: (closeActive?: boolean) => Promise<void> | void } } | null {
+    for (let offset = 0; offset < 20; offset += 1) {
+      const p = start + offset
+      if (p > 65_535) break
+      try {
+        const server = Bun.serve({
+          hostname: HOST,
+          port: p,
+          tls,
+          fetch(req, srv) {
+            const u = new URL(req.url)
+            if (req.method === 'GET' && u.pathname.startsWith(WS_ROOM_PREFIX)) {
+              const roomId = decodeURIComponent(
+                u.pathname.slice(WS_ROOM_PREFIX.length).split('/')[0] ?? '',
+              )
+              const upgraded = hub.handleUpgrade(req, srv, roomId)
+              if (upgraded === undefined) return undefined
+              return upgraded
+            }
+            return app.fetch(req)
+          },
+          websocket: hub.handler,
+        })
+        return { port: p, server }
+      } catch (err) {
+        if (!isPortInUse(err)) {
+          console.warn(`[zebby-server] HTTPS 端口 ${p} 监听失败：${(err as Error).message}`)
+          return null
+        }
+      }
+    }
+    return null
+  }
 
   /**
    * 从起始端口绑定，遇到占用则逐个 +1 继续尝试（最多 20 个）。
@@ -257,6 +385,7 @@ async function main() {
       const p = start + offset
       if (p > 65_535) break
       try {
+        // 主监听永远走 HTTP：桌面壳用 http://127.0.0.1 连接，切成 TLS 会直接打不开
         Bun.serve({
           hostname: HOST,
           port: p,

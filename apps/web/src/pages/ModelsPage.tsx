@@ -32,10 +32,13 @@ import {
   Spinner,
   Toggle,
 } from '../components/ui.js'
+import { TemplateEditor } from '../components/TemplateEditor.js'
 import { PageHeader } from '../App.js'
 
 interface FormState {
   name: string
+  /** 能力类型：建库后不可改 */
+  kind: ModelConfig['kind']
   protocol: ModelConfig['protocol']
   baseUrl: string
   modelName: string
@@ -45,10 +48,16 @@ interface FormState {
   numCtx: string
   contextBudget: string
   enabled: boolean
+  /** TTS 音色清单（逗号分隔）与默认音色 */
+  voices: string
+  defaultVoice: string
+  /** custom_http 的声明式模板（JSON 文本） */
+  template: string
 }
 
 const EMPTY_FORM: FormState = {
   name: '',
+  kind: 'llm',
   protocol: 'openai_compatible',
   baseUrl: '',
   modelName: '',
@@ -58,6 +67,72 @@ const EMPTY_FORM: FormState = {
   numCtx: '',
   contextBudget: '',
   enabled: true,
+  voices: '',
+  defaultVoice: '',
+  template: '',
+}
+
+/** 组装能力参数：TTS 音色 + custom_http 的声明式模板 */
+function capabilityFor(form: FormState): Record<string, unknown> {
+  const capability: Record<string, unknown> = {}
+  if (form.kind === 'tts') {
+    // 支持 id、id:名称、id:名称:语言 三种写法
+    capability.voices = form.voices
+      .split(',')
+      .map((v) => v.trim())
+      .filter(Boolean)
+      .map((raw) => {
+        const [id, label, lang] = raw.split(':').map((s) => s.trim())
+        return {
+          id,
+          ...(label ? { label } : {}),
+          ...(lang ? { lang } : {}),
+        }
+      })
+      .filter((v) => Boolean(v.id))
+    const defaultVoiceId = form.defaultVoice.trim()
+    if (defaultVoiceId) capability.defaultVoiceId = defaultVoiceId
+  }
+  if (form.protocol === 'custom_http' && form.template.trim()) {
+    try {
+      capability.template = JSON.parse(form.template) as unknown
+    } catch {
+      // 模板不是合法 JSON 时不提交，避免把坏数据写进库
+    }
+  }
+  return capability
+}
+
+/** 常见接口前缀：选中后替换掉已有同名后缀，避免拼成 /v1/v1 */
+const BASE_URL_SUFFIXES = [
+  { value: '/compatible-mode/v1', label: '/compatible-mode/v1 · 百炼兼容模式' },
+  { value: '/api/v1', label: '/api/v1 · 百炼原生' },
+  { value: '/v1beta', label: '/v1beta · Gemini' },
+  { value: '/v1', label: '/v1 · OpenAI 兼容' },
+] as const
+
+/** 去掉结尾已知后缀（长后缀先匹配，避免 /api/v1 被当成 /v1） */
+function stripKnownSuffix(url: string): string {
+  const trimmed = url.trim().replace(/\/+$/, '')
+  for (const s of BASE_URL_SUFFIXES) {
+    if (trimmed.toLowerCase().endsWith(s.value.toLowerCase())) {
+      return trimmed.slice(0, trimmed.length - s.value.length)
+    }
+  }
+  return trimmed
+}
+
+function withSuffix(url: string, suffix: string): string {
+  const base = stripKnownSuffix(url)
+  return suffix ? base + suffix : base
+}
+
+function suffixOf(url: string): string {
+  const trimmed = url.trim().replace(/\/+$/, '').toLowerCase()
+  for (const s of BASE_URL_SUFFIXES) {
+    if (trimmed.endsWith(s.value.toLowerCase())) return s.value
+  }
+  return ''
 }
 
 function errKeyOf(e: unknown): string {
@@ -312,7 +387,8 @@ function ModelFormModal({
     model
       ? {
           name: model.name,
-          protocol: model.protocol,
+          kind: model.kind,
+    protocol: model.protocol,
           baseUrl: model.baseUrl,
           modelName: model.modelName,
           apiKey: '',
@@ -321,6 +397,13 @@ function ModelFormModal({
           numCtx: model.numCtx == null ? '' : String(model.numCtx),
           contextBudget: model.contextBudget == null ? '' : String(model.contextBudget),
           enabled: model.enabled,
+    voices: (model.capability?.voices ?? [])
+      .map((v) => [v.id, v.label, v.lang].filter(Boolean).join(':'))
+      .join(', '),
+    defaultVoice: model.capability?.defaultVoiceId ?? '',
+    template: model.capability?.template
+      ? JSON.stringify(model.capability.template, null, 2)
+      : '',
         }
       : EMPTY_FORM,
   )
@@ -342,6 +425,7 @@ function ModelFormModal({
         await api.patchModel(model.id, {
           name: form.name,
           protocol: form.protocol,
+          ...(form.kind !== 'llm' ? { capability: capabilityFor(form) } : {}),
           baseUrl: form.baseUrl,
           modelName: form.modelName,
           priceInputPerMtok: priceInput,
@@ -358,6 +442,8 @@ function ModelFormModal({
       } else {
         await api.createModel({
           name: form.name,
+          kind: form.kind,
+          ...(form.kind !== 'llm' ? { capability: capabilityFor(form) } : {}),
           protocol: form.protocol,
           baseUrl: form.baseUrl,
           modelName: form.modelName,
@@ -374,6 +460,32 @@ function ModelFormModal({
     onError: (e) => setErrorKey(errKeyOf(e)),
   })
 
+  const [draftProbe, setDraftProbe] = useState<ModelProbeResult | null>(null)
+  const [draftProbing, setDraftProbing] = useState(false)
+
+  /** 用当前表单值探测，改完地址/模型/Key 就能当场验证 */
+  async function probeDraft() {
+    if (draftProbing) return
+    setDraftProbing(true)
+    setDraftProbe(null)
+    try {
+      const result = await api.probeModelConfigDraft({
+        ...(model ? { id: model.id } : {}),
+        kind: form.kind,
+        protocol: form.protocol,
+        baseUrl: form.baseUrl,
+        modelName: form.modelName,
+        ...(form.apiKey ? { apiKey: form.apiKey } : {}),
+        ...(form.kind !== 'llm' ? { capability: capabilityFor(form) } : {}),
+      })
+      setDraftProbe(result)
+    } catch (e) {
+      setErrorKey(errKeyOf(e))
+    } finally {
+      setDraftProbing(false)
+    }
+  }
+
   return (
     <Modal
       open
@@ -381,6 +493,10 @@ function ModelFormModal({
       onClose={onClose}
       footer={
         <>
+          <Button variant="secondary" onClick={() => void probeDraft()} disabled={draftProbing}>
+            {draftProbing ? <Spinner /> : null}
+            {t('models.testDraft')}
+          </Button>
           <Button variant="secondary" onClick={onClose}>
             {t('common.cancel')}
           </Button>
@@ -392,6 +508,7 @@ function ModelFormModal({
       }
     >
       <div className="flex flex-col gap-4">
+        {draftProbe ? <ProbeResult result={draftProbe} pending={draftProbing} /> : null}
         <Field label={t('models.name')} required htmlFor="m-name">
           <Input
             id="m-name"
@@ -402,6 +519,52 @@ function ModelFormModal({
           />
         </Field>
 
+        <Field label={t('models.kind')} hint={t('models.kindHint')} htmlFor="m-kind">
+          <Select
+            id="m-kind"
+            value={form.kind}
+            disabled={Boolean(model)}
+            onChange={(e) => set('kind', e.target.value as FormState['kind'])}
+          >
+            <option value="llm">{t('models.kindLlm')}</option>
+            <option value="asr">{t('models.kindAsr')}</option>
+            <option value="tts">{t('models.kindTts')}</option>
+          </Select>
+        </Field>
+
+        {form.kind === 'tts' ? (
+          <div className="grid grid-cols-2 gap-3">
+            <Field label={t('models.voices')} hint={t('models.voicesHint')} htmlFor="m-voices">
+              <Input
+                id="m-voices"
+                value={form.voices}
+                placeholder="longanlingxin:龙安灵心, longanlufeng:龙安鲁风"
+                onChange={(e) => set('voices', e.target.value)}
+              />
+            </Field>
+            <Field label={t('models.defaultVoice')} htmlFor="m-default-voice">
+              <Input
+                id="m-default-voice"
+                value={form.defaultVoice}
+                placeholder="alloy"
+                onChange={(e) => set('defaultVoice', e.target.value)}
+              />
+            </Field>
+          </div>
+        ) : null}
+
+        {form.protocol === 'custom_http' ? (
+          <div className="flex flex-col gap-1.5">
+            <div className="text-[13px] font-medium text-content">{t('models.template')}</div>
+            <div className="text-xs text-tertiary">{t('models.templateHint')}</div>
+            <TemplateEditor
+              value={form.template}
+              onChange={(v) => set('template', v)}
+              kind={form.kind === 'tts' ? 'tts' : 'asr'}
+            />
+          </div>
+        ) : null}
+
         <div className="grid grid-cols-2 gap-3">
           <Field label={t('models.protocol')} htmlFor="m-protocol">
             <Select
@@ -411,10 +574,10 @@ function ModelFormModal({
                 set('protocol', e.target.value as FormState['protocol'])
               }
             >
-              <option value="openai_compatible">
-                {t('models.protocolOpenai')}
-              </option>
+              <option value="openai_compatible">{t('models.protocolOpenai')}</option>
               <option value="ollama">{t('models.protocolOllama')}</option>
+              <option value="dashscope_ws">{t('models.protocolDashscopeWs')}</option>
+              <option value="custom_http">{t('models.protocolCustomHttp')}</option>
             </Select>
           </Field>
           <Field label={t('models.modelName')} required htmlFor="m-model">
@@ -427,14 +590,38 @@ function ModelFormModal({
           </Field>
         </div>
 
-        <Field label={t('models.baseUrl')} required htmlFor="m-url">
-          <Input
-            id="m-url"
-            value={form.baseUrl}
-            dir="ltr"
-            placeholder={t('models.baseUrlPlaceholder')}
-            onChange={(e) => set('baseUrl', e.target.value)}
-          />
+        <Field
+          label={t('models.baseUrl')}
+          required
+          htmlFor="m-url"
+          hint={t('models.baseUrlSuffixHint')}
+        >
+          <div className="flex items-center gap-2">
+            <Input
+              id="m-url"
+              value={form.baseUrl}
+              dir="ltr"
+              placeholder={t('models.baseUrlPlaceholder')}
+              onChange={(e) => set('baseUrl', e.target.value)}
+              className="flex-1"
+            />
+            {/* 已是完整路径的协议（千问 WS）或本地 Ollama 不需要后缀选择 */}
+            {form.protocol === 'openai_compatible' || form.protocol === 'custom_http' ? (
+              <Select
+                aria-label={t('models.baseUrlSuffix')}
+                value={suffixOf(form.baseUrl)}
+                onChange={(e) => set('baseUrl', withSuffix(form.baseUrl, e.target.value))}
+                className="w-52 shrink-0"
+              >
+                <option value="">{t('models.baseUrlSuffixNone')}</option>
+                {BASE_URL_SUFFIXES.map((s) => (
+                  <option key={s.value} value={s.value}>
+                    {s.label}
+                  </option>
+                ))}
+              </Select>
+            ) : null}
+          </div>
         </Field>
 
         <Field

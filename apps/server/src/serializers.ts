@@ -1,5 +1,6 @@
 import {
   messagePayloadSchema,
+  modelCapabilitySchema,
   parseSkillRequires,
   roomSettingsSchema,
   summaryBodySchema,
@@ -75,11 +76,27 @@ export function toAuthUserDto(repos: Repositories, row: UserRow): AuthUser {
   }
 }
 
+/**
+ * 能力参数以 JSON 文本落库：损坏或形状不符一律当作无参数，
+ * 不让一条脏配置打断整个列表。
+ */
+function parseCapability(raw: string | null): ModelConfig['capability'] {
+  if (!raw) return null
+  try {
+    const parsed = modelCapabilitySchema.safeParse(JSON.parse(raw))
+    return parsed.success ? parsed.data : null
+  } catch {
+    return null
+  }
+}
+
 export function toModelConfigDto(row: Omit<ModelConfigRow, 'apiKeyEncrypted'>): ModelConfig {
   return {
     id: row.id,
     workspaceId: row.workspaceId,
     name: row.name,
+    kind: row.kind,
+    capability: parseCapability(row.capability),
     protocol: row.protocol,
     baseUrl: row.baseUrl,
     modelName: row.modelName,
@@ -172,6 +189,7 @@ export function toPersonaDto(row: PersonaRow): Persona {
     avatarRef: row.avatarRef,
     personality: row.personality,
     defaultSeatRole: row.defaultSeatRole,
+    voiceId: row.voiceId,
     archivedAt: row.archivedAt ? row.archivedAt.getTime() : null,
   }
 }

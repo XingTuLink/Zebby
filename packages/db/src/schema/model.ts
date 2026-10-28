@@ -3,6 +3,13 @@ import { sqliteTable, text, integer, real, uniqueIndex } from 'drizzle-orm/sqlit
 import { workspaces } from './workspace.js'
 
 /**
+ * 能力类型：llm 对话 / asr 语音识别 / tts 语音合成。
+ * 三类共用同一张连接表：baseUrl、密钥、启停与默认值语义一致，只是调用端点不同。
+ */
+export const MODEL_CONFIG_KINDS = ['llm', 'asr', 'tts'] as const
+export type ModelConfigKind = (typeof MODEL_CONFIG_KINDS)[number]
+
+/**
  * 模型配置（连接层）。
  * apiKeyEncrypted 只存密文，任何对外投影默认剔除该字段。
  */
@@ -12,7 +19,15 @@ export const modelConfigs = sqliteTable('model_configs', {
     .notNull()
     .references(() => workspaces.id),
   name: text('name').notNull(),
-  protocol: text('protocol', { enum: ['openai_compatible', 'ollama'] }).notNull(),
+  /** 能力类型；默认 llm，保证存量行语义不变 */
+  kind: text('kind', { enum: MODEL_CONFIG_KINDS }).notNull().default('llm'),
+  /**
+   * 接口方言。新增取值只影响 TypeScript 类型，SQLite 里是自由文本，
+   * 因此加厂商不需要数据库迁移。
+   */
+  protocol: text('protocol', {
+    enum: ['openai_compatible', 'ollama', 'dashscope_ws', 'custom_http'],
+  }).notNull(),
   baseUrl: text('base_url').notNull(),
   modelName: text('model_name').notNull(),
   apiKeyEncrypted: text('api_key_encrypted'),
@@ -28,11 +43,21 @@ export const modelConfigs = sqliteTable('model_configs', {
   numCtx: integer('num_ctx'),
   /** 工作区注入的字符预算覆盖；null = 跟随全局默认 16000 */
   contextBudget: integer('context_budget'),
+  /**
+   * 能力特有参数（JSON）：asr 存语言与时长上限，tts 存可用音色与默认音色。
+   * 由 shared 的 zod 按 kind 校验，读取方必须按 kind 解析而不是直接信任形状。
+   */
+  capability: text('capability'),
   enabled: integer('enabled', { mode: 'boolean' }).notNull().default(true),
-  /** 工作区内至多一个默认模型：新建分身等场景的显式预选，不依赖列表顺序 */
+  /** 同一工作区内每种能力至多一个默认：设默认 ASR 不会顶掉默认 LLM */
   isDefault: integer('is_default', { mode: 'boolean' }).notNull().default(false),
   createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
-})
+},
+(t) => [
+  uniqueIndex('model_configs_default_per_kind_uq')
+    .on(t.workspaceId, t.kind)
+    .where(sql`${t.isDefault} = 1`),
+])
 
 /**
  * 分身（性格层）：一个模型配置可养多个分身。
@@ -53,6 +78,8 @@ export const personas = sqliteTable(
     avatarKind: text('avatar_kind', { enum: ['default', 'upload'] }).notNull().default('default'),
     avatarRef: text('avatar_ref'),
     personality: text('personality').notNull().default(''),
+    /** TTS 音色 id（外部字符串，软引用）：null=跟随默认 TTS 配置 */
+    voiceId: text('voice_id'),
     /** 分身默认议事席位；一个工作区内同一角色只能有一个未归档分身 */
     defaultSeatRole: text('default_seat_role', {
       enum: ['facilitator', 'clerk', 'draftsperson'],

@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { networkInterfaces } from 'node:os'
 import { dirname, join } from 'node:path'
 import { Hono, type Context } from 'hono'
@@ -57,7 +57,7 @@ import {
   roomDocSheetPreviewSchema,
   roomDocTextRequestSchema,
   roomDocUploadResponseSchema,
-  ROOM_DOC_MAX_BYTES,
+  type MediaAttachment,
   ROOM_DOC_MAX_BYTES_BINARY,
   ROOM_DOC_MAX_COUNT,
   ROOM_DOC_TITLE_MAX,
@@ -87,14 +87,24 @@ import {
   type RoomDocRow,
   type RoomRow,
 } from '@zebby/db'
-import { probeConnection, probeEmbedding, type SecretCipher } from '@zebby/model-gateway'
 import {
+  probeConnection,
+  probeEmbedding,
+  probeSpeech,
+  speak,
+  transcribeAudio,
+  GatewayError,
+  type SecretCipher,
+} from '@zebby/model-gateway'
+import {
+  AUDIO_MAX_BYTES,
   AVATAR_MAX_BYTES,
   CHAT_IMAGE_MAX_BYTES,
-  parseTextDoc,
   saveAvatarFile,
+  saveMediaFile,
   saveRoomDocFile,
   sha256Hex,
+  sniffAudio,
   sniffImage,
 } from './assets.js'
 import { bindBuiltinSkills, DEFAULT_WORKSPACE_ID } from './domain.js'
@@ -123,13 +133,11 @@ import {
   visitorRoomScope,
 } from './domain/access.js'
 import { indexRoomDoc } from './domain/doc-index.js'
+import { maxSpeechChars, pickVoice, toSpeechConnection } from './domain/voice.js'
 import {
-  DOCX_MIME,
-  EmptyDocumentError,
-  PDF_MIME,
-  parseDocx,
-  parsePdf,
-  sniffBinaryDoc,
+  NotTextDocumentError,
+  pickConverter,
+  type ConvertedDoc,
 } from './domain/doc-parse.js'
 import {
   deriveAiWriteTarget,
@@ -137,7 +145,9 @@ import {
   type AiWriteError,
 } from './domain/ai-write.js'
 import { isAbusiveTag, normalizeTagText, selectTopTags, tagKeyOf } from './domain/signal-rules.js'
-import { extractXlsxText, readXlsx, xlsxPreview } from './domain/xlsx.js'
+import { readXlsx, xlsxPreview } from './domain/xlsx.js'
+import { generateSelfSignedCertificate } from './tls.js'
+import { X509Certificate } from 'node:crypto'
 import { parseSkillMarkdown } from './domain/skill-markdown.js'
 import { renderRoomMinutesMarkdown } from './export/markdown.js'
 import {
@@ -198,6 +208,12 @@ export interface AppDeps {
   vectorIndexer?: VectorIndexer
   /** 实际监听端口，用于邀请链接基址；缺省取默认 45321 */
   serverPort?: number
+  /** 重启 HTTPS 监听（证书生成/删除后调用），不必重启进程 */
+  applyTls?: () => Promise<{ httpsPort: number | null }>
+  /** 实际监听端口（端口被占用时会顺延，不能拿配置值当实际值） */
+  getServerPort?: () => number
+  /** 当前局域网 HTTPS 端口；null = 未启用 */
+  getHttpsPort?: () => number | null
 }
 
 export type AppType = Hono<{ Variables: AuthVariables }>
@@ -234,7 +250,7 @@ function lanIPv4Addresses(): string[] {
   return [...found].sort((left, right) => rank(left) - rank(right))
 }
 
-export function createApp({ repos, cipher, avatarsDir, manager, kickConnections, invoker, summarizer, drafter, refiner, aiWriter, mcp, roomFilesDir, embedding, vectorIndexer, serverPort }: AppDeps): AppType {
+export function createApp({ repos, cipher, avatarsDir, manager, kickConnections, invoker, summarizer, drafter, refiner, aiWriter, mcp, roomFilesDir, embedding, vectorIndexer, serverPort, applyTls, getServerPort, getHttpsPort }: AppDeps): AppType {
   const personalityRefiner = refiner ?? new PersonalityRefiner(repos, cipher)
   const aiWriterService = aiWriter ?? new AiWriteService(repos, cipher)
   /** 工作区文档落盘根目录：默认与头像同级的 data/files */
@@ -357,7 +373,9 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     return c.json(
       networkInfoResponseSchema.parse({
         ipv4: lanIPv4Addresses(),
-        port: serverPort ?? DEFAULT_SERVER_PORT,
+        // 必须用实际监听端口：配置端口被占用时实际会顺延，用错会让分享链接落到别的实例
+        port: getServerPort ? getServerPort() : (serverPort ?? DEFAULT_SERVER_PORT),
+        httpsPort: getHttpsPort ? getHttpsPort() : null,
       }),
     )
   })
@@ -384,11 +402,14 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     }
     const d = parsed.data
     try {
-      // 工作区首个模型配置自动成为默认；显式指定时以指定值为准
-      const makeDefault = d.isDefault ?? !repos.modelConfigs.existsInWorkspace(DEFAULT_WORKSPACE_ID)
+      // 每种能力的首个配置自动成为该能力的默认；显式指定时以指定值为准
+      const makeDefault =
+        d.isDefault ?? !repos.modelConfigs.existsInWorkspace(DEFAULT_WORKSPACE_ID, d.kind)
       const { apiKeyEncrypted: _omit, ...safe } = repos.modelConfigs.create({
         workspaceId: DEFAULT_WORKSPACE_ID,
         name: d.name,
+        kind: d.kind,
+        capability: d.capability ? JSON.stringify(d.capability) : null,
         protocol: d.protocol,
         baseUrl: d.baseUrl,
         modelName: d.modelName,
@@ -411,6 +432,55 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     }
   })
 
+  /**
+   * 用「表单里还没保存的值」做一次连通性探测：
+   * 用户改完地址/模型/Key 就能当场验证，不用先保存再退出去点测试。
+   * 编辑态未填 Key 时沿用库里已存的密钥。
+   */
+  app.post('/api/model-configs/probe', async (c) => {
+    const body = (await readJson(c)) as {
+      id?: unknown
+      kind?: unknown
+      protocol?: unknown
+      baseUrl?: unknown
+      modelName?: unknown
+      apiKey?: unknown
+      capability?: unknown
+    }
+    const kind = body.kind === 'asr' || body.kind === 'tts' ? body.kind : 'llm'
+    const protocol = typeof body.protocol === 'string' ? body.protocol : ''
+    const baseUrl = typeof body.baseUrl === 'string' ? body.baseUrl.trim() : ''
+    const modelName = typeof body.modelName === 'string' ? body.modelName.trim() : ''
+    if (!protocol || !baseUrl || !modelName) {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest')
+    }
+
+    let apiKey =
+      typeof body.apiKey === 'string' && body.apiKey.length > 0 ? (body.apiKey as string) : null
+    if (!apiKey && typeof body.id === 'string') {
+      const existing = repos.modelConfigs.get(body.id)
+      if (existing?.apiKeyEncrypted) {
+        try {
+          apiKey = cipher.decrypt(existing.apiKeyEncrypted)
+        } catch {
+          return errorEnvelope(c, 500, 'key_unseal_failed', 'model.keyUnsealFailed')
+        }
+      }
+    }
+
+    if (kind === 'llm') {
+      const result = await probeConnection({ protocol, baseUrl, modelName, apiKey })
+      return c.json(modelProbeResultSchema.parse(result))
+    }
+
+    const options =
+      body.capability && typeof body.capability === 'object'
+        ? (body.capability as Record<string, unknown>)
+        : null
+    const outcome = await probeSpeech({ protocol, baseUrl, modelName, apiKey, options }, kind)
+    return c.json(modelProbeResultSchema.parse(outcome))
+  })
+
   app.patch('/api/model-configs/:id', async (c) => {
     const parsed = modelConfigPatchSchema.safeParse(await readJson(c))
     if (!parsed.success) {
@@ -429,6 +499,9 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
       ...(d.priceOutputPerMtok !== undefined ? { priceOutputPerMtok: d.priceOutputPerMtok } : {}),
       ...(d.numCtx !== undefined ? { numCtx: d.numCtx } : {}),
       ...(d.contextBudget !== undefined ? { contextBudget: d.contextBudget } : {}),
+      ...(d.capability !== undefined
+        ? { capability: d.capability ? JSON.stringify(d.capability) : null }
+        : {}),
       ...(d.enabled !== undefined ? { enabled: d.enabled } : {}),
       // false 只清本行；true 在事务段统一处理（需连带清除其余配置）
       ...(d.isDefault === false ? { isDefault: false } : {}),
@@ -486,6 +559,17 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
         return errorEnvelope(c, 500, 'key_unseal_failed', 'model.keyUnsealFailed')
       }
     }
+    // 语音配置不能用 chat 接口探测，必须真的合成/识别一次
+    if (row.kind !== 'llm') {
+      let conn
+      try {
+        conn = toSpeechConnection(row, cipher)
+      } catch {
+        return errorEnvelope(c, 500, 'key_unseal_failed', 'model.keyUnsealFailed')
+      }
+      const outcome = await probeSpeech(conn, row.kind === 'asr' ? 'asr' : 'tts')
+      return c.json(modelProbeResultSchema.parse(outcome))
+    }
     const result = await probeConnection({
       protocol: row.protocol,
       baseUrl: row.baseUrl,
@@ -494,6 +578,43 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
       numCtx: row.numCtx,
     })
     return c.json(modelProbeResultSchema.parse(result))
+  })
+
+  // 音色试听：用默认 TTS 配置合成一句样例，直接把音频字节返回（不落库）
+  app.post('/api/voice-preview', async (c) => {
+    requireAccountUser(c)
+    let voice = ''
+    try {
+      const body = (await readJson(c)) as { voice?: unknown }
+      voice = typeof body?.voice === 'string' ? body.voice.trim() : ''
+    } catch {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest')
+    }
+    if (!voice) return errorEnvelope(c, 400, 'bad_request', 'error.badRequest')
+
+    const tts = repos.modelConfigs.getDefault(DEFAULT_WORKSPACE_ID, 'tts')
+    if (!tts) return errorEnvelope(c, 409, 'tts_not_configured', 'error.badRequest')
+    let conn
+    try {
+      conn = toSpeechConnection(tts, cipher)
+    } catch {
+      return errorEnvelope(c, 500, 'key_unseal_failed', 'model.keyUnsealFailed')
+    }
+    try {
+      const out = await speak(conn, {
+        text: '你好，这是当前音色的试听效果。',
+        voice,
+        format: 'mp3',
+      })
+      // 直接回原生 Response：Hono 的 c.body 类型不接受二进制体
+      return new Response(out.bytes, {
+        status: 200,
+        headers: { 'content-type': out.mime, 'cache-control': 'no-store' },
+      })
+    } catch (err) {
+      const key = err instanceof GatewayError ? err.errorKey : 'model.upstream_error'
+      return errorEnvelope(c, 502, key, 'model.upstream_error')
+    }
   })
 
   /* ----------------------------- 向量检索配置 ----------------------------- */
@@ -1764,6 +1885,198 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     return c.json(loadDecisionDto(repos, updated, room.id))
   })
 
+  /* ------------------------------ 本地 HTTPS 证书 ----------------------------- */
+
+  // 浏览器只在安全上下文（HTTPS / localhost）开放麦克风：
+  // 手机用局域网 IP 访问时需要 HTTPS，这里给管理员一个一键生成自签证书的入口。
+  // 与启动时读取的路径一致：<数据目录>/config/tls（avatarsDir 为 <数据目录>/files/avatars）
+  const tlsDir = join(dirname(dirname(avatarsDir)), 'config', 'tls')
+  app.use('/api/admin/tls', requirePermission(repos, 'admin.settings'))
+  app.use('/api/admin/tls/*', requirePermission(repos, 'admin.settings'))
+
+  app.get('/api/admin/tls', (c) => {
+    const certPath = join(tlsDir, 'cert.pem')
+    const keyPath = join(tlsDir, 'key.pem')
+    const enabled = existsSync(certPath) && existsSync(keyPath)
+    let info: { subject: string; validTo: string; san: string[] } | null = null
+    if (enabled) {
+      try {
+        const cert = new X509Certificate(readFileSync(certPath))
+        info = {
+          subject: cert.subject,
+          validTo: cert.validTo,
+          san: cert.subjectAltName
+            ? cert.subjectAltName.split(', ').map((s) => s.trim())
+            : [],
+        }
+      } catch {
+        info = null
+      }
+    }
+    // 局域网 HTTPS 端口由启动阶段写入；没有就说明没开 HTTPS
+    let httpsPort: number | null = null
+    try {
+      const raw = readFileSync(join(dirname(dirname(avatarsDir)), 'runtime-port-tls'), 'utf8')
+      const parsed = Number.parseInt(raw.trim(), 10)
+      if (Number.isInteger(parsed) && parsed > 0) httpsPort = parsed
+    } catch {
+      httpsPort = null
+    }
+    const lanIps = Object.values(networkInterfaces())
+      .flat()
+      .map((i) => i?.address ?? '')
+      .filter((a) => /^\d+\.\d+\.\d+\.\d+$/.test(a) && !a.startsWith('127.'))
+    // 桌面壳走 http://127.0.0.1，与 HTTPS 监听并存互不影响
+    const desktop = Boolean(process.env.ZEBBY_PARENT_PID)
+    return c.json({ enabled, info, desktop, httpsPort, lanIps })
+  })
+
+  app.post('/api/admin/tls', async (c) => {
+    // 把所有非回环 IPv4 都写进 SAN：换网段后不必重新生成
+    const addresses = Object.values(networkInterfaces())
+      .flat()
+      .map((i) => i?.address ?? '')
+      .filter((a) => /^\d+\.\d+\.\d+\.\d+$/.test(a) && !a.startsWith('127.'))
+    const generated = generateSelfSignedCertificate({
+      hostnames: ['localhost'],
+      ipAddresses: [...new Set([...addresses, '127.0.0.1'])],
+    })
+    mkdirSync(tlsDir, { recursive: true })
+    writeFileSync(join(tlsDir, 'cert.pem'), generated.certPem)
+    writeFileSync(join(tlsDir, 'key.pem'), generated.keyPem)
+    // 写完立刻重启 HTTPS 监听，不需要用户重启进程
+    const applied = applyTls ? await applyTls() : { httpsPort: null }
+    return c.json({
+      ok: true,
+      san: generated.subjectAltNames,
+      notAfter: generated.notAfter.toISOString(),
+      restartRequired: false,
+      httpsPort: applied.httpsPort,
+    })
+  })
+  // -------------------------------- 房间语音 --------------------------------
+
+  /** 语音单独落目录：与头像、聊天图片并列，均位于数据目录下 */
+  const mediaDir = join(dirname(avatarsDir), 'media')
+
+  // 语音上传：仅登录账号；只按魔数判定容器，扩展名与客户端 content-type 不作为依据
+  app.post('/api/rooms/:id/media', async (c) => {
+    const room = requireRoom(c.req.param('id'))
+    requireAccountUser(c)
+    let form: FormData
+    try {
+      form = await c.req.formData()
+    } catch {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest')
+    }
+    const file = form.get('file')
+    if (!(file instanceof File)) {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest')
+    }
+    if (file.size > AUDIO_MAX_BYTES) {
+      return errorEnvelope(c, 413, 'payload_too_large', 'workspace.tooLarge')
+    }
+    const bytes = new Uint8Array(await file.arrayBuffer())
+    const kind = sniffAudio(bytes)
+    if (!kind) {
+      return errorEnvelope(c, 415, 'unsupported_media_type', 'workspace.notAudio')
+    }
+    const asset = repos.fileAssets.create({
+      workspaceId: room.workspaceId,
+      roomId: room.id,
+      path: '',
+      kind: 'audio',
+      size: bytes.length,
+      sha256: sha256Hex(bytes),
+    })
+    const path = saveMediaFile(mediaDir, room.id, asset.id, bytes, kind.ext)
+    repos.fileAssets.updatePath(asset.id, path)
+
+    // 有默认 ASR 时同步转写：失败只回传错误键，音频已入库，不阻断上传与后续重试
+    let transcript = ''
+    let asrErrorKey: string | undefined
+    const asr = repos.modelConfigs.getDefault(DEFAULT_WORKSPACE_ID, 'asr')
+    if (asr) {
+      try {
+        const out = await transcribeAudio(toSpeechConnection(asr, cipher), {
+          bytes,
+          filename: file.name,
+          mime: kind.mime,
+        })
+        transcript = out.text
+      } catch (err) {
+        asrErrorKey = err instanceof GatewayError ? err.errorKey : 'model.upstream_error'
+      }
+    }
+    return c.json(
+      {
+        assetId: asset.id,
+        mediaKind: 'audio',
+        mime: kind.mime,
+        size: bytes.length,
+        transcript,
+        ...(asrErrorKey ? { asrErrorKey } : {}),
+      },
+      201,
+    )
+  })
+
+  // 朗读一条消息：用默认 TTS 与默认音色合成，音频作为派生资产落盘
+  app.post('/api/rooms/:id/messages/:messageId/speech', async (c) => {
+    const room = requireRoom(c.req.param('id'))
+    const tts = repos.modelConfigs.getDefault(DEFAULT_WORKSPACE_ID, 'tts')
+    if (!tts) return errorEnvelope(c, 409, 'tts_not_configured', 'error.badRequest')
+    const message = repos.messages.get(c.req.param('messageId'))
+    if (!message || message.roomId !== room.id) {
+      return errorEnvelope(c, 404, 'not_found', 'error.notFound')
+    }
+    // 只朗读正文：思考过程与工具输出不发声
+    let text = ''
+    try {
+      const payload = JSON.parse(message.payloadJson) as { text?: unknown }
+      if (typeof payload.text === 'string') text = payload.text.trim()
+    } catch {
+      text = ''
+    }
+    if (!text) return errorEnvelope(c, 400, 'bad_request', 'error.badRequest')
+
+    // 协议由配置决定：HTTP 走 openai_compatible / custom_http，千问走 dashscope_ws
+    let conn
+    try {
+      conn = toSpeechConnection(tts, cipher)
+    } catch {
+      return errorEnvelope(c, 500, 'key_unseal_failed', 'model.keyUnsealFailed')
+    }
+    // 音色优先级：分身自己的音色 > 配置的默认音色 > 清单第一个
+    const personaVoiceId = message.personaId
+      ? (repos.personas.get(message.personaId)?.voiceId ?? null)
+      : null
+    const voice = pickVoice(conn.options, personaVoiceId)
+    if (!voice) return errorEnvelope(c, 409, 'tts_voice_missing', 'error.badRequest')
+
+    const input = text.slice(0, maxSpeechChars(conn.options))
+    const rawFormat = conn.options?.format
+    const format = rawFormat === 'wav' || rawFormat === 'opus' ? rawFormat : 'mp3'
+    let out: { bytes: Uint8Array; mime: string }
+    try {
+      out = await speak(conn, { text: input, voice, format })
+    } catch (err) {
+      const key = err instanceof GatewayError ? err.errorKey : 'model.upstream_error'
+      return errorEnvelope(c, 502, key, 'model.upstream_error')
+    }
+    const asset = repos.fileAssets.create({
+      workspaceId: room.workspaceId,
+      roomId: room.id,
+      path: '',
+      kind: 'audio',
+      size: out.bytes.length,
+      sha256: sha256Hex(out.bytes),
+    })
+    const path = saveMediaFile(mediaDir, room.id, asset.id, out.bytes, 'mp3')
+    repos.fileAssets.updatePath(asset.id, path)
+    return c.json({ assetId: asset.id, mime: out.mime, size: out.bytes.length }, 201)
+  })
+
   // ------------------------------- 房间工作区 -------------------------------
 
   const requireRoomDoc = (roomId: string, docId: string): RoomDocRow => {
@@ -1784,7 +2097,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     return c.json(roomDocListResponseSchema.parse({ docs }))
   })
 
-  // 上传：仅登录账号；txt/md 原样入库，PDF/DOCX 抽取正文后入库
+  // 上传：仅登录账号；由转换器抽取正文后入库（详细格式见 domain/doc-parse.ts 的注册表）
   app.post('/api/rooms/:id/docs', async (c) => {
     const room = requireRoom(c.req.param('id'))
     const user = requireAccountUser(c)
@@ -1806,59 +2119,20 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     }
 
     const bytes = new Uint8Array(await file.arrayBuffer())
-    const binary = sniffBinaryDoc(bytes, file.name)
-    if (!binary && file.size > ROOM_DOC_MAX_BYTES) {
+    // 按内容挑选转换器：二进制格式优先，纯文本兜底（脚本/配置/日志无需逐个登记解析器）
+    const converter = pickConverter(bytes, file.name)
+    if (file.size > converter.maxBytes) {
       return errorEnvelope(c, 413, 'payload_too_large', 'workspace.tooLarge')
     }
-
-    let ext: 'txt' | 'md' | 'pdf' | 'docx' | 'xlsx'
-    let mime: string
-    let text = ''
-    let pageMap: string | null = null
-    let status: 'ready' | 'failed' = 'ready'
-
-    if (binary === 'pdf') {
-      ext = 'pdf'
-      mime = PDF_MIME
-      try {
-        const parsed = await parsePdf(bytes)
-        text = parsed.text
-        pageMap = JSON.stringify(parsed.pageMap)
-      } catch (err) {
-        if (!(err instanceof EmptyDocumentError)) {
-          return errorEnvelope(c, 415, 'unsupported_media_type', 'workspace.parseFailed')
-        }
-        // 扫描件没有文本层：保留原件但标记失败，避免被当作可用背景注入
-        status = 'failed'
-      }
-    } else if (binary === 'docx') {
-      ext = 'docx'
-      mime = DOCX_MIME
-      try {
-        text = (await parseDocx(bytes)).text
-      } catch (err) {
-        if (!(err instanceof EmptyDocumentError)) {
-          return errorEnvelope(c, 415, 'unsupported_media_type', 'workspace.parseFailed')
-        }
-        status = 'failed'
-      }
-    } else if (binary === 'xlsx') {
-      ext = 'xlsx'
-      mime = XLSX_MIME
-      try {
-        // 工作簿原件保留供下载与二次修改，抽取文本只用于检索与注入
-        text = extractXlsxText(await readXlsx(bytes))
-      } catch {
-        return errorEnvelope(c, 415, 'unsupported_media_type', 'workspace.parseFailed')
-      }
-    } else {
-      const parsed = parseTextDoc(bytes, file.name)
-      if (!parsed) {
+    let converted: ConvertedDoc
+    try {
+      converted = await converter.convert(bytes, file.name)
+    } catch (err) {
+      // 与「解析失败」区分：不是文本的文件返回 notText，损坏的文档返回 parseFailed
+      if (err instanceof NotTextDocumentError) {
         return errorEnvelope(c, 415, 'unsupported_media_type', 'workspace.notText')
       }
-      ext = parsed.ext
-      mime = parsed.mime
-      text = parsed.text
+      return errorEnvelope(c, 415, 'unsupported_media_type', 'workspace.parseFailed')
     }
 
     const title = sanitizeDocTitle(file.name)
@@ -1866,11 +2140,11 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
       workspaceId: room.workspaceId,
       roomId: room.id,
       path: '',
-      kind: `doc/${ext}`,
+      kind: `doc/${converted.ext}`,
       size: bytes.length,
       sha256: sha256Hex(bytes),
     })
-    const path = saveRoomDocFile(docsDir, room.id, asset.id, bytes, ext)
+    const path = saveRoomDocFile(docsDir, room.id, asset.id, bytes, converted.ext)
     repos.fileAssets.updatePath(asset.id, path)
     // 文档 id 与资产 id 对齐，磁盘文件名形如 {docId}.{ext}
     const doc = repos.roomDocs.create({
@@ -1878,15 +2152,40 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
       roomId: room.id,
       assetId: asset.id,
       title,
-      mime,
-      text,
-      pageMap,
+      mime: converted.mime,
+      text: converted.text,
+      pageMap: converted.pageMap ?? null,
       uploaderId: user.id,
-      status,
+      status: converted.status,
     })
-    if (status === 'ready') {
+    if (converted.status === 'ready') {
       indexRoomDoc(repos, doc)
       vectorIndexer?.enqueue(room.id)
+
+      // 上传成功在对话流留痕：标记「谁在何时引入了这份材料」，
+      // 否则资料只出现在侧栏，无法和后续结论建立时间上的因果链
+      const noteRow = repos.messages.create({
+        roomId: room.id,
+        senderKind: 'human',
+        senderId: user.id,
+        type: 'quote',
+        payloadJson: JSON.stringify({
+          type: 'quote',
+          text: `上传了《${doc.title}》`,
+          refs: [{ kind: 'kb', fileId: doc.id, fileName: doc.title }],
+        }),
+        threadRootId: null,
+        replyToId: null,
+        status: 'done',
+        modelConfigId: null,
+        personaId: null,
+        searchText: `上传了《${doc.title}》`,
+        refs: [],
+      })
+      const session = manager?.get(room.id)
+      if (session) {
+        manager!.sink(room.id).emit('message.created', { message: toMessageDto(noteRow) })
+      }
     }
     emitWorkspaceUpdated(room.id)
     return c.json(roomDocUploadResponseSchema.parse({ doc: toRoomDocDto(repos, doc) }), 201)
@@ -2210,8 +2509,27 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
       threadRootId = root.threadRootId ?? root.id
     }
 
+    // 语音等媒体附件必须属于本房间，且只接受语音资产；图片仍走多模态的 imageAssetIds
+    const attachments: MediaAttachment[] = []
+    const seenAttachments = new Set<string>()
+    for (const assetId of d.attachmentAssetIds ?? []) {
+      if (seenAttachments.has(assetId)) continue
+      seenAttachments.add(assetId)
+      const asset = repos.fileAssets.get(assetId)
+      if (!asset || asset.roomId !== room.id || asset.kind !== 'audio') {
+        throw new ResponseError(400, 'ref_invalid', 'room.refInvalid')
+      }
+      attachments.push({
+        assetId: asset.id,
+        mediaKind: 'audio',
+        role: 'source',
+        status: 'ready',
+      })
+    }
+
     // 图片只有 assetId（不含 base64），provider 层才解码进 messages
     const hasImages = !!d.imageAssetIds?.length
+    const hasAttachments = attachments.length > 0
     const type: 'text' | 'quote' | 'image' = refs.length > 0
       ? 'quote'
       : !d.text && hasImages
@@ -2219,14 +2537,15 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
         : 'text'
     const payload: Record<string, unknown> = { type }
     if (refs.length > 0) {
-      payload.text = d.text
+      payload.text = d.text ?? ''
       payload.refs = refs
     } else if (type === 'image') {
       payload.imageAssetIds = d.imageAssetIds
     } else {
-      payload.text = d.text
+      payload.text = d.text ?? ''
       if (hasImages) payload.imageAssetIds = d.imageAssetIds
     }
+    if (hasAttachments) payload.attachments = attachments
 
     try {
       const row = repos.messages.create({
@@ -2240,7 +2559,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
         status: 'done',
         modelConfigId: null,
         personaId: null,
-        searchText: d.text || (hasImages ? '[图片]' : ''),
+        searchText: d.text || (hasImages ? '[图片]' : hasAttachments ? '[语音]' : ''),
         refs: refs.flatMap((r) =>
           r.kind === 'human' ? [{ refMessageId: r.messageId, excerpt: r.excerpt }] : [],
         ),

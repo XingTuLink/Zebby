@@ -42,4 +42,42 @@ export type {
   EmbeddingResult,
   EmbeddingRuntimeOptions,
 } from './embedding.js'
+
+export { transcribe, synthesize, DEFAULT_AUDIO_TIMEOUT_MS } from './audio.js'
+export type {
+  AudioConnection,
+  AudioRuntimeOptions,
+  SynthesizeInput,
+  SpeechFormat,
+  TranscribeInput,
+} from './audio.js'
+
+export {
+  speak,
+  transcribeAudio,
+  probeSpeech,
+  listSpeechAdapters,
+  resolveSpeechAdapter,
+  resolveDashscopeWsUrl,
+  openaiHttpAdapter,
+  dashscopeWsAdapter,
+  templateHttpAdapter,
+  concatBytes,
+  silentWav,
+} from './speech/index.js'
+export type {
+  ProbeOutcome,
+  SpeechAdapter,
+  SpeechCapability,
+  SpeechConnection,
+  SpeechRuntimeOptions,
+  SynthesizeRequest,
+  SynthesizeResult,
+  TranscribeRequest,
+  TranscribeResult,
+  AsrTemplate,
+  TtsTemplate,
+  HttpTemplateSpec,
+} from './speech/index.js'
+
 export type { FetchLike, ProviderConnection, ProviderRuntimeOptions } from './types.js'

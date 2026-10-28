@@ -18,6 +18,49 @@
         } catch (e) {}
       })()
     </script>
+    <script>
+      /*
+       * 老浏览器兼容层：
+       * 1) structuredClone 是 Chrome 98 / Safari 15.4 才有的 API，依赖包里会用到；
+       *    缺失时应用会在启动阶段抛错，表现为「纯白屏」。这里用 JSON 深拷贝兜底，
+       *    只在缺失时生效，现代浏览器不受影响。
+       * 2) Tailwind v4 的样式依赖 color-mix()（Chrome 111 / Safari 16.2+）。
+       *    缺它时布局会散但页面还能跑，所以只挂提示条，不拦页面。
+       */
+      ;(function () {
+        if (typeof window.structuredClone !== 'function') {
+          window.structuredClone = function (value) {
+            if (value === undefined) return value
+            try {
+              return JSON.parse(JSON.stringify(value))
+            } catch (e) {
+              return value
+            }
+          }
+        }
+        var supportsColorMix =
+          typeof CSS !== 'undefined' &&
+          typeof CSS.supports === 'function' &&
+          CSS.supports('color', 'color-mix(in srgb, red, blue)')
+        if (supportsColorMix) return
+        function showTip() {
+          var tip = document.createElement('div')
+          tip.setAttribute(
+            'style',
+            'position:fixed;left:0;right:0;top:0;z-index:2147483647;padding:10px 14px;' +
+              'font:13px/1.5 system-ui,-apple-system,sans-serif;background:#8a6d00;color:#fff;text-align:center',
+          )
+          tip.textContent =
+            '当前浏览器版本较旧，界面可能显示异常。建议用最新版 Chrome / Safari / Edge 打开。'
+          document.body.appendChild(tip)
+        }
+        if (document.readyState === 'loading') {
+          document.addEventListener('DOMContentLoaded', showTip)
+        } else {
+          showTip()
+        }
+      })()
+    </script>
   </head>
   <body>
     <div id="root"></div>

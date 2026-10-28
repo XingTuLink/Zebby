@@ -280,6 +280,40 @@ export const api = {
   roomExportUrl: (roomId: string, includeSignals: boolean) =>
     `/api/rooms/${roomId}/export?format=md${includeSignals ? '&include=signals' : ''}`,
 
+  /** 用表单里尚未保存的值探测连通性（不必先保存） */
+  probeModelConfigDraft: (input: {
+    id?: string
+    kind: 'llm' | 'asr' | 'tts'
+    protocol: string
+    baseUrl: string
+    modelName: string
+    apiKey?: string
+    capability?: unknown
+  }) =>
+    request<ModelProbeResult>('/api/model-configs/probe', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  /** 本地 HTTPS 证书状态：是否已生成、SAN 与到期时间 */
+  getTlsStatus: () =>
+    request<{
+      enabled: boolean
+      info: { subject: string; validTo: string; san: string[] } | null
+      /** 桌面壳模式：窗口走 http 127.0.0.1，与 HTTPS 监听并存 */
+      desktop: boolean
+      /** 局域网 HTTPS 端口；null = 尚未启用 */
+      httpsPort: number | null
+      /** 本机局域网 IPv4，供界面拼出可访问地址 */
+      lanIps: string[]
+    }>('/api/admin/tls'),
+  /** 一键生成自签证书（写入 data/config/tls，重启服务后生效） */
+  generateTls: () =>
+    request<{
+      ok: boolean
+      san: string[]
+      notAfter: string
+      restartRequired: boolean
+    }>('/api/admin/tls', { method: 'POST' }),
   uploadAvatar: (file: Blob) => {
     const form = new FormData()
     form.append('file', file, 'avatar.png')
@@ -512,6 +546,8 @@ export const api = {
       mentionPersonaIds?: string[]
       /** 本条消息附带的聊天图片 asset id；最多 3 张 */
       imageAssetIds?: string[]
+      /** 本条消息附带的语音 asset id（先经 uploadAudio 上传）；转写稿放在 text */
+      attachmentAssetIds?: string[]
     },
   ) =>
     request<MessageDto>(`/api/rooms/${roomId}/messages`, {
@@ -532,8 +568,49 @@ export const api = {
           ? { mentionPersonaIds: input.mentionPersonaIds }
           : {}),
         ...(input.imageAssetIds?.length ? { imageAssetIds: input.imageAssetIds } : {}),
+        ...(input.attachmentAssetIds?.length
+          ? { attachmentAssetIds: input.attachmentAssetIds }
+          : {}),
       }),
     }),
+  /** 上传一段语音；配置了默认 ASR 时返回转写稿，失败只带 asrErrorKey */
+  uploadAudio: (roomId: string, file: Blob) => {
+    const form = new FormData()
+    form.append('file', file, 'voice.webm')
+    return request<{
+      assetId: string
+      mediaKind: 'audio'
+      mime: string
+      size: number
+      transcript: string
+      asrErrorKey?: string
+    }>(`/api/rooms/${roomId}/media`, { method: 'POST', body: form })
+  },
+  /** 音色试听：直接拿音频字节，用 objectURL 播放，不产生资产 */
+  previewVoice: async (voice: string): Promise<Blob> => {
+    const res = await fetch('/api/voice-preview', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ voice }),
+    })
+    if (!res.ok) {
+      let messageKey = 'error.generic'
+      try {
+        const body = (await res.json()) as { error?: { messageKey?: string } }
+        if (body?.error?.messageKey) messageKey = body.error.messageKey
+      } catch {
+        // 非 JSON 错误体沿用通用文案
+      }
+      throw new ApiError(res.status, messageKey)
+    }
+    return await res.blob()
+  },
+  /** 朗读一条消息：返回已落盘的派生音频资产 id */
+  speakMessage: (roomId: string, messageId: string) =>
+    request<{ assetId: string; mime: string; size: number }>(
+      `/api/rooms/${roomId}/messages/${messageId}/speech`,
+      { method: 'POST' },
+    ),
   pinMessage: (roomId: string, messageId: string, pinned: boolean) =>
     request<MessageDto>(`/api/rooms/${roomId}/messages/${messageId}/pin`, {
       method: 'POST',

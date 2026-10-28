@@ -1,4 +1,5 @@
 import type { ModelProvider } from '@zebby/core'
+import { GatewayError } from './errors.js'
 import { OpenAICompatibleProvider } from './providers/openai-compatible.js'
 import { OllamaProvider } from './providers/ollama.js'
 import type { ProviderConnection, ProviderRuntimeOptions } from './types.js'
@@ -15,6 +16,13 @@ export function createProvider(
       ...(conn.numCtx != null ? { numCtx: conn.numCtx } : {}),
       ...runtime,
     })
+  }
+  // 语音类协议没有对话能力，用错地方时明确报错而不是悄悄走 OpenAI 兼容
+  if (conn.protocol !== 'openai_compatible') {
+    throw new GatewayError(
+      'model.config_invalid',
+      `协议 ${conn.protocol} 不能用于对话模型；分身请绑定 llm 类型的配置`,
+    )
   }
   return new OpenAICompatibleProvider({
     baseUrl: conn.baseUrl,

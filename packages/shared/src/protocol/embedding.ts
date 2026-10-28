@@ -1,12 +1,12 @@
 import { z } from 'zod'
-import { protocolSchema } from './settings.js'
+import { embeddingProtocolSchema } from './settings.js'
 
 /** 向量检索配置（工作区级）。与聊天模型配置分开，避免混入分身选型。 */
 export const embeddingConfigSchema = z.object({
   id: z.string(),
   workspaceId: z.string(),
   name: z.string(),
-  protocol: protocolSchema,
+  protocol: embeddingProtocolSchema,
   baseUrl: z.string(),
   modelName: z.string(),
   /** 向量维度；0 = 尚未成功调用过，未知 */
@@ -22,7 +22,7 @@ const modelName = z.string().trim().min(1).max(120)
 export const embeddingConfigCreateSchema = z
   .object({
     name: z.string().trim().min(1).max(40),
-    protocol: protocolSchema,
+    protocol: embeddingProtocolSchema,
     baseUrl,
     modelName,
     /** 明文密钥仅出现在写请求；空串/null 表示无密钥 */
@@ -35,7 +35,7 @@ export type EmbeddingConfigCreate = z.infer<typeof embeddingConfigCreateSchema>
 export const embeddingConfigPatchSchema = z
   .object({
     name: z.string().trim().min(1).max(40).optional(),
-    protocol: protocolSchema.optional(),
+    protocol: embeddingProtocolSchema.optional(),
     baseUrl: baseUrl.optional(),
     modelName: modelName.optional(),
     /** 给出非空串=更换密钥；null=清除；字段缺省=保持不变 */

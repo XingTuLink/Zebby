@@ -5,10 +5,12 @@ import {
   Hand,
   Loader2,
   MessageSquarePlus,
+  Mic,
   Paperclip,
   Quote as QuoteIcon,
   Reply as ReplyIcon,
   SendHorizontal,
+  Square,
   X,
 } from 'lucide-react'
 import { Avatar } from '../../components/Avatar.js'
@@ -82,6 +84,12 @@ export interface ComposerProps {
   onUploadImage: (file: File) => void
   onRemoveImage: (assetId: string) => void
   imageUploading: boolean
+  /** 语音录制完成：由上层负责上传并用转写稿回填输入框 */
+  onVoiceCaptured?: (blob: Blob) => void
+  /** 录音失败时回传 i18n key（安全上下文缺失、权限被拒等） */
+  onVoiceError?: (messageKey: string) => void
+  /** 上传 + 转写进行中：显示"转写中"状态，避免用户以为卡住 */
+  voiceBusy?: boolean
 }
 
 /** 光标前正在输入的 @ 查询：@ 前须是行首/空白/标点，查询中不含空白 */
@@ -111,12 +119,84 @@ export function Composer({
   onUploadImage,
   onRemoveImage,
   imageUploading,
+  onVoiceCaptured,
+  onVoiceError,
+  voiceBusy = false,
 }: ComposerProps) {
   const { t } = useTranslation()
   const wide = useIsWide()
   const typingSent = useRef(false)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  /** 语音录制：开始时申请麦克风，停止时把整段音频交给上层上传 */
+  const [recording, setRecording] = useState(false)
+  const [seconds, setSeconds] = useState(0)
+  const recorderRef = useRef<MediaRecorder | null>(null)
+  const chunksRef = useRef<Blob[]>([])
+  const tickRef = useRef<ReturnType<typeof setInterval> | null>(null)
+
+  /** 录音计时：让用户看到秒数在走，确认没坏 */
+  useEffect(() => {
+    if (!recording) {
+      if (tickRef.current) {
+        clearInterval(tickRef.current)
+        tickRef.current = null
+      }
+      return
+    }
+    setSeconds(0)
+    tickRef.current = setInterval(() => setSeconds((s) => s + 1), 1000)
+    return () => {
+      if (tickRef.current) {
+        clearInterval(tickRef.current)
+        tickRef.current = null
+      }
+    }
+  }, [recording])
+
+  async function toggleRecord() {
+    if (recording) {
+      recorderRef.current?.stop()
+      return
+    }
+    if (!onVoiceCaptured) return
+    // 浏览器只在 HTTPS 或 localhost 下开放麦克风：
+    // 手机用局域网 IP 走 http 访问时这里必然失败，必须给出明确提示而不是静默返回
+    if (typeof window !== 'undefined' && !window.isSecureContext) {
+      onVoiceError?.('rooms.voiceInsecure')
+      return
+    }
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      onVoiceError?.('rooms.voiceUnsupported')
+      return
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      const recorder = new MediaRecorder(stream)
+      chunksRef.current = []
+      recorder.ondataavailable = (e) => {
+        if (e.data.size > 0) chunksRef.current.push(e.data)
+      }
+      recorder.onstop = () => {
+        for (const track of stream.getTracks()) track.stop()
+        recorderRef.current = null
+        setRecording(false)
+        if (tickRef.current) {
+          clearInterval(tickRef.current)
+          tickRef.current = null
+        }
+        const blob = new Blob(chunksRef.current, { type: recorder.mimeType || 'audio/webm' })
+        if (blob.size > 0) onVoiceCaptured(blob)
+      }
+      recorder.start()
+      recorderRef.current = recorder
+      setRecording(true)
+    } catch (err) {
+      setRecording(false)
+      const name = (err as { name?: string } | null)?.name
+      onVoiceError?.(name === 'NotAllowedError' ? 'rooms.voiceDenied' : 'rooms.voiceFailed')
+    }
+  }
   /** 已从弹窗确认插入的 @ 项；发送时按正文是否仍含 token 过滤 */
   const pickedMentions = useRef<Map<string, string>>(new Map())
   const [mentionQuery, setMentionQuery] = useState<string | null>(null)
@@ -392,6 +472,28 @@ export function Composer({
               ))}
             </div>
           ) : null}
+          {recording || voiceBusy ? (
+            <div className="mb-2 flex items-center gap-2 rounded-button bg-danger-soft px-3 py-2 text-[13px] text-danger">
+              {recording ? (
+                <>
+                  <span className="relative flex h-2.5 w-2.5">
+                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-danger opacity-75" />
+                    <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-danger" />
+                  </span>
+                  <span className="font-medium tabular-nums">
+                    {t('rooms.recordingNow')} {Math.floor(seconds / 60)}:
+                    {String(seconds % 60).padStart(2, '0')}
+                  </span>
+                  <span className="text-danger/70">{t('rooms.recordingHint')}</span>
+                </>
+              ) : (
+                <>
+                  <Loader2 size={13} className="animate-spin" />
+                  <span>{t('rooms.transcribing')}</span>
+                </>
+              )}
+            </div>
+          ) : null}
           {/* 一整条胶囊：图标、输入框、发送都在这条里，不再各占一个方块 */}
           <div className="flex items-end gap-1.5 rounded-[22px] border border-line bg-surface py-1.5 pl-1.5 pr-1.5 transition-colors duration-[180ms] focus-within:border-accent/60">
             {canAttach && !isClosed ? (
@@ -407,6 +509,24 @@ export function Composer({
                   <Loader2 size={17} strokeWidth={1.6} className="animate-spin" />
                 ) : (
                   <Paperclip size={17} strokeWidth={1.6} />
+                )}
+              </Button>
+            ) : null}
+            {onVoiceCaptured && !isClosed ? (
+              <Button
+                type="button"
+                variant="ghost"
+                aria-label={recording ? t('rooms.voiceStop') : t('rooms.voiceStart')}
+                onClick={() => void toggleRecord()}
+                className={cn(
+                  'h-9 w-9 shrink-0 rounded-full !px-0',
+                  recording ? 'animate-pulse bg-danger-soft text-danger' : 'text-tertiary',
+                )}
+              >
+                {recording ? (
+                  <Square size={15} strokeWidth={1.6} />
+                ) : (
+                  <Mic size={17} strokeWidth={1.6} />
                 )}
               </Button>
             ) : null}

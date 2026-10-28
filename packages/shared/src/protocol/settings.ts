@@ -12,7 +12,22 @@ const NUM_CTX_MAX = 131_072
 /** 工作区注入字符预算上限（模型级覆盖） */
 export const CONTEXT_BUDGET_MAX = 100_000
 
-export const protocolSchema = z.enum(['openai_compatible', 'ollama'])
+/**
+ * 接口方言（不是传输方式）：决定用哪个适配器去说话。
+ * - openai_compatible：OpenAI 形状的 HTTP 接口
+ * - ollama：Ollama 形状的 HTTP 接口
+ * - dashscope_ws：千问 WebSocket 语音协议
+ * - custom_http：用户在 capability.template 里自定义的 HTTP 模板
+ */
+export const protocolSchema = z.enum([
+  'openai_compatible',
+  'ollama',
+  'dashscope_ws',
+  'custom_http',
+])
+
+/** 向量化接口只有两种方言：语音类协议不适用于 embedding */
+export const embeddingProtocolSchema = z.enum(['openai_compatible', 'ollama'])
 export const avatarKindSchema = z.enum(['default', 'upload'])
 export const contactVisibilitySchema = z.enum(['workspace', 'private'])
 
@@ -44,10 +59,49 @@ export type ProfileUpdate = z.infer<typeof profileUpdateSchema>
 
 /* --------------------------------- 模型配置 --------------------------------- */
 
+/** 能力类型：三类共用连接层，只有调用端点与特有参数不同 */
+export const modelConfigKindSchema = z.enum(['llm', 'asr', 'tts'])
+export type ModelConfigKindDto = z.infer<typeof modelConfigKindSchema>
+
+/** TTS 的一个可选音色；label 缺省时前端直接显示 id */
+export const ttsVoiceSchema = z
+  .object({
+    id: z.string().trim().min(1).max(120),
+    label: z.string().trim().max(80).optional(),
+    /** 语言提示（如 zh-CN），用于按分身语言过滤音色 */
+    lang: z.string().trim().max(20).optional(),
+  })
+  .strict()
+export type TtsVoice = z.infer<typeof ttsVoiceSchema>
+
+/**
+ * 能力特有参数：asr 用语言与时长上限，tts 用音色清单与默认音色。
+ * 两种能力共用同一对象形状，未用到的字段留空。
+ */
+export const modelCapabilitySchema = z
+  .object({
+    /** ASR：语言提示与单次时长上限 */
+    languages: z.array(z.string().trim().max(20)).max(10).optional(),
+    maxSeconds: z.number().int().min(1).max(3600).optional(),
+    /** TTS：可用音色、默认音色、输出格式与单次字符上限 */
+    voices: z.array(ttsVoiceSchema).max(200).optional(),
+    defaultVoiceId: z.string().trim().max(120).optional(),
+    format: z.enum(['mp3', 'wav', 'opus']).optional(),
+    maxChars: z.number().int().min(1).max(20000).optional(),
+    /** custom_http 的声明式模板：把任意厂商的 HTTP 形状映射成中性请求 */
+    template: z.record(z.unknown()).optional(),
+  })
+  .strict()
+export type ModelCapability = z.infer<typeof modelCapabilitySchema>
+
 export const modelConfigSchema = z.object({
   id: z.string(),
   workspaceId: z.string(),
   name: z.string(),
+  /** 能力类型：llm 对话 / asr 语音识别 / tts 语音合成 */
+  kind: modelConfigKindSchema,
+  /** 能力特有参数；llm 为 null */
+  capability: modelCapabilitySchema.nullable(),
   protocol: protocolSchema,
   baseUrl: z.string(),
   modelName: z.string(),
@@ -59,7 +113,7 @@ export const modelConfigSchema = z.object({
   /** 工作区注入字符预算；null = 跟随全局默认 16000 */
   contextBudget: z.number().int().nullable(),
   enabled: z.boolean(),
-  /** 工作区内至多一个默认模型；新建分身等场景按此显式预选 */
+  /** 每种能力至多一个默认：设默认 ASR 不会顶掉默认 LLM */
   isDefault: z.boolean(),
   createdAt: z.number().int(),
 })
@@ -74,6 +128,9 @@ const modelName = z.string().trim().min(1).max(MODEL_NAME_MAX)
 export const modelConfigCreateSchema = z
   .object({
     name: z.string().trim().min(1).max(NAME_MAX),
+    /** 缺省为对话模型，保证老调用方语义不变 */
+    kind: modelConfigKindSchema.default('llm'),
+    capability: modelCapabilitySchema.nullish(),
     protocol: protocolSchema,
     baseUrl,
     modelName,
@@ -84,15 +141,17 @@ export const modelConfigCreateSchema = z
     numCtx: numCtx.nullish(),
     contextBudget: contextBudget.nullish(),
     enabled: z.boolean().default(true),
-    /** 显式设为工作区默认（同工作区其余配置自动取消标记） */
+    /** 显式设为该能力的默认（同工作区同能力的其余配置自动取消标记） */
     isDefault: z.boolean().optional(),
   })
   .strict()
 export type ModelConfigCreate = z.infer<typeof modelConfigCreateSchema>
 
+/** kind 建库后不可改：分身按 llm 引用配置，改类型会让既有引用失去语义 */
 export const modelConfigPatchSchema = z
   .object({
     name: z.string().trim().min(1).max(NAME_MAX).optional(),
+    capability: modelCapabilitySchema.nullish(),
     protocol: protocolSchema.optional(),
     baseUrl: baseUrl.optional(),
     modelName: modelName.optional(),
@@ -121,6 +180,8 @@ export const personaSchema = z.object({
   personality: z.string(),
   /** 默认议事席位；null=普通分身 */
   defaultSeatRole: z.enum(['facilitator', 'clerk', 'draftsperson']).nullable(),
+  /** TTS 音色 id；null=跟随默认 TTS 配置的 defaultVoiceId */
+  voiceId: z.string().max(120).nullable(),
   archivedAt: z.number().int().nullable(),
 })
 export type Persona = z.infer<typeof personaSchema>
@@ -134,6 +195,8 @@ export const personaCreateSchema = z
     personality: z.string().max(PERSONALITY_MAX).default(''),
     /** 默认议事席位；缺省/null=普通分身 */
     defaultSeatRole: z.enum(['facilitator', 'clerk', 'draftsperson']).nullable().optional(),
+    /** TTS 音色 id；缺省/null=跟随默认 TTS 配置 */
+    voiceId: z.string().trim().max(120).nullable().default(null),
   })
   .strict()
 export type PersonaCreate = z.infer<typeof personaCreateSchema>
@@ -147,6 +210,8 @@ export const personaPatchSchema = z
     personality: z.string().max(PERSONALITY_MAX).optional(),
     /** 三态：缺省保持、null 清除、非空更换 */
     defaultSeatRole: z.enum(['facilitator', 'clerk', 'draftsperson']).nullable().optional(),
+    /** 三态：缺省保持、null 回落到默认音色、非空指定音色 */
+    voiceId: z.string().trim().max(120).nullable().optional(),
   })
   .strict()
 export type PersonaPatchInput = z.infer<typeof personaPatchSchema>

@@ -152,12 +152,12 @@ describe('ModelConfigRepository', () => {
       baseUrl: 'http://127.0.0.1:11434',
       modelName: 'q2',
     }
-    expect(repos.modelConfigs.existsInWorkspace(ws.id)).toBe(false)
+    expect(repos.modelConfigs.existsInWorkspace(ws.id, 'llm')).toBe(false)
 
     const a = repos.modelConfigs.create({ ...base, workspaceId: ws.id, name: 'A' })
     const b = repos.modelConfigs.create({ ...base, workspaceId: ws.id, name: 'B' })
-    expect(repos.modelConfigs.existsInWorkspace(ws.id)).toBe(true)
-    expect(repos.modelConfigs.existsInWorkspace(otherWs.id)).toBe(false)
+    expect(repos.modelConfigs.existsInWorkspace(ws.id, 'llm')).toBe(true)
+    expect(repos.modelConfigs.existsInWorkspace(otherWs.id, 'llm')).toBe(false)
 
     repos.modelConfigs.setDefault(ws.id, a.id)
     expect(repos.modelConfigs.get(a.id)?.isDefault).toBe(true)

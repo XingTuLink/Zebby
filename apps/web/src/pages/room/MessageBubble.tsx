@@ -6,10 +6,12 @@ import {
   Check,
   ChevronDown,
   Copy,
+  Loader2,
   MessagesSquare,
   Pin,
   Quote as QuoteIcon,
   Reply as ReplyIcon,
+  Volume2,
 } from 'lucide-react'
 import type { MessageDto, Persona, ReactionCounts, ReactionKind } from '@zebby/shared'
 import { Avatar } from '../../components/Avatar.js'
@@ -17,8 +19,10 @@ import { Markdown } from '../../components/Markdown.js'
 import { PersonaProfilePopover } from '../../components/PersonaProfilePopover.js'
 import { QuoteCards, type HumanRefMeta } from '../../components/QuoteCard.js'
 import { cn } from '../../components/ui.js'
+import { api } from '../../lib/api.js'
 import { copyText } from '../../lib/clipboard.js'
 import { ToolCallCard } from './ToolCallCard.js'
+import { VoicePlayer } from './VoicePlayer.js'
 
 export interface MessageBubbleProps {
   message: MessageDto
@@ -113,6 +117,44 @@ export function MessageBubble({
   const lastLocalFxAt = useRef(0)
   const bodyCollapsible =
     copyText !== null && message.status !== 'streaming' && copyText.length > 600
+
+  /** 语音附件只渲染音频；图片走上面的多模态通道 */
+  const audioAttachments =
+    message.payload.type === 'text' || message.payload.type === 'quote'
+      ? (message.payload.attachments ?? []).filter((a) => a.mediaKind === 'audio')
+      : []
+  /** 只有分身发言且有正文时才提供朗读 */
+  const speakableText = 'text' in message.payload ? message.payload.text.trim() : ''
+  const canSpeak = message.senderKind === 'persona' && speakableText.length > 0
+  const [speaking, setSpeaking] = useState(false)
+  const speechRef = useRef<HTMLAudioElement | null>(null)
+
+  /** 朗读：首次点击合成并播放，播放中再点击则停止 */
+  async function handleSpeak() {
+    if (speechRef.current) {
+      speechRef.current.pause()
+      speechRef.current = null
+      setSpeaking(false)
+      return
+    }
+    setSpeaking(true)
+    try {
+      const out = await api.speakMessage(message.roomId, message.id)
+      const audio = new Audio(`/api/assets/${out.assetId}`)
+      speechRef.current = audio
+      audio.onended = () => {
+        speechRef.current = null
+        setSpeaking(false)
+      }
+      audio.onerror = () => {
+        speechRef.current = null
+        setSpeaking(false)
+      }
+      await audio.play()
+    } catch {
+      setSpeaking(false)
+    }
+  }
 
   /** 点击即播放花/茄动效并送出（连点连送，无数量限制） */
   const handleReactionClick = (kind: ReactionKind) => (ev: ReactMouseEvent<HTMLButtonElement>) => {
@@ -327,6 +369,18 @@ export function MessageBubble({
               <Markdown text={message.payload.text} onCite={onCite} />
             </div>
           ) : null}
+          {canSpeak ? (
+            <div className="mt-1.5 flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => void handleSpeak()}
+                className="flex items-center gap-1 rounded-full border border-line px-2 py-0.5 text-[11px] text-secondary transition-colors hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                {speaking ? <Loader2 size={12} className="animate-spin" /> : <Volume2 size={12} />}
+                {speaking ? t('room.stopSpeaking') : t('room.speak')}
+              </button>
+            </div>
+          ) : null}
           {(message.payload.type === 'text' || message.payload.type === 'image') &&
           message.payload.imageAssetIds?.length ? (
             <div className="mt-2 flex flex-wrap gap-2">
@@ -347,6 +401,9 @@ export function MessageBubble({
               ))}
             </div>
           ) : null}
+          {audioAttachments.map((a) => (
+            <VoicePlayer key={a.assetId} src={`/api/assets/${a.assetId}`} />
+          ))}
           {bodyCollapsible ? (
             <button
               type="button"

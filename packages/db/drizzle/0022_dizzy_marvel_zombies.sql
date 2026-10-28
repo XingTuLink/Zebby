@@ -1,0 +1,1 @@
+ALTER TABLE `personas` ADD `voice_id` text;

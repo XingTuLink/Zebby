@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Cherry, Pencil, Plus, Sparkles, Tags, Trash2, Users } from 'lucide-react'
@@ -178,6 +178,8 @@ interface PersonaForm {
   avatarKind: Persona['avatarKind']
   avatarRef: string | null
   defaultSeatRole: SeatRole | null
+  /** TTS 音色 id；null = 跟随默认 TTS 配置 */
+  voiceId: string | null
 }
 
 function PersonaFormModal({
@@ -216,8 +218,16 @@ function PersonaFormModal({
     avatarKind: persona?.avatarKind ?? 'default',
     avatarRef: persona?.avatarRef ?? 'default:zebra-1',
     defaultSeatRole: persona?.defaultSeatRole ?? null,
+    voiceId: persona?.voiceId ?? null,
   })
   const [errorKey, setErrorKey] = useState<string | null>(null)
+  // 音色候选来自默认 TTS 配置；没有 TTS 配置时整个字段不显示
+  const ttsVoices = useMemo(() => {
+    const configs = modelsQuery.data ?? []
+    const tts =
+      configs.find((m) => m.kind === 'tts' && m.isDefault) ?? configs.find((m) => m.kind === 'tts')
+    return tts?.capability?.voices ?? []
+  }, [modelsQuery.data])
   const [skillIds, setSkillIds] = useState<string[]>([])
   const [mcpBindings, setMcpBindings] = useState<PersonaMcpBinding[]>([])
   const skillsLoaded = useRef(false)
@@ -262,6 +272,7 @@ function PersonaFormModal({
           avatarKind: form.avatarKind,
           avatarRef: form.avatarRef,
           defaultSeatRole: form.defaultSeatRole,
+          voiceId: form.voiceId,
         })
         await api.bindPersonaSkills(persona.id, skillIds)
         await api.bindPersonaMcpTools(persona.id, mcpBindings)
@@ -273,6 +284,7 @@ function PersonaFormModal({
           avatarKind: form.avatarKind,
           avatarRef: form.avatarRef,
           defaultSeatRole: form.defaultSeatRole,
+          voiceId: form.voiceId,
         })
         if (skillIds.length > 0) await api.bindPersonaSkills(created.id, skillIds)
         if (mcpBindings.length > 0) await api.bindPersonaMcpTools(created.id, mcpBindings)
@@ -285,6 +297,28 @@ function PersonaFormModal({
   })
 
   const [refining, setRefining] = useState(false)
+  const [previewing, setPreviewing] = useState(false)
+
+  /** 试听当前音色：用默认 TTS 配置合成一句样例，objectURL 播放，不落库 */
+  async function previewVoice(voice: string) {
+    if (!voice || previewing) return
+    setPreviewing(true)
+    try {
+      const blob = await api.previewVoice(voice)
+      const url = URL.createObjectURL(blob)
+      const audio = new Audio(url)
+      const done = () => {
+        URL.revokeObjectURL(url)
+        setPreviewing(false)
+      }
+      audio.onended = done
+      audio.onerror = done
+      await audio.play()
+    } catch (e) {
+      setPreviewing(false)
+      setErrorKey(errKeyOf(e))
+    }
+  }
 
   async function handleRefine() {
     if (!form.modelConfigId || refining) return
@@ -413,6 +447,35 @@ function PersonaFormModal({
               })}
             </Select>
           </Field>
+
+          {ttsVoices.length > 0 ? (
+            <Field label={t('personas.voice')} hint={t('personas.voiceHint')}>
+              <div className="flex items-center gap-2">
+                <Select
+                  id="p-voice"
+                  className="flex-1"
+                  value={form.voiceId ?? ''}
+                  onChange={(e) => set('voiceId', e.target.value || null)}
+                >
+                  <option value="">{t('personas.voiceDefault')}</option>
+                  {ttsVoices.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.label ?? v.id}
+                      {v.lang ? ` · ${v.lang}` : ''}
+                    </option>
+                  ))}
+                </Select>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  disabled={previewing}
+                  onClick={() => void previewVoice(form.voiceId || ttsVoices[0]?.id || '')}
+                >
+                  {previewing ? t('personas.previewing') : t('personas.previewVoice')}
+                </Button>
+              </div>
+            </Field>
+          ) : null}
 
           <Field label={t('personas.avatar')}>
             <AvatarPicker

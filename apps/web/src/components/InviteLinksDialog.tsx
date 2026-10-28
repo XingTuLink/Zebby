@@ -65,17 +65,20 @@ export function InviteLinksDialog({
 
   // 本机访问（localhost / 127.0.0.1）时换成服务端上报的局域网 IPv4 + 实际服务端口，
   // 避免把开发端口或回环地址写进分享链接；经域名 / 局域网 IP 访问时沿用当前 origin
+  const loopback = useMemo(() => {
+    const host = window.location.hostname
+    return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]'
+  }, [])
+
+  // 有局域网 HTTPS 就用它：手机端录音要求安全上下文，一个链接即可
   const baseUrl = useMemo(() => {
     if (!open) return ''
-    const { protocol, hostname, origin } = window.location
-    const loopback =
-      hostname === 'localhost' ||
-      hostname === '127.0.0.1' ||
-      hostname === '::1' ||
-      hostname === '[::1]'
+    const { protocol, origin } = window.location
     const info = networkQuery.data
-    return loopback && info?.ipv4[0] ? `${protocol}//${info.ipv4[0]}:${info.port}` : origin
-  }, [open, networkQuery.data])
+    if (!loopback || !info?.ipv4[0]) return origin
+    if (info.httpsPort) return `https://${info.ipv4[0]}:${info.httpsPort}`
+    return `${protocol}//${info.ipv4[0]}:${info.port}`
+  }, [open, loopback, networkQuery.data])
 
   const createdUrl = useMemo(() => {
     const base = baseUrl.trim().replace(/\/+$/, '')
@@ -123,6 +126,7 @@ export function InviteLinksDialog({
       setError(t('invite.copyFailed'))
     }
   }
+
 
   function revoke(linkId: string) {
     if (!window.confirm(t('invite.revokeConfirm'))) return
@@ -218,6 +222,7 @@ export function InviteLinksDialog({
                 </button>
               </div>
               {copied ? <div className="mt-1 text-xs text-success">{t('invite.copied')}</div> : null}
+
             </div>
           </div>
         </div>

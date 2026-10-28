@@ -214,6 +214,36 @@ describe('房间工作区 · 上传与读取', () => {
     expect(asset!.path.startsWith(filesDir)).toBe(true)
   })
 
+  test('脚本与配置等纯文本格式可直接上传：正文入库、原扩展名落盘并可原样下载', async () => {
+    const { app, repos } = setup()
+    seedUser(repos, 'host')
+    const cookie = issueAccountCookie(repos, 'host')
+    seedSharedRoom(repos, 'room-plain', 'host')
+
+    const pySrc = 'def main():\n    print("hi")\n'
+    const pyRes = await uploadDoc(app, 'room-plain', cookie, 'main.py', pySrc)
+    expect(pyRes.status).toBe(201)
+    const py: any = await pyRes.json()
+    // 内容级判定：非登记后缀也按纯文本入库，MIME 回落 text/plain
+    expect(py.doc.mime).toBe('text/plain')
+    expect(py.doc.status).toBe('ready')
+
+    const pyRaw = await rawDoc(app, 'room-plain', py.doc.id, cookie)
+    expect(await pyRaw.text()).toBe(pySrc)
+
+    // 磁盘保留原扩展名，下载文件名不得被改写成 .txt
+    const pyDl = await downloadDoc(app, 'room-plain', py.doc.id, cookie)
+    expect(pyDl.headers.get('content-disposition')).toContain("filename*=UTF-8''main.py")
+    const pyAsset = repos.fileAssets.get(py.doc.id)
+    expect(pyAsset?.kind).toBe('doc/py')
+    expect(pyAsset!.path.endsWith('.py')).toBe(true)
+
+    // 已知文本后缀映射到更精确的 MIME
+    const jsonRes = await uploadDoc(app, 'room-plain', cookie, 'conf.json', '{"k":1}')
+    expect(jsonRes.status).toBe(201)
+    expect(((await jsonRes.json()) as any).doc.mime).toBe('application/json')
+  })
+
   test('上传 xlsx：抽取正文入库，预览接口返回受限表格', async () => {
     const { app, repos } = setup()
     seedUser(repos, 'host')
@@ -734,5 +764,246 @@ describe('房间工作区 · 背景注入', () => {
     // 附件先占预算，普通工作区资料排在后面且超出部分被标注
     expect(text.indexOf('附件正文：预算表')).toBeLessThan(text.indexOf('【房间工作区资料】'))
     expect(text).toContain('已省略')
+  })
+})
+
+describe('房间语音 · 上传与附件', () => {
+  const WEBM = new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x01, 0x02, 0x03, 0x04])
+
+  const uploadMedia = (
+    app: AppType,
+    roomId: string,
+    cookie: string,
+    name: string,
+    body: Uint8Array,
+  ) => {
+    const form = new FormData()
+    form.append('file', new File([body], name, { type: 'audio/webm' }))
+    return app.request(`/api/rooms/${roomId}/media`, {
+      method: 'POST',
+      headers: { cookie },
+      body: form,
+    })
+  }
+
+  const postMessage = (app: AppType, roomId: string, cookie: string, body: unknown) =>
+    app.request(`/api/rooms/${roomId}/messages`, {
+      method: 'POST',
+      headers: { cookie, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+
+  test('上传语音拿到 assetId；带附件的消息落成 attachments[source]', async () => {
+    const { app, repos } = setup()
+    seedUser(repos, 'host')
+    const cookie = issueAccountCookie(repos, 'host')
+    seedSharedRoom(repos, 'room-voice', 'host')
+
+    const up = await uploadMedia(app, 'room-voice', cookie, 'voice.webm', WEBM)
+    expect(up.status).toBe(201)
+    const asset = (await up.json()) as any
+    expect(asset.mediaKind).toBe('audio')
+    expect(asset.mime).toBe('audio/webm')
+
+    // 转写稿作为正文，音频作为 source 附件
+    const res = await postMessage(app, 'room-voice', cookie, {
+      text: '大家看一下这个方案',
+      attachmentAssetIds: [asset.assetId],
+    })
+    expect(res.status).toBe(201)
+    const dto = (await res.json()) as any
+    expect(dto.payload.attachments).toHaveLength(1)
+    expect(dto.payload.attachments[0]).toMatchObject({
+      assetId: asset.assetId,
+      mediaKind: 'audio',
+      role: 'source',
+      status: 'ready',
+    })
+  })
+
+  test('非音频 415、超限 413、跨房引用附件 400', async () => {
+    const { app, repos } = setup()
+    seedUser(repos, 'host')
+    const cookie = issueAccountCookie(repos, 'host')
+    seedSharedRoom(repos, 'room-a', 'host')
+    seedSharedRoom(repos, 'room-b', 'host')
+
+    // 纯文本不是音频容器
+    const notAudio = await uploadMedia(
+      app,
+      'room-a',
+      cookie,
+      'x.webm',
+      new TextEncoder().encode('hello'),
+    )
+    expect(notAudio.status).toBe(415)
+
+    // 超过 10MB 上限
+    const big = new Uint8Array(10 * 1024 * 1024 + 1)
+    big.set(WEBM, 0)
+    expect((await uploadMedia(app, 'room-a', cookie, 'big.webm', big)).status).toBe(413)
+
+    // 附件必须属于本房间
+    const ok = (await (await uploadMedia(app, 'room-a', cookie, 'ok.webm', WEBM)).json()) as any
+    const cross = await postMessage(app, 'room-b', cookie, {
+      text: 'x',
+      attachmentAssetIds: [ok.assetId],
+    })
+    expect(cross.status).toBe(400)
+  })
+
+  test('上传文档后自动在对话流留一条资料引用消息', async () => {
+    const { app, repos } = setup()
+    seedUser(repos, 'host')
+    const cookie = issueAccountCookie(repos, 'host')
+    seedSharedRoom(repos, 'room-note', 'host')
+
+    const up = await uploadDoc(app, 'room-note', cookie, 'background.md', '# 背景')
+    expect(up.status).toBe(201)
+    const doc = ((await up.json()) as any).doc
+
+    const rows = repos.messages.listLatest('room-note', 10)
+    expect(rows).toHaveLength(1)
+    const payload = JSON.parse(rows[0]!.payloadJson) as any
+    expect(payload.type).toBe('quote')
+    expect(payload.text).toContain('background.md')
+    expect(payload.refs[0]).toMatchObject({
+      kind: 'kb',
+      fileId: doc.id,
+      fileName: 'background.md',
+    })
+  })
+})
+describe('房间语音 · 转写与合成接线', () => {
+  const WEBM = new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x01, 0x02])
+  let voiceServer: ReturnType<typeof Bun.serve> | null = null
+
+  afterEach(() => {
+    voiceServer?.stop(true)
+    voiceServer = null
+  })
+
+  /** 起一个假的语音端点：识别返回固定文本，合成返回固定字节 */
+  function serveVoice(text = '你好，我是泽比') {
+    voiceServer = Bun.serve({
+      port: 0,
+      fetch(req) {
+        const path = new URL(req.url).pathname
+        if (path.endsWith('/audio/transcriptions')) return Response.json({ text })
+        if (path.endsWith('/audio/speech')) return new Response(new Uint8Array([9, 9, 9]))
+        return new Response('not found', { status: 404 })
+      },
+    })
+    return `http://127.0.0.1:${voiceServer.port}`
+  }
+
+  const uploadAudio = (app: AppType, roomId: string, cookie: string) => {
+    const form = new FormData()
+    form.append('file', new File([WEBM], 'voice.webm', { type: 'audio/webm' }))
+    return app.request(`/api/rooms/${roomId}/media`, {
+      method: 'POST',
+      headers: { cookie },
+      body: form,
+    })
+  }
+
+  test('配置默认 ASR 后，上传语音直接返回转写稿', async () => {
+    const { app, repos } = setup()
+    seedUser(repos, 'host')
+    const cookie = issueAccountCookie(repos, 'host')
+    seedSharedRoom(repos, 'room-asr', 'host')
+    const baseUrl = serveVoice('帮我看看这个方案')
+
+    repos.modelConfigs.create({
+      workspaceId: DEFAULT_WORKSPACE_ID,
+      name: 'asr',
+      kind: 'asr',
+      protocol: 'openai_compatible',
+      baseUrl,
+      modelName: 'whisper-1',
+      isDefault: true,
+    })
+
+    const res = await uploadAudio(app, 'room-asr', cookie)
+    expect(res.status).toBe(201)
+    const dto = (await res.json()) as any
+    expect(dto.transcript).toBe('帮我看看这个方案')
+    expect(dto.asrErrorKey).toBeUndefined()
+  })
+
+  test('没有 ASR 配置时音频照常入库，转写稿为空', async () => {
+    const { app, repos } = setup()
+    seedUser(repos, 'host')
+    const cookie = issueAccountCookie(repos, 'host')
+    seedSharedRoom(repos, 'room-noasr', 'host')
+
+    const res = await uploadAudio(app, 'room-noasr', cookie)
+    expect(res.status).toBe(201)
+    const dto = (await res.json()) as any
+    expect(dto.transcript).toBe('')
+    expect(dto.assetId).toBeTruthy()
+  })
+
+  test('ASR 上游失败只回传错误键，不影响音频入库', async () => {
+    const { app, repos } = setup()
+    seedUser(repos, 'host')
+    const cookie = issueAccountCookie(repos, 'host')
+    seedSharedRoom(repos, 'room-fail', 'host')
+    voiceServer = Bun.serve({
+      port: 0,
+      fetch: () => new Response('bad key', { status: 401 }),
+    })
+
+    repos.modelConfigs.create({
+      workspaceId: DEFAULT_WORKSPACE_ID,
+      name: 'asr-bad',
+      kind: 'asr',
+      protocol: 'openai_compatible',
+      baseUrl: `http://127.0.0.1:${voiceServer.port}`,
+      modelName: 'whisper-1',
+      isDefault: true,
+    })
+
+    const res = await uploadAudio(app, 'room-fail', cookie)
+    expect(res.status).toBe(201)
+    const dto = (await res.json()) as any
+    expect(dto.transcript).toBe('')
+    expect(dto.asrErrorKey).toBe('model.auth_failed')
+  })
+
+  test('配置默认 TTS 后，可按消息合成语音并落成派生资产', async () => {
+    const { app, repos } = setup()
+    seedUser(repos, 'host')
+    const cookie = issueAccountCookie(repos, 'host')
+    seedSharedRoom(repos, 'room-tts', 'host')
+    const baseUrl = serveVoice()
+
+    repos.modelConfigs.create({
+      workspaceId: DEFAULT_WORKSPACE_ID,
+      name: 'tts',
+      kind: 'tts',
+      protocol: 'openai_compatible',
+      baseUrl,
+      modelName: 'tts-1',
+      capability: JSON.stringify({ voices: [{ id: 'alloy', label: '中性' }], defaultVoiceId: 'alloy' }),
+      isDefault: true,
+    })
+
+    const posted = await app.request(`/api/rooms/room-tts/messages`, {
+      method: 'POST',
+      headers: { cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ text: '这段结论请朗读一下' }),
+    })
+    expect(posted.status).toBe(201)
+    const msg = (await posted.json()) as any
+
+    const speech = await app.request(`/api/rooms/room-tts/messages/${msg.id}/speech`, {
+      method: 'POST',
+      headers: { cookie },
+    })
+    expect(speech.status).toBe(201)
+    const out = (await speech.json()) as any
+    expect(out.mime).toBe('audio/mpeg')
+    expect(out.size).toBe(3)
   })
 })
