@@ -27,6 +27,12 @@ import type {
   DecisionListResponse,
   DecisionObjectionRequest,
   DepartmentListResponse,
+  ExplorerCreateRequest,
+  ExplorerMutationResponse,
+  ExplorerTextResponse,
+  ExplorerTreeResponse,
+  ExplorerMoveRequest,
+  DirListing,
   InviteLink,
   InviteLinkCreate,
   InviteLinkList,
@@ -461,6 +467,57 @@ export const api = {
   /** 工作区文档原件下载地址，浏览器直接点击即带 cookie 鉴权 */
   roomDocDownloadUrl: (roomId: string, docId: string) =>
     `/api/rooms/${roomId}/docs/${docId}/download`,
+
+  /** 工作区目录树（映射房间工作区，只读也可看） */
+  listRoomFiles: (roomId: string) =>
+    request<ExplorerTreeResponse>(`/api/rooms/${roomId}/files`),
+  createRoomFileDir: (roomId: string, input: ExplorerCreateRequest) =>
+    request<ExplorerMutationResponse>(`/api/rooms/${roomId}/files/mkdir`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  createRoomFile: (roomId: string, input: ExplorerCreateRequest) =>
+    request<ExplorerMutationResponse>(`/api/rooms/${roomId}/files/create`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  renameRoomFile: (roomId: string, input: ExplorerMoveRequest) =>
+    request<ExplorerMutationResponse>(`/api/rooms/${roomId}/files/rename`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  moveRoomFile: (roomId: string, input: ExplorerMoveRequest) =>
+    request<ExplorerMutationResponse>(`/api/rooms/${roomId}/files/move`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  copyRoomFile: (roomId: string, input: ExplorerMoveRequest) =>
+    request<ExplorerMutationResponse>(`/api/rooms/${roomId}/files/copy`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  deleteRoomFile: (roomId: string, path: string) =>
+    request<void>(`/api/rooms/${roomId}/files?path=${encodeURIComponent(path)}`, {
+      method: 'DELETE',
+    }),
+  readRoomFileText: (roomId: string, path: string) =>
+    request<ExplorerTextResponse>(
+      `/api/rooms/${roomId}/files/text?path=${encodeURIComponent(path)}`,
+    ),
+  writeRoomFileText: (roomId: string, path: string, content: string) =>
+    request<ExplorerMutationResponse>(`/api/rooms/${roomId}/files/text`, {
+      method: 'PUT',
+      body: JSON.stringify({ path, content }),
+    }),
+  /** 文件下载地址；inline=1 用于浏览器内预览 */
+  roomFileDownloadUrl: (roomId: string, path: string, inline = false) =>
+    `/api/rooms/${roomId}/files/download?path=${encodeURIComponent(path)}${inline ? '&inline=1' : ''}`,
+
+  /** 目录选择器：列出服务器机器上的子文件夹（只读） */
+  listHostDirs: (path?: string) =>
+    request<DirListing>(
+      `/api/fs/dirs${path && path.trim().length > 0 ? `?path=${encodeURIComponent(path)}` : ''}`,
+    ),
   getVectorIndexStatus: (roomId: string) =>
     request<VectorIndexStatusDto>(`/api/rooms/${roomId}/vector-index`),
   rebuildVectorIndex: (roomId: string) =>

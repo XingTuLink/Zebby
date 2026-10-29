@@ -1,0 +1,831 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useTranslation } from 'react-i18next'
+import {
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Download,
+  File as FileIcon,
+  FilePlus,
+  Folder,
+  FolderOpen,
+  FolderPlus,
+  MoreHorizontal,
+  Pencil,
+  RefreshCw,
+  Trash2,
+} from 'lucide-react'
+import CodeMirror from '@uiw/react-codemirror'
+import { markdown } from '@codemirror/lang-markdown'
+import { javascript } from '@codemirror/lang-javascript'
+import { python } from '@codemirror/lang-python'
+import { json } from '@codemirror/lang-json'
+import { html } from '@codemirror/lang-html'
+import { css } from '@codemirror/lang-css'
+import { xml } from '@codemirror/lang-xml'
+import { sql } from '@codemirror/lang-sql'
+import { yaml } from '@codemirror/lang-yaml'
+import { EXPLORER_MAX_ENTRIES, type ExplorerEntry, type ExplorerTreeResponse } from '@zebby/shared'
+import { ApiError, api } from '../../lib/api.js'
+import { downloadUrl } from '../../lib/download.js'
+import { isTauriRuntime } from '../../lib/tauri.js'
+import { useIsDarkMode } from '../../lib/theme.js'
+import { Button, Modal } from '../../components/ui.js'
+
+/** 可在线编辑的文本后缀；其余类型走下载 */
+const TEXT_EXTS = new Set([
+  'txt', 'md', 'markdown', 'json', 'jsonc', 'js', 'mjs', 'cjs', 'jsx', 'ts', 'tsx',
+  'py', 'html', 'htm', 'css', 'scss', 'less', 'yaml', 'yml', 'toml', 'ini', 'cfg',
+  'conf', 'sh', 'bash', 'ps1', 'bat', 'cmd', 'sql', 'xml', 'svg', 'csv', 'log',
+  'java', 'c', 'h', 'cpp', 'hpp', 'go', 'rs', 'rb', 'php', 'kt', 'swift', 'lua',
+  'vue', 'svelte', 'gitignore', 'env',
+])
+const TEXT_MAX_BYTES = 1024 * 1024
+const ROW_INDENT = 12
+
+function extOf(name: string): string {
+  const index = name.lastIndexOf('.')
+  return index < 0 ? '' : name.slice(index + 1).toLowerCase()
+}
+
+function isTextName(name: string): boolean {
+  return TEXT_EXTS.has(extOf(name))
+}
+
+function baseName(path: string): string {
+  return path.slice(path.lastIndexOf('/') + 1)
+}
+
+function parentOf(path: string): string {
+  const index = path.lastIndexOf('/')
+  return index < 0 ? '' : path.slice(0, index)
+}
+
+function joinPath(parent: string, name: string): string {
+  return parent ? `${parent}/${name}` : name
+}
+
+/** 编辑器语法高亮：按扩展名挑选 CodeMirror 语言包 */
+function extensionsFor(name: string) {
+  switch (extOf(name)) {
+    case 'md':
+    case 'markdown':
+      return [markdown()]
+    case 'js':
+    case 'mjs':
+    case 'cjs':
+    case 'jsx':
+      return [javascript({ jsx: true })]
+    case 'ts':
+      return [javascript({ typescript: true })]
+    case 'tsx':
+      return [javascript({ typescript: true, jsx: true })]
+    case 'json':
+    case 'jsonc':
+      return [json()]
+    case 'html':
+    case 'htm':
+    case 'vue':
+    case 'svelte':
+      return [html()]
+    case 'css':
+    case 'scss':
+    case 'less':
+      return [css()]
+    case 'xml':
+    case 'svg':
+      return [xml()]
+    case 'sql':
+      return [sql()]
+    case 'yaml':
+    case 'yml':
+    case 'toml':
+      return [yaml()]
+    case 'py':
+      return [python()]
+    default:
+      return []
+  }
+}
+
+interface EditorState {
+  path: string
+  text: string
+  size: number
+}
+
+type CreateState = { parent: string; type: 'file' | 'dir' } | null
+
+interface MenuState {
+  x: number
+  y: number
+  entry: ExplorerEntry | null
+}
+
+export interface FileExplorerProps {
+  roomId: string
+  /** 仅登录账号可写；访客只读 */
+  canEdit: boolean
+}
+
+/**
+ * 工作区文件浏览器：映射房间目录树，支持新建/重命名/复制粘贴/拖动移动/删除，
+ * 文本文件点击即用 CodeMirror 编辑并直接保存回工作区。
+ */
+export function FileExplorer({ roomId, canEdit }: FileExplorerProps) {
+  const { t } = useTranslation()
+  const isDark = useIsDarkMode()
+  const [tree, setTree] = useState<ExplorerTreeResponse | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [expanded, setExpanded] = useState<Set<string>>(new Set())
+  const [selected, setSelected] = useState<string | null>(null)
+  const [renaming, setRenaming] = useState<string | null>(null)
+  const [renameDraft, setRenameDraft] = useState('')
+  const [creating, setCreating] = useState<CreateState>(null)
+  const [createDraft, setCreateDraft] = useState('')
+  const [clipboard, setClipboard] = useState<string | null>(null)
+  const [menu, setMenu] = useState<MenuState | null>(null)
+  const [editor, setEditor] = useState<EditorState | null>(null)
+  const [editorText, setEditorText] = useState('')
+  const [saving, setSaving] = useState(false)
+  const renameInputRef = useRef<HTMLInputElement>(null)
+  const createInputRef = useRef<HTMLInputElement>(null)
+
+  const describeError = useCallback(
+    (err: unknown): string => {
+      if (err instanceof ApiError) {
+        const first = Array.isArray(err.detail) ? err.detail[0] : undefined
+        if (first && typeof first === 'object' && 'message' in first) {
+          const message = (first as { message?: unknown }).message
+          if (typeof message === 'string' && message.length > 0) return message
+        }
+        if (err.status === 413) return t('rooms.filesTooLarge')
+        if (err.status === 409) return t('rooms.filesExists')
+        if (err.status === 403) return t('rooms.filesReadOnly')
+      }
+      return t('rooms.filesOpFailed')
+    },
+    [t],
+  )
+
+  const load = useCallback(async () => {
+    setLoading(true)
+    try {
+      const data = await api.listRoomFiles(roomId)
+      setTree(data)
+    } catch (err) {
+      setError(describeError(err))
+    } finally {
+      setLoading(false)
+    }
+  }, [roomId, describeError])
+
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  // 菜单打开时点击任意位置即关闭
+  useEffect(() => {
+    if (!menu) return
+    const close = () => setMenu(null)
+    window.addEventListener('click', close)
+    window.addEventListener('contextmenu', close)
+    return () => {
+      window.removeEventListener('click', close)
+      window.removeEventListener('contextmenu', close)
+    }
+  }, [menu])
+
+  useEffect(() => {
+    if (renaming) renameInputRef.current?.focus()
+  }, [renaming])
+
+  useEffect(() => {
+    if (creating) createInputRef.current?.focus()
+  }, [creating])
+
+  const entries = useMemo(() => tree?.entries ?? [], [tree])
+
+  const visibleRows = useMemo(() => {
+    const byParent = new Map<string, ExplorerEntry[]>()
+    for (const entry of entries) {
+      const key = parentOf(entry.path)
+      const list = byParent.get(key)
+      if (list) list.push(entry)
+      else byParent.set(key, [entry])
+    }
+    const rows: { entry: ExplorerEntry; depth: number }[] = []
+    const walk = (parent: string, depth: number) => {
+      for (const entry of byParent.get(parent) ?? []) {
+        rows.push({ entry, depth })
+        if (entry.type === 'dir' && expanded.has(entry.path)) walk(entry.path, depth + 1)
+      }
+    }
+    walk('', 0)
+    return rows
+  }, [entries, expanded])
+
+  const run = async (action: () => Promise<unknown>) => {
+    setError(null)
+    try {
+      await action()
+      await load()
+    } catch (err) {
+      setError(describeError(err))
+    }
+  }
+
+  const toggleDir = (path: string) => {
+    setExpanded((prev) => {
+      const next = new Set(prev)
+      if (next.has(path)) next.delete(path)
+      else next.add(path)
+      return next
+    })
+  }
+
+  const openEditor = async (entry: ExplorerEntry) => {
+    if (!canEdit) return
+    if (!isTextName(entry.name)) {
+      await download(entry.path)
+      return
+    }
+    if ((entry.size ?? 0) > TEXT_MAX_BYTES) {
+      setError(t('rooms.filesTooLarge'))
+      return
+    }
+    setError(null)
+    try {
+      const file = await api.readRoomFileText(roomId, entry.path)
+      setEditor({ path: file.path, text: file.text, size: file.size })
+      setEditorText(file.text)
+    } catch (err) {
+      setError(describeError(err))
+    }
+  }
+
+  const download = async (path: string) => {
+    const url = api.roomFileDownloadUrl(roomId, path)
+    if (!isTauriRuntime()) {
+      window.open(url, '_blank', 'noopener')
+      return
+    }
+    try {
+      await downloadUrl(url, baseName(path))
+    } catch {
+      setError(t('rooms.filesDownloadFailed'))
+    }
+  }
+
+  const submitCreate = async () => {
+    if (!creating) return
+    const name = createDraft.trim()
+    if (!name) {
+      setCreating(null)
+      return
+    }
+    const path = joinPath(creating.parent, name)
+    const type = creating.type
+    setCreating(null)
+    setCreateDraft('')
+    await run(async () => {
+      if (type === 'dir') await api.createRoomFileDir(roomId, { path, type: 'dir' })
+      else await api.createRoomFile(roomId, { path, type: 'file' })
+      setExpanded((prev) => new Set(prev).add(creating.parent))
+      if (type === 'file') await openEditorByPath(path)
+    })
+  }
+
+  const openEditorByPath = async (path: string) => {
+    const file = await api.readRoomFileText(roomId, path)
+    setEditor({ path: file.path, text: file.text, size: file.size })
+    setEditorText(file.text)
+  }
+
+  const submitRename = async () => {
+    const from = renaming
+    if (!from) return
+    const name = renameDraft.trim()
+    setRenaming(null)
+    if (!name || name === baseName(from)) return
+    const to = joinPath(parentOf(from), name)
+    await run(async () => {
+      await api.renameRoomFile(roomId, { from, to })
+      setSelected(to)
+    })
+  }
+
+  const pasteInto = async (dir: string) => {
+    if (!clipboard) return
+    const name = await uniqueName(dir, baseName(clipboard))
+    await run(async () => {
+      await api.copyRoomFile(roomId, { from: clipboard, to: joinPath(dir, name) })
+      setExpanded((prev) => new Set(prev).add(dir))
+    })
+  }
+
+  const uniqueName = async (dir: string, name: string): Promise<string> => {
+    const used = new Set(
+      (tree?.entries ?? [])
+        .filter((entry) => parentOf(entry.path) === dir)
+        .map((entry) => entry.name.toLowerCase()),
+    )
+    if (!used.has(name.toLowerCase())) return name
+    const dot = name.lastIndexOf('.')
+    const stem = dot > 0 ? name.slice(0, dot) : name
+    const ext = dot > 0 ? name.slice(dot) : ''
+    for (let index = 1; index < 200; index += 1) {
+      const candidate = `${stem} (${index})${ext}`
+      if (!used.has(candidate.toLowerCase())) return candidate
+    }
+    return `${stem}-${Date.now()}${ext}`
+  }
+
+  const remove = async (entry: ExplorerEntry) => {
+    if (!window.confirm(t('rooms.filesDeleteConfirm', { name: entry.name }))) return
+    await run(async () => {
+      await api.deleteRoomFile(roomId, entry.path)
+      if (selected === entry.path) setSelected(null)
+    })
+  }
+
+  const moveTo = async (from: string, dir: string) => {
+    if (parentOf(from) === dir) return
+    await run(async () => {
+      await api.moveRoomFile(roomId, { from, to: joinPath(dir, baseName(from)) })
+      setExpanded((prev) => new Set(prev).add(dir))
+      setSelected(joinPath(dir, baseName(from)))
+    })
+  }
+
+  const saveEditor = async () => {
+    if (!editor) return
+    setSaving(true)
+    setError(null)
+    try {
+      await api.writeRoomFileText(roomId, editor.path, editorText)
+      setEditor({ ...editor, text: editorText })
+      await load()
+    } catch (err) {
+      setError(describeError(err))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const dirty = editor !== null && editorText !== editor.text
+  const rootLabel = tree?.rootLabel || t('rooms.filesRootManaged')
+  const currentMenuEntry = menu?.entry ?? null
+
+  return (
+    <div className="flex flex-col gap-2">
+      <p className="text-[11px] leading-4 text-tertiary">{t('rooms.filesHint')}</p>
+
+      <div className="flex items-center justify-between gap-1 rounded-card border border-line bg-surface px-2 py-1">
+        <span className="min-w-0 flex-1 truncate text-[11px] font-medium text-secondary" title={rootLabel}>
+          {rootLabel}
+        </span>
+        <div className="flex items-center gap-0.5">
+          {canEdit ? (
+            <>
+              <IconButton title={t('rooms.filesNewFile')} onClick={() => startCreate(selected, 'file')}>
+                <FilePlus size={13} strokeWidth={1.5} />
+              </IconButton>
+              <IconButton title={t('rooms.filesNewFolder')} onClick={() => startCreate(selected, 'dir')}>
+                <FolderPlus size={13} strokeWidth={1.5} />
+              </IconButton>
+              <IconButton
+                title={t('rooms.filesPaste')}
+                disabled={!clipboard || clipboard === selected}
+                onClick={() => void pasteInto(pasteTarget())}
+              >
+                <Copy size={13} strokeWidth={1.5} />
+              </IconButton>
+            </>
+          ) : null}
+          <IconButton title={t('rooms.filesRefresh')} onClick={() => void load()}>
+            <RefreshCw size={13} strokeWidth={1.5} className={loading ? 'animate-spin' : undefined} />
+          </IconButton>
+        </div>
+      </div>
+
+      {error ? (
+        <button
+          type="button"
+          onClick={() => setError(null)}
+          className="rounded-card border border-danger/40 bg-danger/10 px-2 py-1 text-left text-[11px] leading-4 text-danger"
+        >
+          {error}
+        </button>
+      ) : null}
+
+      <div
+        className="flex max-h-[46vh] flex-col overflow-y-auto rounded-card border border-line bg-surface py-1"
+        onContextMenu={(event) => {
+          if (!canEdit) return
+          event.preventDefault()
+          setMenu({ x: event.clientX, y: event.clientY, entry: null })
+        }}
+        onDragOver={(event) => {
+          if (event.dataTransfer.types.includes('text/zebby-path')) event.preventDefault()
+        }}
+        onDrop={(event) => {
+          const from = event.dataTransfer.getData('text/zebby-path')
+          if (!from || !canEdit) return
+          event.preventDefault()
+          void moveTo(from, '')
+        }}
+      >
+        {creating ? (
+          <div className="flex flex-col gap-1 px-2 py-1">
+            {creating.parent ? (
+              <span className="text-[10px] text-tertiary">{creating.parent}/</span>
+            ) : null}
+            <input
+              ref={createInputRef}
+              value={createDraft}
+              onChange={(event) => setCreateDraft(event.target.value)}
+              onBlur={() => void submitCreate()}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') void submitCreate()
+                if (event.key === 'Escape') {
+                  setCreating(null)
+                  setCreateDraft('')
+                }
+              }}
+              maxLength={120}
+              placeholder={
+                creating.type === 'dir' ? t('rooms.filesFolderName') : t('rooms.filesFileName')
+              }
+              className="rounded-card border border-accent bg-surface px-2 py-1 text-xs text-content focus:outline-none"
+            />
+          </div>
+        ) : null}
+
+        {visibleRows.length === 0 && !creating ? (
+          <p className="px-2 py-4 text-center text-xs text-tertiary">{t('rooms.filesEmpty')}</p>
+        ) : null}
+
+        {visibleRows.map(({ entry, depth }) => {
+          const isDir = entry.type === 'dir'
+          const isOpen = expanded.has(entry.path)
+          const isSelected = selected === entry.path
+          return (
+            <div
+              key={entry.path}
+              draggable={canEdit}
+              onDragStart={(event) => {
+                event.dataTransfer.setData('text/zebby-path', entry.path)
+                event.dataTransfer.effectAllowed = 'move'
+              }}
+              onDragOver={(event) => {
+                if (!canEdit || !isDir) return
+                if (event.dataTransfer.types.includes('text/zebby-path')) {
+                  event.preventDefault()
+                  event.stopPropagation()
+                }
+              }}
+              onDrop={(event) => {
+                if (!isDir) return
+                const from = event.dataTransfer.getData('text/zebby-path')
+                if (!from) return
+                event.preventDefault()
+                event.stopPropagation()
+                void moveTo(from, entry.path)
+              }}
+              onClick={() => setSelected(entry.path)}
+              onDoubleClick={() => (isDir ? toggleDir(entry.path) : void openEditor(entry))}
+              onContextMenu={(event) => {
+                if (!canEdit) return
+                event.preventDefault()
+                event.stopPropagation()
+                setSelected(entry.path)
+                setMenu({ x: event.clientX, y: event.clientY, entry })
+              }}
+              className={`group flex cursor-pointer items-center gap-1 py-0.5 pr-1 text-xs ${
+                isSelected ? 'bg-muted text-content' : 'text-secondary hover:bg-muted/60'
+              }`}
+              style={{ paddingLeft: 6 + depth * ROW_INDENT }}
+            >
+              {isDir ? (
+                <button
+                  type="button"
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    toggleDir(entry.path)
+                  }}
+                  className="flex shrink-0 items-center"
+                  aria-label={isOpen ? t('rooms.filesCollapse') : t('rooms.filesExpand')}
+                >
+                  {isOpen ? (
+                    <ChevronDown size={12} strokeWidth={1.5} />
+                  ) : (
+                    <ChevronRight size={12} strokeWidth={1.5} />
+                  )}
+                </button>
+              ) : (
+                <span className="w-3 shrink-0" />
+              )}
+              {isDir ? (
+                isOpen ? (
+                  <FolderOpen size={13} strokeWidth={1.5} className="shrink-0 text-accent" />
+                ) : (
+                  <Folder size={13} strokeWidth={1.5} className="shrink-0 text-tertiary" />
+                )
+              ) : (
+                <FileIcon size={13} strokeWidth={1.5} className="shrink-0 text-tertiary" />
+              )}
+
+              {renaming === entry.path ? (
+                <input
+                  ref={renameInputRef}
+                  value={renameDraft}
+                  onClick={(event) => event.stopPropagation()}
+                  onChange={(event) => setRenameDraft(event.target.value)}
+                  onBlur={() => void submitRename()}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') void submitRename()
+                    if (event.key === 'Escape') setRenaming(null)
+                  }}
+                  maxLength={120}
+                  className="min-w-0 flex-1 rounded-card border border-accent bg-surface px-1 py-0.5 text-xs text-content focus:outline-none"
+                />
+              ) : (
+                <span
+                  className={`min-w-0 flex-1 truncate ${isDir ? 'font-medium' : ''}`}
+                  title={entry.path}
+                >
+                  {entry.name}
+                </span>
+              )}
+
+              {!isDir && entry.size !== undefined ? (
+                <span className="shrink-0 text-[10px] text-tertiary group-hover:hidden">
+                  {formatBytes(entry.size)}
+                </span>
+              ) : null}
+              {canEdit ? (
+                <button
+                  type="button"
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+                    setMenu({ x: rect.right, y: rect.bottom, entry })
+                  }}
+                  className="hidden shrink-0 rounded p-0.5 text-tertiary hover:text-content group-hover:block"
+                  title={t('rooms.filesMore')}
+                >
+                  <MoreHorizontal size={12} strokeWidth={1.5} />
+                </button>
+              ) : null}
+            </div>
+          )
+        })}
+
+        {tree?.truncated ? (
+          <p className="px-2 py-1 text-[10px] text-tertiary">
+            {t('rooms.filesTruncated', { count: EXPLORER_MAX_ENTRIES })}
+          </p>
+        ) : null}
+      </div>
+
+      {menu ? (
+        <div
+          className="fixed z-50 min-w-[140px] rounded-card border border-line bg-surface py-1 shadow-lg"
+          style={{ left: menu.x, top: menu.y }}
+          onClick={(event) => event.stopPropagation()}
+        >
+          {currentMenuEntry ? (
+            <>
+              {currentMenuEntry.type === 'dir' ? (
+                <>
+                  <MenuItem
+                    onClick={() => startCreate(currentMenuEntry.path, 'file')}
+                    icon={<FilePlus size={13} strokeWidth={1.5} />}
+                  >
+                    {t('rooms.filesNewFile')}
+                  </MenuItem>
+                  <MenuItem
+                    onClick={() => startCreate(currentMenuEntry.path, 'dir')}
+                    icon={<FolderPlus size={13} strokeWidth={1.5} />}
+                  >
+                    {t('rooms.filesNewFolder')}
+                  </MenuItem>
+                </>
+              ) : null}
+              {currentMenuEntry.type === 'file' && isTextName(currentMenuEntry.name) ? (
+                <MenuItem
+                  onClick={() => {
+                    setMenu(null)
+                    void openEditor(currentMenuEntry)
+                  }}
+                  icon={<Pencil size={13} strokeWidth={1.5} />}
+                >
+                  {t('rooms.filesEdit')}
+                </MenuItem>
+              ) : null}
+              <MenuItem
+                onClick={() => {
+                  setRenaming(currentMenuEntry.path)
+                  setRenameDraft(currentMenuEntry.name)
+                  setMenu(null)
+                }}
+                icon={<Pencil size={13} strokeWidth={1.5} />}
+              >
+                {t('rooms.filesRename')}
+              </MenuItem>
+              <MenuItem
+                onClick={() => {
+                  setClipboard(currentMenuEntry.path)
+                  setMenu(null)
+                }}
+                icon={<Copy size={13} strokeWidth={1.5} />}
+              >
+                {t('rooms.filesCopy')}
+              </MenuItem>
+              {clipboard &&
+              clipboard !== currentMenuEntry.path &&
+              !currentMenuEntry.path.startsWith(`${clipboard}/`) ? (
+                <MenuItem
+                  onClick={() => {
+                    void pasteInto(
+                      currentMenuEntry.type === 'dir'
+                        ? currentMenuEntry.path
+                        : parentOf(currentMenuEntry.path),
+                    )
+                    setMenu(null)
+                  }}
+                  icon={<Copy size={13} strokeWidth={1.5} />}
+                >
+                  {t('rooms.filesPaste')}
+                </MenuItem>
+              ) : null}
+              {currentMenuEntry.type === 'file' ? (
+                <MenuItem
+                  onClick={() => {
+                    void download(currentMenuEntry.path)
+                    setMenu(null)
+                  }}
+                  icon={<Download size={13} strokeWidth={1.5} />}
+                >
+                  {t('rooms.filesDownload')}
+                </MenuItem>
+              ) : null}
+              <MenuItem
+                onClick={() => {
+                  void remove(currentMenuEntry)
+                  setMenu(null)
+                }}
+                icon={<Trash2 size={13} strokeWidth={1.5} />}
+                danger
+              >
+                {t('rooms.filesDelete')}
+              </MenuItem>
+            </>
+          ) : (
+            <>
+              <MenuItem
+                onClick={() => startCreate('', 'file')}
+                icon={<FilePlus size={13} strokeWidth={1.5} />}
+              >
+                {t('rooms.filesNewFile')}
+              </MenuItem>
+              <MenuItem
+                onClick={() => startCreate('', 'dir')}
+                icon={<FolderPlus size={13} strokeWidth={1.5} />}
+              >
+                {t('rooms.filesNewFolder')}
+              </MenuItem>
+              {clipboard ? (
+                <MenuItem
+                  onClick={() => {
+                    void pasteInto('')
+                    setMenu(null)
+                  }}
+                  icon={<Copy size={13} strokeWidth={1.5} />}
+                >
+                  {t('rooms.filesPaste')}
+                </MenuItem>
+              ) : null}
+            </>
+          )}
+        </div>
+      ) : null}
+
+      {editor ? (
+        <Modal
+          open
+          wide
+          title={t('rooms.filesEditTitle', { name: baseName(editor.path) })}
+          onClose={() => setEditor(null)}
+        >
+          <div className="flex flex-col gap-2">
+            <span className="text-[11px] text-tertiary">
+              {editor.path}
+              {dirty ? ` · ${t('rooms.filesUnsaved')}` : ''}
+            </span>
+            <div className="max-h-[62vh] overflow-hidden rounded-card border border-line">
+              <CodeMirror
+                value={editorText}
+                height="62vh"
+                theme={isDark ? 'dark' : 'light'}
+                extensions={extensionsFor(editor.path)}
+                basicSetup={{ lineNumbers: true, foldGutter: true, highlightActiveLine: true }}
+                onChange={(value) => setEditorText(value)}
+              />
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <Button variant="ghost" className="!px-2 py-1 text-xs" onClick={() => setEditor(null)}>
+                {t('common.cancel')}
+              </Button>
+              <Button
+                className="!px-2 py-1 text-xs"
+                disabled={saving || !dirty}
+                onClick={() => void saveEditor()}
+              >
+                {saving ? t('rooms.filesSaving') : t('rooms.filesSave')}
+              </Button>
+            </div>
+          </div>
+        </Modal>
+      ) : null}
+    </div>
+  )
+
+  function startCreate(anchor: string | null, type: 'file' | 'dir') {
+    if (!canEdit) return
+    const parent = anchor
+      ? entries.find((entry) => entry.path === anchor)?.type === 'dir'
+        ? anchor
+        : parentOf(anchor)
+      : ''
+    setMenu(null)
+    setSelected(parent || null)
+    setCreateDraft('')
+    setCreating({ parent, type })
+    if (parent) setExpanded((prev) => new Set(prev).add(parent))
+  }
+
+  function pasteTarget(): string {
+    if (!selected) return ''
+    return entries.find((entry) => entry.path === selected)?.type === 'dir'
+      ? selected
+      : parentOf(selected)
+  }
+}
+
+function IconButton({
+  title,
+  onClick,
+  disabled,
+  children,
+}: {
+  title: string
+  onClick: () => void
+  disabled?: boolean
+  children: ReactNode
+}) {
+  return (
+    <button
+      type="button"
+      title={title}
+      onClick={onClick}
+      disabled={disabled}
+      className="rounded p-1 text-tertiary transition-colors hover:bg-muted hover:text-content disabled:cursor-not-allowed disabled:opacity-40"
+    >
+      {children}
+    </button>
+  )
+}
+
+function MenuItem({
+  children,
+  icon,
+  onClick,
+  danger,
+}: {
+  children: ReactNode
+  icon: ReactNode
+  onClick: () => void
+  danger?: boolean
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs transition-colors hover:bg-muted ${
+        danger ? 'text-danger' : 'text-content'
+      }`}
+    >
+      {icon}
+      {children}
+    </button>
+  )
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+}

@@ -69,6 +69,13 @@ import {
   roomPasswordVerifySchema,
   roomWorkspaceBindSchema,
   roomDetailDtoSchema,
+  explorerCreateRequestSchema,
+  explorerMoveRequestSchema,
+  explorerTreeResponseSchema,
+  explorerMutationResponseSchema,
+  explorerTextResponseSchema,
+  explorerWriteTextRequestSchema,
+  dirListingSchema,
   skillCreateSchema,
   skillImportRequestSchema,
   skillListResponseSchema,
@@ -150,7 +157,19 @@ import {
 } from './domain/ai-write.js'
 import { isAbusiveTag, normalizeTagText, selectTopTags, tagKeyOf } from './domain/signal-rules.js'
 import { readXlsx, xlsxPreview } from './domain/xlsx.js'
-import { validateProjectDir } from './tools/workspace.js'
+import { resolveRoomWorkspace, validateProjectDir } from './tools/workspace.js'
+import {
+  copyWorkspaceEntry,
+  createWorkspaceEntry,
+  deleteWorkspaceEntry,
+  listWorkspaceTree,
+  mimeOfFileName,
+  moveWorkspaceEntry,
+  readWorkspaceText,
+  resolveDownloadTarget,
+  writeWorkspaceText,
+} from './tools/fs/explorer.js'
+import { listHostDirectories } from './tools/fs/dir-picker.js'
 import { generateSelfSignedCertificate } from './tls.js'
 import { X509Certificate } from 'node:crypto'
 import { parseSkillMarkdown } from './domain/skill-markdown.js'
@@ -2296,6 +2315,167 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
 
   const emitWorkspaceUpdated = (roomId: string) =>
     manager?.sink(roomId).emit('workspace.updated', { roomId })
+
+  // ------------------------------ 文件资源管理器 ------------------------------
+
+  /** 解析房间工作区；绑定目录失效时按 400 明确提示，而不是暴露空树 */
+  const requireRoomWorkspace = (room: RoomRow) => {
+    const resolved = resolveRoomWorkspace(docsDir, room)
+    if (!resolved.ok) throw new ResponseError(400, 'workspace_invalid', 'error.badRequest')
+    return resolved.workspace
+  }
+
+  const explorerErrorStatus = (code: string): ContentfulStatusCode =>
+    code === 'not_found' ? 404 : code === 'exists' ? 409 : code === 'too_large' ? 413 : code === 'read_only' ? 403 : 400
+
+  /** 文件操作失败统一信封：detail 携带服务端原因，前端按 code 兜底文案 */
+  const explorerFailure = (
+    c: Context,
+    result: { error: string; code: string },
+  ) =>
+    errorEnvelope(c, explorerErrorStatus(result.code), result.code, 'workspace.fsError', [
+      { path: ['path'], message: result.error },
+    ])
+
+  /** 目录选择器：浏览服务器所在机器的文件夹（只读），用于绑定工作目录 */
+  app.get('/api/fs/dirs', (c) => {
+    requireAccountUser(c)
+    const path = c.req.query('path')
+    const result = listHostDirectories(path)
+    if (!result.ok) return explorerFailure(c, result)
+    return c.json(dirListingSchema.parse(result.value))
+  })
+
+  /** 目录树：房内可见（访客也能看），绑定项目的绝对路径对访客隐藏 */
+  app.get('/api/rooms/:id/files', (c) => {
+    const room = requireRoom(c.req.param('id'))
+    const workspace = requireRoomWorkspace(room)
+    const tree = listWorkspaceTree(workspace)
+    if (c.get('session')?.kind !== 'account') tree.rootLabel = ''
+    return c.json(explorerTreeResponseSchema.parse(tree))
+  })
+
+  app.post('/api/rooms/:id/files/mkdir', async (c) => {
+    const room = requireRoom(c.req.param('id'))
+    requireAccountUser(c)
+    const parsed = explorerCreateRequestSchema.safeParse(await readJson(c))
+    if (!parsed.success) {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
+    }
+    const result = createWorkspaceEntry(requireRoomWorkspace(room), parsed.data.path, parsed.data.type)
+    if (!result.ok) return explorerFailure(c, result)
+    return c.json(explorerMutationResponseSchema.parse(result.value), 201)
+  })
+
+  app.post('/api/rooms/:id/files/create', async (c) => {
+    const room = requireRoom(c.req.param('id'))
+    requireAccountUser(c)
+    const parsed = explorerCreateRequestSchema.safeParse(await readJson(c))
+    if (!parsed.success) {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
+    }
+    const result = createWorkspaceEntry(requireRoomWorkspace(room), parsed.data.path, parsed.data.type)
+    if (!result.ok) return explorerFailure(c, result)
+    return c.json(explorerMutationResponseSchema.parse(result.value), 201)
+  })
+
+  app.post('/api/rooms/:id/files/rename', async (c) => {
+    const room = requireRoom(c.req.param('id'))
+    requireAccountUser(c)
+    const parsed = explorerMoveRequestSchema.safeParse(await readJson(c))
+    if (!parsed.success) {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
+    }
+    const result = moveWorkspaceEntry(requireRoomWorkspace(room), parsed.data.from, parsed.data.to)
+    if (!result.ok) return explorerFailure(c, result)
+    return c.json(explorerMutationResponseSchema.parse(result.value))
+  })
+
+  app.post('/api/rooms/:id/files/move', async (c) => {
+    const room = requireRoom(c.req.param('id'))
+    requireAccountUser(c)
+    const parsed = explorerMoveRequestSchema.safeParse(await readJson(c))
+    if (!parsed.success) {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
+    }
+    const result = moveWorkspaceEntry(requireRoomWorkspace(room), parsed.data.from, parsed.data.to)
+    if (!result.ok) return explorerFailure(c, result)
+    return c.json(explorerMutationResponseSchema.parse(result.value))
+  })
+
+  app.post('/api/rooms/:id/files/copy', async (c) => {
+    const room = requireRoom(c.req.param('id'))
+    requireAccountUser(c)
+    const parsed = explorerMoveRequestSchema.safeParse(await readJson(c))
+    if (!parsed.success) {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
+    }
+    const result = copyWorkspaceEntry(requireRoomWorkspace(room), parsed.data.from, parsed.data.to)
+    if (!result.ok) return explorerFailure(c, result)
+    return c.json(explorerMutationResponseSchema.parse(result.value))
+  })
+
+  app.delete('/api/rooms/:id/files', async (c) => {
+    const room = requireRoom(c.req.param('id'))
+    requireAccountUser(c)
+    const path = c.req.query('path') ?? ''
+    if (path.trim().length === 0) {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest')
+    }
+    const result = deleteWorkspaceEntry(requireRoomWorkspace(room), path)
+    if (!result.ok) return explorerFailure(c, result)
+    return c.body(null, 204)
+  })
+
+  app.get('/api/rooms/:id/files/text', (c) => {
+    const room = requireRoom(c.req.param('id'))
+    requireAccountUser(c)
+    const path = c.req.query('path') ?? ''
+    if (path.trim().length === 0) {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest')
+    }
+    const result = readWorkspaceText(requireRoomWorkspace(room), path)
+    if (!result.ok) return explorerFailure(c, result)
+    return c.json(explorerTextResponseSchema.parse(result.value))
+  })
+
+  app.put('/api/rooms/:id/files/text', async (c) => {
+    const room = requireRoom(c.req.param('id'))
+    requireAccountUser(c)
+    const parsed = explorerWriteTextRequestSchema.safeParse(await readJson(c))
+    if (!parsed.success) {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
+    }
+    const result = writeWorkspaceText(
+      requireRoomWorkspace(room),
+      parsed.data.path,
+      parsed.data.content,
+    )
+    if (!result.ok) return explorerFailure(c, result)
+    return c.json(explorerMutationResponseSchema.parse(result.value))
+  })
+
+  app.get('/api/rooms/:id/files/download', (c) => {
+    const room = requireRoom(c.req.param('id'))
+    const path = c.req.query('path') ?? ''
+    if (path.trim().length === 0) {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest')
+    }
+    const result = resolveDownloadTarget(requireRoomWorkspace(room), path)
+    if (!result.ok) return explorerFailure(c, result)
+    const bytes = readFileSync(result.value.abs)
+    // 图片等可直接预览的类型允许 inline；默认按附件下载
+    const disposition = c.req.query('inline') === '1' ? 'inline' : 'attachment'
+    const asciiName = result.value.name.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_')
+    return new Response(bytes, {
+      status: 200,
+      headers: {
+        'content-type': mimeOfFileName(result.value.name),
+        'content-length': String(bytes.length),
+        'content-disposition': `${disposition}; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(result.value.name)}`,
+      },
+    })
+  })
 
   // 列表：房间可见范围内均可读，访客只读
   app.get('/api/rooms/:id/docs', (c) => {

@@ -49,3 +49,23 @@ export function useThemeMode() {
   const change = useCallback((next: ThemeMode) => setMode(next), [])
   return { mode, setMode: change, isDark }
 }
+
+/**
+ * 只读取当前是否暗色，供第三方组件（如 CodeMirror）跟随主题。
+ * 通过监听 <html class="dark"> 变化，避免依赖单一主题状态实例。
+ */
+export function useIsDarkMode(): boolean {
+  const [isDark, setIsDark] = useState(
+    () => document.documentElement.classList.contains('dark'),
+  )
+
+  useEffect(() => {
+    const sync = () => setIsDark(document.documentElement.classList.contains('dark'))
+    sync()
+    const observer = new MutationObserver(sync)
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })
+    return () => observer.disconnect()
+  }, [])
+
+  return isDark
+}

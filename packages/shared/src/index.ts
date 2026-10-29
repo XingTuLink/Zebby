@@ -10,6 +10,7 @@ export * from './protocol/room.js'
 export * from './protocol/board.js'
 export * from './protocol/summary.js'
 export * from './protocol/workspace.js'
+export * from './protocol/explorer.js'
 export * from './protocol/evidence.js'
 export * from './protocol/write.js'
 

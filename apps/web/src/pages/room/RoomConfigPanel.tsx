@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { MessagesSquare, Search, Terminal, UserPlus, Wrench } from 'lucide-react'
 import type { Persona, RoomShellSettings } from '@zebby/shared'
 import { Avatar } from '../../components/Avatar.js'
+import { DirectoryPicker } from '../../components/DirectoryPicker.js'
 import { cn } from '../../components/ui.js'
 import { isTauriRuntime } from '../../lib/tauri.js'
 import type { ReplyMode } from './Composer.js'
@@ -71,10 +72,9 @@ export function RoomConfigPanel({
   const { t } = useTranslation()
   const [roundsDraft, setRoundsDraft] = useState(String(toolMaxRounds))
   const [callsDraft, setCallsDraft] = useState(String(toolCallsPerRound))
-  const [pathDraft, setPathDraft] = useState(shellWorkspacePath)
+  const [pickerOpen, setPickerOpen] = useState(false)
   useEffect(() => setRoundsDraft(String(toolMaxRounds)), [toolMaxRounds])
   useEffect(() => setCallsDraft(String(toolCallsPerRound)), [toolCallsPerRound])
-  useEffect(() => setPathDraft(shellWorkspacePath), [shellWorkspacePath])
   const canPickDir = isTauriRuntime()
 
   function commitLimit(kind: 'maxRounds' | 'calls', raw: string, max: number, current: number) {
@@ -185,35 +185,24 @@ export function RoomConfigPanel({
             <div className="flex flex-col gap-1">
               <span className="text-[11px] text-tertiary">{t('rooms.shellWorkspace')}</span>
               <div className="flex items-center gap-1.5">
-                <input
-                  value={pathDraft}
-                  disabled={isClosed || shellBusy}
-                  placeholder={t('rooms.shellManaged')}
-                  onChange={(e) => setPathDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && pathDraft.trim()) onBindWorkspace(pathDraft.trim())
-                  }}
-                  className="h-7 min-w-0 flex-1 rounded-button border border-line bg-surface px-2 text-xs text-primary outline-none focus:border-accent disabled:opacity-50"
-                />
-                <SmallButton
-                  disabled={isClosed || shellBusy || pathDraft.trim().length === 0}
-                  onClick={() => onBindWorkspace(pathDraft.trim())}
+                <span
+                  className="h-7 min-w-0 flex-1 truncate rounded-button border border-line bg-surface px-2 py-1 text-xs text-primary"
+                  title={shellWorkspacePath || t('rooms.shellManaged')}
                 >
-                  {t('rooms.shellBind')}
-                </SmallButton>
-              </div>
-            </div>
-            <div className="flex flex-wrap items-center gap-1.5">
-              {canPickDir ? (
-                <SmallButton disabled={isClosed || shellBusy} onClick={onPickWorkspace}>
+                  {shellWorkspacePath || t('rooms.shellManaged')}
+                </span>
+                <SmallButton
+                  disabled={isClosed || shellBusy}
+                  onClick={() => (canPickDir ? onPickWorkspace() : setPickerOpen(true))}
+                >
                   {t('rooms.shellPickDir')}
                 </SmallButton>
-              ) : null}
-              {shellWorkspacePath ? (
-                <SmallButton disabled={isClosed || shellBusy} onClick={onUnbindWorkspace}>
-                  {t('rooms.shellUnbind')}
-                </SmallButton>
-              ) : null}
+                {shellWorkspacePath ? (
+                  <SmallButton disabled={isClosed || shellBusy} onClick={onUnbindWorkspace}>
+                    {t('rooms.shellUnbind')}
+                  </SmallButton>
+                ) : null}
+              </div>
             </div>
             <label className="flex items-center gap-2 text-[11px] text-tertiary">
               {t('rooms.shellPolicy')}
@@ -270,6 +259,16 @@ export function RoomConfigPanel({
           </div>
         )}
       </section>
+
+      <DirectoryPicker
+        open={pickerOpen}
+        initialPath={shellWorkspacePath}
+        onClose={() => setPickerOpen(false)}
+        onPick={(path) => {
+          setPickerOpen(false)
+          onBindWorkspace(path)
+        }}
+      />
     </div>
   )
 }

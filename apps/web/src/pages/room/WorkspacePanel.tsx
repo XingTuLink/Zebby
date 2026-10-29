@@ -1,12 +1,13 @@
-import { useRef, useState } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { FileText, Upload } from 'lucide-react'
+import { FileText, FolderTree, Upload } from 'lucide-react'
 import { PPTX_MIME, XLSX_MIME, type RoomDocDto, type RoomDocSheetPreview, type VectorIndexStatusDto } from '@zebby/shared'
 import { api } from '../../lib/api.js'
 import { downloadUrl } from '../../lib/download.js'
 import { isTauriRuntime } from '../../lib/tauri.js'
 import { Markdown } from '../../components/Markdown.js'
 import { Badge, Button, Modal } from '../../components/ui.js'
+import { FileExplorer } from './FileExplorer.js'
 
 /** 原文预览内容（由页面取回后传入） */
 export interface DocPreview {
@@ -19,9 +20,12 @@ export interface DocPreview {
 }
 
 export interface WorkspacePanelProps {
+  roomId: string
   docs: RoomDocDto[]
   /** 仅登录账号可上传 */
   canUpload: boolean
+  /** 目录树写入权限：仅登录账号 */
+  canEditFiles: boolean
   /** 仅房主可置顶与删除 */
   canManage: boolean
   uploading: boolean
@@ -64,8 +68,10 @@ export function roomDocFileName(doc: Pick<RoomDocDto, 'title' | 'mime'>): string
 
 /** 房间工作区面板：背景文件列表与上传/置顶/删除/看原文入口 */
 export function WorkspacePanel({
+  roomId,
   docs,
   canUpload,
+  canEditFiles,
   canManage,
   uploading,
   preview,
@@ -82,6 +88,7 @@ export function WorkspacePanel({
   textBusy,
 }: WorkspacePanelProps) {
   const { t } = useTranslation()
+  const [tab, setTab] = useState<'docs' | 'files'>('docs')
   const fileRef = useRef<HTMLInputElement>(null)
   const [textTitle, setTextTitle] = useState('')
   const [textContent, setTextContent] = useState('')
@@ -98,6 +105,21 @@ export function WorkspacePanel({
 
   return (
     <div className="flex flex-col gap-2">
+      <div className="flex items-center gap-3 border-b border-line pb-1.5">
+        <TabButton active={tab === 'docs'} onClick={() => setTab('docs')}>
+          <FileText size={13} strokeWidth={1.5} />
+          {t('rooms.workspaceTabDocs')}
+        </TabButton>
+        <TabButton active={tab === 'files'} onClick={() => setTab('files')}>
+          <FolderTree size={13} strokeWidth={1.5} />
+          {t('rooms.workspaceTabFiles')}
+        </TabButton>
+      </div>
+
+      {tab === 'files' ? (
+        <FileExplorer roomId={roomId} canEdit={canEditFiles} />
+      ) : (
+        <>
       <p className="text-[11px] leading-4 text-tertiary">{t('rooms.workspaceHint')}</p>
 
       {vectorIndex?.modelName ? (
@@ -302,7 +324,34 @@ export function WorkspacePanel({
           </pre>
         )}
       </Modal>
+        </>
+      )}
     </div>
+  )
+}
+
+/** 面板内页签：资料（文档）与文件（目录树） */
+function TabButton({
+  active,
+  onClick,
+  children,
+}: {
+  active: boolean
+  onClick: () => void
+  children: ReactNode
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`flex items-center gap-1 border-b-2 pb-1 text-[11px] transition-colors ${
+        active
+          ? 'border-accent font-medium text-content'
+          : 'border-transparent text-tertiary hover:text-content'
+      }`}
+    >
+      {children}
+    </button>
   )
 }
 

@@ -1913,8 +1913,10 @@ export function RoomPage() {
           panels={{
             workspace: (
               <WorkspacePanel
+                roomId={roomId!}
                 docs={roomDocs}
                 canUpload={!isVisitor}
+                canEditFiles={!isVisitor}
                 canManage={isHost}
                 uploading={docUploading}
                 preview={docPreview}
