@@ -2,6 +2,7 @@ import { buildToolsDirective } from '@zebby/prompts'
 import type { PersonaRow, Repositories, RoomRow } from '@zebby/db'
 import { parseRoomSettingsJson } from '../serializers.js'
 import { BUILTIN_SERVER_NAME, BUILTIN_TOOLS } from '../tools/builtin.js'
+import { getCapabilityLine } from '../tools/capabilities.js'
 
 /** 工具清单的字符预算：每轮都在 prompt 里，过大持续挤占上下文 */
 export const TOOL_CATALOG_BUDGET = 2400
@@ -56,9 +57,18 @@ export function buildToolsBlock(
   const settings = parseRoomSettingsJson(room.settingsJson)
   if (settings.toolsEnabled === false) return null
 
+  // 未开启 shell 的房间不列出 shell/fs 工具，避免挤占工具预算（行为零回归）
+  const shellEnabled = settings.shell?.enabled === true && process.env.ZEBBY_SHELL !== '0'
+  const defs = BUILTIN_TOOLS.filter((def) => def.availability !== 'shell' || shellEnabled)
+  const capabilityLine = shellEnabled ? getCapabilityLine() : null
+
   const lines: string[] = []
   let used = 0
-  for (const def of BUILTIN_TOOLS) {
+  if (capabilityLine) {
+    lines.push(capabilityLine)
+    used += capabilityLine.length + 1
+  }
+  for (const def of defs) {
     const schema = summarizeSchema(JSON.stringify(def.inputSchema))
     const line = `- ${BUILTIN_SERVER_NAME} / ${def.name}：${neutralize(def.description)}${schema ? `（${schema}）` : ''}`
     if (used + line.length > TOOL_CATALOG_BUDGET) break
@@ -98,5 +108,5 @@ export function buildToolsBlock(
   if (omitted > 0) {
     lines.push(`（另有 ${omitted} 个已绑定工具未列出，可在设置中减少绑定）`)
   }
-  return buildToolsDirective(lines.join('\n'), settings.toolCallsPerRound ?? 3)
+  return buildToolsDirective(lines.join('\n'), settings.toolCallsPerRound ?? 3, shellEnabled)
 }

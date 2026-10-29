@@ -21,8 +21,8 @@ const OUTPUT_MAX = 5
 const OUTPUT_CHARS_MAX = 1024 * 1024
 const LOG_CHARS_MAX = 4000
 
-/** 脚本可写出的文本产物扩展名；表格必须走 sheet.write */
-const OUTPUT_NAME_RE = /\.(?:txt|csv|json|md|html)$/i
+/** 脚本可写出的产物扩展名；二进制文档需内置工具生成 */
+const OUTPUT_NAME_RE = /\.(?:txt|csv|json|md|html|docx|pdf)$/i
 
 interface WorkerOutput {
   name: string
@@ -218,12 +218,10 @@ export async function runJs(
       continue
     }
     const bytes = Buffer.from(output.content, 'utf8')
-    // 同名且内容一致视为重复写同一份产物；内容不同则自动加序号，不覆盖既有文件
+    // 同名文件直接覆盖，避免重复执行堆出副本
     const target = resolveArtifactTarget(filesDir, context.room.id, ARTIFACT_DIR, name, bytes)
     if (!target.ok) {
-      rejected.push(
-        `${name}：${target.error === 'name_exhausted' ? '同名文件过多，请换一个文件名' : '文件名不合法'}`,
-      )
+      rejected.push(`${name}：文件名不合法`)
       continue
     }
     const result = persistArtifact(repos, filesDir, context.room, {

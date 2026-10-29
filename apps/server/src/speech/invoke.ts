@@ -267,11 +267,15 @@ export class InvokeService {
     autoWrite?: AutoWriteWiring,
   ) {
     this.toolRunner = toolExecutor ?? null
+    // 技能包物化需要房间文档根目录；与自动落盘共用同一份配置
+    this.filesDir = autoWrite?.filesDir
     // T-04：职能动作提议经白名单校验后才由代码执行；点名目标交回讨论循环串行编排
     this.meetingActions = new MeetingActionService(repos, hub, drafter, autoWrite)
   }
 
   private readonly meetingActions: MeetingActionService
+  /** 房间文档落盘根目录；未接入自动落盘时为空，技能包不做物化 */
+  private readonly filesDir: string | undefined
   /** 工具执行器：只在 MCP 接入后存在 */
   private readonly toolRunner: ToolExecutor | null
 
@@ -284,6 +288,21 @@ export class InvokeService {
     string,
     (selected: string[] | null) => void
   >()
+  /** 房间在途发言计数：工具轮之间没有 streaming 消息，靠它让前端保持"中止"与"仍在处理" */
+  private readonly busyCounts = new Map<string, number>()
+
+  private enterBusy(roomId: string): void {
+    const next = (this.busyCounts.get(roomId) ?? 0) + 1
+    this.busyCounts.set(roomId, next)
+    if (next === 1) this.hub.sinkFor(roomId).emit('invoke.busy', { active: true })
+  }
+
+  private leaveBusy(roomId: string): void {
+    const next = Math.max(0, (this.busyCounts.get(roomId) ?? 0) - 1)
+    if (next === 0) this.busyCounts.delete(roomId)
+    else this.busyCounts.set(roomId, next)
+    if (next === 0) this.hub.sinkFor(roomId).emit('invoke.busy', { active: false })
+  }
 
   /**
    * 受理前预算预检（第一道闸）。返回触顶维度；触顶时广播 budget 事件并落审计，
@@ -349,6 +368,7 @@ export class InvokeService {
       }
       accepted.push({ personaId: target.persona.id, invokeId })
       batchMessageIds.push(message.id)
+      this.enterBusy(room.id)
       const settled = this.runOne(
         room,
         target,
@@ -359,7 +379,10 @@ export class InvokeService {
         { mentioned: options.mentioned },
         this.newRunState(room, invokeId, messageIds),
       )
-        .finally(() => session.unregisterInvoke(invokeId))
+        .finally(() => {
+          session.unregisterInvoke(invokeId)
+          this.leaveBusy(room.id)
+        })
         // 发言收口后按 token 阈值尝试自动压缩（内部判定模式/阈值/在途锁）
         .then(() => this.summarizer?.maybeAutoCompress(room))
       batchSettled.push(settled)
@@ -408,6 +431,7 @@ export class InvokeService {
     if (targets.length === 0) return 0
 
     this.activeChainRooms.add(room.id)
+    this.enterBusy(room.id)
     let stopped = false
     const unregisterChainAbort = session.registerChainAbort(() => {
       stopped = true
@@ -416,6 +440,7 @@ export class InvokeService {
       .finally(() => {
         unregisterChainAbort()
         this.activeChainRooms.delete(room.id)
+        this.leaveBusy(room.id)
         // 链收尾（含正常跑完/中止/预算截断）：撤掉"下一位正在输入"指示
         this.hub.sinkFor(room.id).emit('chain.typing', { personaId: null })
       })
@@ -507,6 +532,7 @@ export class InvokeService {
         },
       })
       this.activeChainRooms.add(room.id)
+      this.enterBusy(room.id)
       let stopped = false
       const unregisterChainAbort = session.registerChainAbort(() => {
         stopped = true
@@ -514,6 +540,7 @@ export class InvokeService {
       void this.runDegradedRound(room, targets, () => stopped).finally(() => {
         unregisterChainAbort()
         this.activeChainRooms.delete(room.id)
+        this.leaveBusy(room.id)
         this.hub.sinkFor(room.id).emit('chain.typing', { personaId: null })
         this.resumeDiscussionIfNeeded(room)
       })
@@ -521,6 +548,7 @@ export class InvokeService {
     }
 
     this.activeChainRooms.add(room.id)
+    this.enterBusy(room.id)
     let stopped = false
     const unregisterChainAbort = session.registerChainAbort(() => {
       stopped = true
@@ -530,6 +558,7 @@ export class InvokeService {
       .finally(() => {
         unregisterChainAbort()
         this.activeChainRooms.delete(room.id)
+        this.leaveBusy(room.id)
         this.hub.sinkFor(room.id).emit('chain.typing', { personaId: null })
         this.resumeDiscussionIfNeeded(room)
       })
@@ -964,7 +993,7 @@ export class InvokeService {
       toolResultsBlock: invokeOptions.toolResultsBlock ?? null,
       toolsExhausted: invokeOptions.toolsExhausted ?? false,
       retrievalVector,
-      // 检索结果上墙：证据卡与消息同频道广播，其他分身直接复用，不重复检索
+      filesDir: this.filesDir,
       onEvidence: (row) => sink.emit('evidence.created', { evidence: toEvidenceDto(row) }),
     })
 
@@ -1073,6 +1102,17 @@ export class InvokeService {
     // 终态：先从正文末尾剥离工具请求，再处理会议职能动作块与引用块，顺序互不影响
     const toolExtraction = extractToolRequests(text, runState.maxToolCalls)
     let finalizedText = toolExtraction.text
+    // 工具块被输出上限截断（没有闭合围栏）且没有正文时，给出可见说明：
+    // 否则整条消息会被静默收口，界面表现为"调完工具就没下文、文件也没生成"
+    if (
+      toolExtraction.truncated > 0 &&
+      toolExtraction.requests.length === 0 &&
+      finalizedText.trim().length === 0
+    ) {
+      finalizedText =
+        '（这次的工具调用块超过了模型的单次输出上限，被截断，命令没有执行。' +
+        '请让我拆成更小的步骤重试。）'
+    }
     // 会议房间按席位执行职能动作；自由房间只受理写作提案，其他职能块仍只剥离不执行
     const seat = this.repos.roomMembers
       .listByRoom(room.id)

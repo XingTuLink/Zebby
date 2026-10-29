@@ -232,6 +232,12 @@ export const api = {
   /** 按 SKILL.md 习惯解析 frontmatter 后落库 */
   importSkill: (input: SkillImportRequest) =>
     request<SkillDto>('/api/skills/import', { method: 'POST', body: JSON.stringify(input) }),
+  /** 技能包（zip：SKILL.md + 可选 scripts），解包后落库 */
+  importSkillPackage: (file: File) => {
+    const form = new FormData()
+    form.append('file', file)
+    return request<SkillDto>('/api/skills/import-package', { method: 'POST', body: form })
+  },
   patchSkill: (id: string, patch: SkillPatchInput) =>
     request<SkillDto>(`/api/skills/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),
   archiveSkill: (id: string) => request<void>(`/api/skills/${id}`, { method: 'DELETE' }),
@@ -466,6 +472,15 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify(input),
     }),
+  /** 绑定已有项目目录（服务端 realpath 规范化并自动开启 shell） */
+  bindRoomWorkspace: (roomId: string, path: string) =>
+    request<RoomDetailDto>(`/api/rooms/${roomId}/workspace/bind`, {
+      method: 'POST',
+      body: JSON.stringify({ path }),
+    }),
+  /** 解绑项目目录：回到托管工作区，不删除磁盘文件 */
+  unbindRoomWorkspace: (roomId: string) =>
+    request<RoomDetailDto>(`/api/rooms/${roomId}/workspace/bind`, { method: 'DELETE' }),
   closeRoom: (id: string) =>
     request<RoomDetailDto>(`/api/rooms/${id}`, {
       method: 'PATCH',

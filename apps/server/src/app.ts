@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import { networkInterfaces } from 'node:os'
 import { dirname, join } from 'node:path'
 import { Hono, type Context } from 'hono'
@@ -66,12 +67,14 @@ import {
   roomPatchSchema,
   roomPersonaAddSchema,
   roomPasswordVerifySchema,
+  roomWorkspaceBindSchema,
   roomDetailDtoSchema,
   skillCreateSchema,
   skillImportRequestSchema,
   skillListResponseSchema,
   skillPatchSchema,
   SKILL_BODY_MAX,
+  SKILL_PACKAGE_MAX_BYTES,
   summaryManualEditRequestSchema,
   tagCreateRequestSchema,
   type MessageRef,
@@ -147,9 +150,11 @@ import {
 } from './domain/ai-write.js'
 import { isAbusiveTag, normalizeTagText, selectTopTags, tagKeyOf } from './domain/signal-rules.js'
 import { readXlsx, xlsxPreview } from './domain/xlsx.js'
+import { validateProjectDir } from './tools/workspace.js'
 import { generateSelfSignedCertificate } from './tls.js'
 import { X509Certificate } from 'node:crypto'
 import { parseSkillMarkdown } from './domain/skill-markdown.js'
+import { SkillPackageError, parseSkillPackage, writeSkillPackage } from './domain/skill-package.js'
 import { renderRoomMinutesMarkdown } from './export/markdown.js'
 import {
   toBoardItemDto,
@@ -187,6 +192,8 @@ export interface AppDeps {
   avatarsDir: string
   /** 房间工作区文档的字节落盘根目录（data/files），服务端按房间分子目录；缺省取头像目录的父级 */
   roomFilesDir?: string
+  /** 技能包解包根目录（data/skills）；缺省取文档目录下的 skills */
+  skillsDir?: string
   /** WS 枢纽提供时，房间关闭/变更走会话管理器以联动实时层 */
   manager?: RoomSessionManager
   /** WS 枢纽提供时，移出席位可即时收线对应连接 */
@@ -251,11 +258,13 @@ function lanIPv4Addresses(): string[] {
   return [...found].sort((left, right) => rank(left) - rank(right))
 }
 
-export function createApp({ repos, cipher, avatarsDir, manager, kickConnections, invoker, summarizer, drafter, refiner, aiWriter, mcp, roomFilesDir, embedding, vectorIndexer, serverPort, applyTls, getServerPort, getHttpsPort }: AppDeps): AppType {
+export function createApp({ repos, cipher, avatarsDir, manager, kickConnections, invoker, summarizer, drafter, refiner, aiWriter, mcp, roomFilesDir, skillsDir, embedding, vectorIndexer, serverPort, applyTls, getServerPort, getHttpsPort }: AppDeps): AppType {
   const personalityRefiner = refiner ?? new PersonalityRefiner(repos, cipher)
   const aiWriterService = aiWriter ?? new AiWriteService(repos, cipher)
   /** 工作区文档落盘根目录：默认与头像同级的 data/files */
   const docsDir = roomFilesDir ?? dirname(avatarsDir)
+  /** 技能包解包根目录：默认与文档目录同级，便于整目录备份 */
+  const skillsRoot = skillsDir ?? join(docsDir, 'skills')
   const app = new Hono<{ Variables: AuthVariables }>()
 
   /**
@@ -987,6 +996,65 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     return c.json(toSkillDto(row), 201)
   })
 
+  // 技能包导入：zip 内含 SKILL.md 与可选脚本，解包到 data/skills/<skillId>/
+  app.post('/api/skills/import-package', async (c) => {
+    let form: FormData
+    try {
+      form = await c.req.formData()
+    } catch {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest')
+    }
+    const file = form.get('file')
+    if (!(file instanceof File)) {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest')
+    }
+    if (file.size > SKILL_PACKAGE_MAX_BYTES) {
+      return errorEnvelope(c, 413, 'payload_too_large', 'skill.packageTooLarge')
+    }
+    const zip = new Uint8Array(await file.arrayBuffer())
+    let pkg
+    try {
+      pkg = parseSkillPackage(zip)
+    } catch (err) {
+      const key = err instanceof SkillPackageError ? err.messageKey : 'skill.packageInvalid'
+      return errorEnvelope(
+        c,
+        400,
+        'skill_package_invalid',
+        key,
+        err instanceof SkillPackageError ? err.message : undefined,
+      )
+    }
+    const doc = parseSkillMarkdown({ fileName: 'SKILL.md', content: pkg.skillMd })
+    if (!doc.name || !doc.body) {
+      return errorEnvelope(c, 400, 'skill_import_empty', 'skill.importEmpty')
+    }
+    if (doc.body.length > SKILL_BODY_MAX) {
+      return errorEnvelope(c, 400, 'skill_too_large', 'skill.tooLarge')
+    }
+    const id = randomUUID()
+    const dir = join(skillsRoot, id)
+    writeSkillPackage(dir, pkg.entries)
+    try {
+      const row = repos.skills.create({
+        id,
+        workspaceId: DEFAULT_WORKSPACE_ID,
+        name: doc.name,
+        description: doc.description,
+        body: doc.body,
+        requires: doc.requires,
+        packagePath: dir,
+        packageHash: pkg.hash,
+        packageMeta: JSON.stringify(pkg.meta),
+      })
+      return c.json(toSkillDto(row), 201)
+    } catch (err) {
+      // 落库失败时清掉刚解包的目录，避免留下无主文件
+      rmSync(dir, { recursive: true, force: true })
+      throw err
+    }
+  })
+
   app.patch('/api/skills/:id', async (c) => {
     const parsed = skillPatchSchema.safeParse(await readJson(c))
     if (!parsed.success) {
@@ -1462,6 +1530,51 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
       ...passwordPatch,
     })!
     manager?.broadcastRoomUpdated(room.id)
+    return c.json({ room: toRoomDto(updated), members: detailMembers(room.id) })
+  })
+
+  // 绑定已有项目目录：realpath 规范化后落库并开启 shell；解绑只清路径，不删目录与文件
+  app.post('/api/rooms/:id/workspace/bind', async (c) => {
+    const room = requireRoom(c.req.param('id'))
+    requireRoomHost(repos, room, c)
+    if (process.env.ZEBBY_SHELL === '0') throw new ResponseError(403, 'shell_disabled', 'auth.forbidden')
+    const parsed = roomWorkspaceBindSchema.safeParse(await readJson(c))
+    if (!parsed.success) {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
+    }
+    const checked = validateProjectDir(parsed.data.path)
+    if (!checked.ok) {
+      return errorEnvelope(c, 400, 'workspace_invalid', 'error.badRequest', [
+        { path: ['path'], message: checked.error },
+      ])
+    }
+    const settings = safeSettingsJson(room.settingsJson)
+    const currentShell =
+      settings.shell && typeof settings.shell === 'object'
+        ? (settings.shell as Record<string, unknown>)
+        : {}
+    const updated = repos.rooms.patch(room.id, {
+      settingsJson: JSON.stringify({
+        ...settings,
+        shell: { ...currentShell, enabled: true, workspacePath: checked.path },
+      }),
+    })!
+    manager?.broadcastRoomUpdated(room.id)
+    return c.json({ room: toRoomDto(updated), members: detailMembers(room.id) })
+  })
+
+  app.delete('/api/rooms/:id/workspace/bind', (c) => {
+    const room = requireRoom(c.req.param('id'))
+    requireRoomHost(repos, room, c)
+    const settings = safeSettingsJson(room.settingsJson)
+    if (settings.shell && typeof settings.shell === 'object') {
+      const { workspacePath: _removed, ...rest } = settings.shell as Record<string, unknown>
+      repos.rooms.patch(room.id, {
+        settingsJson: JSON.stringify({ ...settings, shell: rest }),
+      })
+      manager?.broadcastRoomUpdated(room.id)
+    }
+    const updated = repos.rooms.get(room.id)!
     return c.json({ room: toRoomDto(updated), members: detailMembers(room.id) })
   })
 

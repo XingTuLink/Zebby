@@ -12,6 +12,10 @@ export interface BuiltinToolContext {
   room: RoomRow
   /** 发起调用的分身；产物按分身记账 */
   personaId: string
+  /** 发言中止信号：shell.run 命中后整组杀掉子进程 */
+  signal?: AbortSignal
+  /** 执行中实时输出回调（目前只有 shell.run 使用），用于前端进度回显 */
+  onOutput?: (stream: 'stdout' | 'stderr', text: string) => void
 }
 
 /** 工具失败：统一收敛成模型可读的一行说明 */

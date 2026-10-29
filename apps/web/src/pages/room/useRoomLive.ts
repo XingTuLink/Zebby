@@ -42,7 +42,11 @@ export function useRoomLive(
   const [queue, setQueue] = useState<{ speak: string[]; hands: string[] }>({ speak: [], hands: [] })
   /** 串行接龙中"下一位正在输入"的分身 id；null/无链时为 null */
   const [chainTypingPersonaId, setChainTypingPersonaIdState] = useState<string | null>(null)
+  /** 房间是否有在途发言（含工具轮间隙）：中止按钮与"仍在处理"条据此常驻 */
+  const [invokeBusy, setInvokeBusy] = useState(false)
   const chainTypingPersonaIdRef = useRef<string | null>(null)
+  /** 已点击中止：抑制在途流式事件，避免界面"停了又动" */
+  const stoppingRef = useRef(false)
   const setChainTypingPersonaId = useCallback((id: string | null) => {
     chainTypingPersonaIdRef.current = id
     setChainTypingPersonaIdState(id)
@@ -76,6 +80,46 @@ export function useRoomLive(
   /** 被房主移出席位：服务端已收线，页面据此提示并离开 */
   const [kicked, setKicked] = useState(false)
   const clearSummaryError = useCallback(() => setSummaryError(false), [])
+
+  /**
+   * 中止的本地收口：清掉"正在输入"并把进行中的消息立刻标成已中止，
+   * 让界面在点击瞬间就停住；服务端随后发出的 aborted/done 事件只是一致性校正。
+   */
+  const abortLocal = useCallback(() => {
+    stoppingRef.current = true
+    // 兜底：服务端长时间不回包时解除抑制，避免事件被永久丢弃
+    window.setTimeout(() => {
+      stoppingRef.current = false
+    }, 10000)
+    chainTypingPersonaIdRef.current = null
+    setChainTypingPersonaIdState(null)
+    setInvokeBusy(false)
+    setMessages((prev) =>
+      prev.map((m) => {
+        if (m.status !== 'streaming') return m
+        if (m.payload.type === 'tool') {
+          return {
+            ...m,
+            status: 'aborted' as const,
+            payload: {
+              ...m.payload,
+              calls: m.payload.calls.map((c) =>
+                c.status === 'running'
+                  ? {
+                      ...c,
+                      status: 'aborted' as const,
+                      errorKey: 'mcp.callAborted',
+                      progressText: undefined,
+                    }
+                  : c,
+              ),
+            },
+          }
+        }
+        return { ...m, status: 'aborted' as const }
+      }),
+    )
+  }, [])
 
   const upsertMessage = useCallback((incoming: MessageDto) => {
     setMessages((prev) => {
@@ -114,6 +158,8 @@ export function useRoomLive(
           break
         }
         case 'message.updated': {
+          // 中止期间的流式快照一律丢弃：否则服务端还在跑的旧快照会把本地"已中止"冲回去
+          if (stoppingRef.current && event.payload.message.status === 'streaming') break
           // 工具记录消息逐次推进：整行替换为最新快照
           upsertMessage(event.payload.message)
           // 推理模型先流"思考"、工具调用推进都走 updated：一旦这条消息属于当前 typing
@@ -130,6 +176,7 @@ export function useRoomLive(
           break
         }
         case 'message.delta':
+          if (stoppingRef.current) break
           // 正文开始流动：三点指示立即让位
           if (chainTypingPersonaIdRef.current) {
             chainTypingPersonaIdRef.current = null
@@ -147,6 +194,7 @@ export function useRoomLive(
           )
           break
         case 'message.reasoning':
+          if (stoppingRef.current) break
           setMessages((prev) =>
             prev.map((m) => {
               if (m.id !== event.payload.messageId) return m
@@ -162,6 +210,7 @@ export function useRoomLive(
           )
           break
         case 'message.done':
+          stoppingRef.current = false
           setMessages((prev) =>
             prev.map((m) => {
               if (m.id !== event.payload.messageId) return m
@@ -193,6 +242,7 @@ export function useRoomLive(
           )
           break
         case 'message.aborted':
+          stoppingRef.current = false
           setMessages((prev) =>
             prev.map((m) => (m.id === event.payload.messageId ? { ...m, status: 'aborted' as const } : m)),
           )
@@ -256,6 +306,9 @@ export function useRoomLive(
         }
         case 'queue':
           setQueue({ speak: event.payload.speak, hands: event.payload.hands })
+          break
+        case 'invoke.busy':
+          setInvokeBusy(event.payload.active)
           break
         case 'chain.typing':
           setChainTypingPersonaId(event.payload.personaId)
@@ -413,5 +466,8 @@ export function useRoomLive(
     pendingDecisionId,
     clearPendingDecision: () => setPendingDecisionId(null),
     kicked,
+    /** 中止按下时本地立即收口，不等服务端收尾事件 */
+    abortLocal,
+    invokeBusy,
   }
 }

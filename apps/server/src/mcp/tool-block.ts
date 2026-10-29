@@ -2,8 +2,8 @@ import { z } from 'zod'
 
 /** 单轮最多采纳的工具请求数 */
 export const TOOL_REQUESTS_PER_ROUND = 3
-/** 单个请求块的正文上限 */
-const REQUEST_BODY_MAX = 4000
+/** 单个请求块的正文上限（大脚本命令靠 fs.write 落盘，这里留出余量） */
+const REQUEST_BODY_MAX = 12000
 
 /** 短横容忍字符类：模型常把连字符打成 en/em dash、减号或全角横线 */
 const DASH = '[-\\u2010-\\u2015\\u2212\\uFF0D]?'
@@ -34,6 +34,8 @@ export interface ToolBlockExtraction {
   dropped: number
   /** 出现在正文中间、被强制剥离的围栏数 */
   stray: number
+  /** 尾部工具块没有闭合（通常是输出撞上长度上限被截断），已从正文剥离 */
+  truncated: number
 }
 
 /**
@@ -67,6 +69,16 @@ export function extractToolRequests(
   })
   text = text.trim()
 
+  // 没有闭合围栏的残块：模型输出被长度上限截断时常见，从正文剥离并单独计数，
+  // 由调用方给出可见说明，而不是把半截 JSON 当正文上墙
+  const danglingRe = new RegExp('```\\s*' + TAG_PATTERN + '[ \\t]*\\r?\\n[\\s\\S]*$', 'i')
+  let truncated = 0
+  const dangling = danglingRe.exec(text)
+  if (dangling) {
+    truncated = 1
+    text = text.slice(0, dangling.index).trim()
+  }
+
   const requests: ToolRequest[] = []
   let invalid = 0
   let dropped = 0
@@ -98,5 +110,5 @@ export function extractToolRequests(
     })
   }
 
-  return { text, requests, invalid, dropped, stray }
+  return { text, requests, invalid, dropped, stray, truncated }
 }

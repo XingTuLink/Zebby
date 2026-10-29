@@ -3,6 +3,10 @@ import { builtinError, type BuiltinToolContext, type BuiltinToolResult } from '.
 import { sheetList, sheetRead, sheetWrite } from './sheet.js'
 import { runJs } from './run-js.js'
 import { webFetch } from './web-fetch.js'
+import { docWrite } from './doc-write.js'
+import { pdfWrite } from './pdf-write.js'
+import { shellRun } from './shell/run.js'
+import { fsRead, fsWrite } from './fs/tools.js'
 
 export { ARTIFACT_DIR, builtinError } from './common.js'
 export type { BuiltinToolContext, BuiltinToolResult } from './common.js'
@@ -20,6 +24,8 @@ const BUILTIN_SERVER_ALIASES = new Set([
 export interface BuiltinToolDef {
   name: string
   description: string
+  /** always=始终列出；shell=房间开启 shell 后才列出（裁剪工具预算） */
+  availability?: 'always' | 'shell'
   inputSchema: {
     type: 'object'
     properties: Record<string, { type: string; description?: string }>
@@ -54,8 +60,7 @@ export const BUILTIN_TOOLS: readonly BuiltinToolDef[] = [
   },
   {
     name: 'sheet.write',
-    description:
-      '把二维数组写入 Excel 并另存为新文件（不覆盖已有文件）；给出 file 时基于原工作簿复制修改',
+    description: '把二维数组写入 Excel，另存为 .xlsx；给出 file 时基于原工作簿修改',
     inputSchema: {
       type: 'object',
       properties: {
@@ -72,7 +77,7 @@ export const BUILTIN_TOOLS: readonly BuiltinToolDef[] = [
   {
     name: 'run_js',
     description:
-      '在受限沙箱同步执行 JavaScript；可用 console、listFiles、readFile、writeFile，写出的文件会存为工作区产物',
+      '在受限沙箱同步执行 JavaScript（console/listFiles/readFile/writeFile），写出的文件存为产物',
     inputSchema: {
       type: 'object',
       properties: {
@@ -85,8 +90,7 @@ export const BUILTIN_TOOLS: readonly BuiltinToolDef[] = [
   },
   {
     name: 'web.fetch',
-    description:
-      '抓取指定 URL 的网页正文并转换为 Markdown 返回；支持 HTTP/HTTPS，带 SSRF 防护（拒绝内网、localhost）',
+    description: '抓取网页正文并转为 Markdown；拒绝内网与 localhost',
     inputSchema: {
       type: 'object',
       properties: {
@@ -97,6 +101,88 @@ export const BUILTIN_TOOLS: readonly BuiltinToolDef[] = [
         },
       },
       required: ['url'],
+    },
+  },
+  {
+    name: 'doc.write',
+    description: '把 Markdown 写成 Word (.docx)；多份内容合并进同一文档',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        output: { type: 'string', description: '新文件名，必须以 .docx 结尾（可省略）' },
+        title: { type: 'string', description: '可选的文档大标题（居中，默认不加）' },
+        content: { type: 'string', description: 'Markdown 正文（支持 # 标题、- 列表、``` 代码块、> 引用、--- 分割线）' },
+        sections: {
+          type: 'array',
+          description:
+            '可选，结构化段落数组，每项包含 type（heading/paragraph/bullet/numbered/quote/code/title/divider）、text、level',
+        },
+      },
+      required: ['output'],
+    },
+  },
+  {
+    name: 'pdf.write',
+    description: '把 Markdown 写成 PDF，使用服务器可用的中文字体；多份内容合并进同一文档',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        output: { type: 'string', description: '新文件名，必须以 .pdf 结尾（可省略）' },
+        title: { type: 'string', description: '可选的文档大标题（居中，默认不加）' },
+        content: { type: 'string', description: 'Markdown 正文（支持 # 标题、- 列表、``` 代码块、> 引用、--- 分割线）' },
+        sections: {
+          type: 'array',
+          description:
+            '可选，结构化段落数组，每项包含 type（heading/paragraph/bullet/numbered/quote/code/title/divider）、text、level',
+        },
+      },
+      required: ['output'],
+    },
+  },
+  {
+    name: 'shell.run',
+    availability: 'shell',
+    description:
+      '在房间工作区执行一条命令，返回退出码与 stdout/stderr（需房间开启 shell）；超时上限 120 秒。写出的文件会自动登记为工作区产物',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        command: { type: 'string', description: '要执行的整条命令' },
+        cwd: { type: 'string', description: '相对房间工作区的执行目录（可选）' },
+        timeoutMs: { type: 'number', description: '超时毫秒，缺省 30000，上限 120000' },
+        env: { type: 'object', description: '可选的环境变量（只接受白名单键）' },
+      },
+      required: ['command'],
+    },
+  },
+  {
+    name: 'fs.read',
+    availability: 'shell',
+    description:
+      '读取房间工作区内的文本文件并返回带行号的内容；默认 200 行、上限 2000 行，敏感文件默认跳过',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: '相对房间工作区的文件路径' },
+        offset: { type: 'number', description: '起始行号（从 1 开始，缺省 1）' },
+        limit: { type: 'number', description: '最多读取行数，缺省 200，上限 2000' },
+      },
+      required: ['path'],
+    },
+  },
+  {
+    name: 'fs.write',
+    availability: 'shell',
+    description:
+      '写入或追加房间工作区内的文本文件（单文件上限 1 MB）；写出的文件会自动登记为工作区产物',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: '相对房间工作区的文件路径' },
+        content: { type: 'string', description: '要写入的文本内容' },
+        mode: { type: 'string', description: 'overwrite（缺省）或 append' },
+      },
+      required: ['path', 'content'],
     },
   },
 ]
@@ -138,6 +224,16 @@ export class BuiltinTools {
           return await runJs(this.repos, this.filesDir, context, args, artifact)
         case 'web.fetch':
           return await webFetch(this.repos, this.filesDir, context, args)
+        case 'doc.write':
+          return await docWrite(this.repos, this.filesDir, context, args, artifact)
+        case 'pdf.write':
+          return await pdfWrite(this.repos, this.filesDir, context, args, artifact)
+        case 'shell.run':
+          return await shellRun(this.repos, this.filesDir, context, args, artifact)
+        case 'fs.read':
+          return fsRead(this.filesDir, context, args)
+        case 'fs.write':
+          return await fsWrite(this.repos, this.filesDir, context, args, artifact)
         default:
           return builtinError(`未知的内置工具 ${tool}`)
       }

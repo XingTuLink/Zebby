@@ -31,6 +31,32 @@ export type RoomMemberDto = z.infer<typeof roomMemberDtoSchema>
 /* --------------------------------- 房间 --------------------------------- */
 
 /**
+ * CLI 执行层（shell + 文件工具）的房间开关；缺省关闭。
+ * 路径与安全边界由服务端校验，这里只做形状约束。
+ */
+export const roomShellSettingsSchema = z
+  .object({
+    /** 是否开启 shell.run 与 fs.* 工具 */
+    enabled: z.boolean().optional(),
+    /** 绑定的项目目录（绝对路径）；为空即托管模式 data/files/<roomId>/ */
+    workspacePath: z.string().min(1).max(4096).optional(),
+    /** 写入边界：read-only 不可写、workspace-write 工作区可写、danger-full-access 不限制 */
+    policy: z.enum(['read-only', 'workspace-write', 'danger-full-access']).optional(),
+    /** auto=黑名单拦截；allowlist=只有命中白名单才执行 */
+    mode: z.enum(['auto', 'allowlist']).optional(),
+    /** 缺省命令超时毫秒 */
+    timeoutMs: z.number().int().min(1000).max(120_000).optional(),
+    /** 追加黑名单（正则，不区分大小写，命中即拒绝） */
+    denyPatterns: z.array(z.string().max(200)).max(50).optional(),
+    /** mode=allowlist 时的白名单（正则，不区分大小写） */
+    allowPatterns: z.array(z.string().max(200)).max(50).optional(),
+    /** 读取时跳过 .env、*.pem、id_rsa 等敏感文件；缺省开启 */
+    maskSecrets: z.boolean().optional(),
+  })
+  .strict()
+export type RoomShellSettings = z.infer<typeof roomShellSettingsSchema>
+
+/**
  * 房间设置口袋（settingsJson）。M4 只固化少量字段，
  * 后续番茄策略/超时等直接在此扩展，前端未知键透传。
  */
@@ -61,6 +87,8 @@ export const roomSettingsSchema = z
     toolMaxRounds: z.number().int().min(1).max(200).optional(),
     /** 每轮最多发起的工具调用数（缺省 3，上限 200） */
     toolCallsPerRound: z.number().int().min(1).max(200).optional(),
+    /** CLI 执行层开关与安全策略 */
+    shell: roomShellSettingsSchema.optional(),
   })
   .strict()
 export type RoomSettings = z.infer<typeof roomSettingsSchema>
@@ -159,6 +187,12 @@ export const roomPatchSchema = z
   })
   .strict()
 export type RoomPatch = z.infer<typeof roomPatchSchema>
+
+/** POST /api/rooms/:id/workspace：绑定已有项目目录（绝对路径，服务端 realpath 规范后落库） */
+export const roomWorkspaceBindSchema = z
+  .object({ path: z.string().trim().min(1).max(4096) })
+  .strict()
+export type RoomWorkspaceBind = z.infer<typeof roomWorkspaceBindSchema>
 
 /** PATCH /api/rooms/:id/members/:memberId；null=卸任（普通在席分身） */
 export const roomMemberSeatPatchSchema = z

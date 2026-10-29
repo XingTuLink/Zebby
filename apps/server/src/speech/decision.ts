@@ -60,6 +60,8 @@ export class DraftService {
     private readonly fetchImpl?: FetchLike,
     /** 向量检索：起草前预计算查询向量；未配置时为空，检索退回关键词 */
     private readonly embedding?: EmbeddingService,
+    /** 房间文档落盘根目录：提供时起草上下文会物化技能包 */
+    private readonly filesDir?: string,
   ) {}
 
   /**
@@ -86,7 +88,10 @@ export class DraftService {
     const triggerTs = Date.now()
     const retrievalVector = (await this.embedding?.queryForRoom(room, triggerTs)) ?? null
     const messages = [
-      ...buildPersonaContext(this.repos, room, target.persona, triggerTs, { retrievalVector }),
+      ...buildPersonaContext(this.repos, room, target.persona, triggerTs, {
+        retrievalVector,
+        filesDir: this.filesDir,
+      }),
       {
         role: 'system' as const,
         content: trigger === 'manual' ? DRAFT_TASK_DIRECTIVE_MANUAL : DRAFT_TASK_DIRECTIVE_AUTO,

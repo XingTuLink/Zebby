@@ -145,5 +145,16 @@ export type SystemSettingRow = typeof systemSettings.$inferSelect
 export type SkillRow = typeof skills.$inferSelect
 export type NewSkill = Omit<typeof skills.$inferInsert, 'id' | 'createdAt' | 'updatedAt' | 'archivedAt'>
 export type SkillPatch = Partial<
-  Pick<SkillRow, 'name' | 'description' | 'body' | 'enabled' | 'alwaysInject' | 'requiresJson'>
+  Pick<
+    SkillRow,
+    | 'name'
+    | 'description'
+    | 'body'
+    | 'enabled'
+    | 'alwaysInject'
+    | 'requiresJson'
+    | 'packagePath'
+    | 'packageHash'
+    | 'packageMeta'
+  >
 >

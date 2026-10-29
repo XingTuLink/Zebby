@@ -145,11 +145,22 @@ describe('MCP 工具清单注入', () => {
       tools.map((tool) => ({ serverId: server.id, toolName: tool.name })),
     )
     const block = buildToolsBlock(repos, room, persona)!
-    // 内置工具先占 5 个名额，MCP 只列前 15 个
+    // 内置工具先占 7 个名额，MCP 只列前 13 个
     expect(block).toContain('tool_00')
-    expect(block).toContain('tool_14')
-    expect(block).not.toContain('tool_15')
-    expect(block).toContain('另有 8 个已绑定工具未列出')
+    expect(block).toContain('tool_12')
+    expect(block).not.toContain('tool_13')
+    expect(block).toContain('另有 10 个已绑定工具未列出')
+  })
+
+  test('shell 未开启时不列 shell/fs 工具，开启后列出', () => {
+    const { repos, persona, room } = setup()
+    const off = buildToolsBlock(repos, room, persona)!
+    expect(off).not.toContain('shell.run')
+    expect(off).not.toContain('fs.read')
+    repos.rooms.patch(room.id, { settingsJson: JSON.stringify({ shell: { enabled: true } }) })
+    const on = buildToolsBlock(repos, repos.rooms.get(room.id)!, persona)!
+    expect(on).toContain('shell.run')
+    expect(on).toContain('fs.write')
   })
 
   test('超出字符预算的工具被跳过并计入省略', () => {

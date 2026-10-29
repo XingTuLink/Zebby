@@ -43,6 +43,23 @@ RUN if [ "$INSTALL_FFMPEG" = "1" ]; then \
       && rm -rf /var/lib/apt/lists/*; \
     fi
 
+# 中文字体：PDF 导出需要真实字体文件，基础镜像 debian:bookworm-slim 里一个中文字体都没有，
+# 不装的话 pdf.write 产出的中文会是方块（docx 不受影响，它只存字体名由 Word 渲染）。
+# fonts-wqy-microhei 只有约 5MB，比 fonts-noto-cjk（100MB+）轻得多，字形也够用。
+# 默认不装，理由同 ffmpeg（Debian 源在国内不稳定，装不上会卡死整个构建）。三选一：
+#   A) 构建时装入：docker compose build --build-arg INSTALL_FONTS=1
+#   B) 挂载宿主机字体（任意 .ttf/.ttc 均可）：
+#      - /path/to/your/font.ttf:/app/fonts/cn.ttf:ro
+#      并设置环境变量 ZEBBY_PDF_FONT=/app/fonts/cn.ttf
+#      TTC 需要再带 PostScript 名，例如 ZEBBY_PDF_FONT=/app/fonts/cn.ttc#NotoSansCJKsc-Regular
+#   C) 直接把字体 COPY 进镜像（离线环境最稳）
+ARG INSTALL_FONTS=0
+RUN if [ "$INSTALL_FONTS" = "1" ]; then \
+      apt-get update \
+      && apt-get install -y --no-install-recommends fonts-wqy-microhei \
+      && rm -rf /var/lib/apt/lists/*; \
+    fi
+
 # 基础镜像已含 glibc、libstdc++6、bash；CA 证书与时区数据从 Bun 镜像按数据拷贝，
 # 避免构建期依赖系统包源
 COPY --from=oven/bun:1.4.2 /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt

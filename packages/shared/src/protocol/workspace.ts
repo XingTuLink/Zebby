@@ -9,6 +9,8 @@ export const ROOM_DOC_TITLE_MAX = 200
 
 export const XLSX_MIME =
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' as const
+export const PPTX_MIME =
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation' as const
 export const JSON_MIME = 'application/json' as const
 
 /** 文档类型：纯文本/Markdown 原样入库，PDF/DOCX/XLSX 由服务端抽取正文后入库 */
@@ -21,6 +23,7 @@ export const roomDocMimeSchema = z.enum([
   'application/pdf',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   XLSX_MIME,
+  PPTX_MIME,
 ])
 export type RoomDocMime = z.infer<typeof roomDocMimeSchema>
 

@@ -88,6 +88,48 @@ function failureText(record: ToolCallRecord): string {
   return `（调用失败：${record.errorKey ?? 'mcp.callFailed'}，没有返回数据）`
 }
 
+/** 实时输出只保留尾部，避免逐块累积把消息载荷撑大 */
+const PROGRESS_MAX = 1200
+/** 进度回写节流间隔：输出再密也最多这么频繁推一次快照 */
+const PROGRESS_INTERVAL_MS = 600
+
+function appendProgress(record: ToolCallRecord, text: string): void {
+  const merged = `${record.progressText ?? ''}${text}`
+  record.progressText = merged.length > PROGRESS_MAX ? merged.slice(-PROGRESS_MAX) : merged
+}
+
+/** 节流器：首块立即推，之后按间隔合并，收尾时手动 stop */
+function createProgressEmitter(onFlush: () => void): { push: () => void; stop: () => void } {
+  let last = Date.now()
+  let timer: ReturnType<typeof setTimeout> | null = null
+  const flush = (): void => {
+    timer = null
+    last = Date.now()
+    onFlush()
+  }
+  return {
+    push: () => {
+      const wait = PROGRESS_INTERVAL_MS - (Date.now() - last)
+      if (wait <= 0) {
+        if (timer) {
+          clearTimeout(timer)
+          timer = null
+        }
+        last = Date.now()
+        onFlush()
+      } else if (!timer) {
+        timer = setTimeout(flush, wait)
+      }
+    },
+    stop: () => {
+      if (timer) {
+        clearTimeout(timer)
+        timer = null
+      }
+    },
+  }
+}
+
 /**
  * 工具执行器：授权校验、串行调用、结果截断与中性化。
  * 授权 = 服务器未归档且启用 + 分身已绑定该 (server, tool)；
@@ -115,18 +157,21 @@ export class ToolRunner implements ToolExecutor {
         .listBindings(persona.id)
         .map((binding) => `${binding.serverId}\u0000${binding.toolName}`),
     )
-    // 内置工具只受房间工具闸控制，不依赖 MCP 绑定
+    // 内置工具只受房间工具闸控制，不依赖 MCP 绑定；shell 类工具还需要房间单独开启
+    const roomSettings = context ? parseRoomSettingsJson(context.room.settingsJson) : null
     const builtinAllowed =
       this.builtin !== null &&
       context !== undefined &&
-      parseRoomSettingsJson(context.room.settingsJson).toolsEnabled !== false
+      roomSettings?.toolsEnabled !== false
+    const shellEnabled = roomSettings?.shell?.enabled === true && process.env.ZEBBY_SHELL !== '0'
 
     return requests.map((request) => {
       const rawArguments = request.arguments ?? {}
 
       if (isBuiltinServerName(request.server)) {
         const tool = findBuiltinTool(request.tool)
-        const allowed = builtinAllowed && tool !== null
+        const allowed =
+          builtinAllowed && tool !== null && (tool.availability !== 'shell' || shellEnabled)
         const record: ToolCallRecord = {
           callId: randomUUID(),
           serverId: 'builtin',
@@ -134,6 +179,7 @@ export class ToolRunner implements ToolExecutor {
           toolName: request.tool,
           arguments: redactArguments(rawArguments) as Record<string, unknown>,
           status: status === 'running' && !allowed ? 'denied' : status,
+          ...(status === 'running' && allowed ? { startedAt: Date.now() } : {}),
           ...(status === 'running' && !allowed ? { errorKey: 'mcp.toolDenied' } : {}),
         }
         return { record, rawArguments, builtin: true }
@@ -152,6 +198,7 @@ export class ToolRunner implements ToolExecutor {
         toolName: request.tool,
         arguments: redactArguments(rawArguments) as Record<string, unknown>,
         status: status === 'running' && !allowed ? 'denied' : status,
+        ...(status === 'running' && allowed ? { startedAt: Date.now() } : {}),
         ...(status === 'running' && !allowed ? { errorKey: 'mcp.toolDenied' } : {}),
       }
       return { record, rawArguments }
@@ -186,17 +233,28 @@ export class ToolRunner implements ToolExecutor {
         break
       }
       const started = Date.now()
+      const progressEmitter = createProgressEmitter(() => onUpdate?.(snapshot()))
       try {
         if (prepared[i]!.builtin) {
           if (!this.builtin || !context) throw new McpRuntimeError('mcp.callFailed')
           const result = await this.builtin.run(record.toolName, prepared[i]!.rawArguments, {
             room: context.room,
             personaId: context.personaId,
+            signal,
+            onOutput: (_stream, text) => {
+              appendProgress(record, text)
+              progressEmitter.push()
+            },
           })
+          progressEmitter.stop()
+          record.progressText = undefined
           record.durationMs = Date.now() - started
           record.resultText = neutralize(result.text).slice(0, RESULT_STORE_MAX)
           record.resultSummary = summarize(record.resultText)
-          if (result.isError) {
+          if (signal.aborted) {
+            record.status = 'aborted'
+            record.errorKey = 'mcp.callAborted'
+          } else if (result.isError) {
             record.status = 'error'
             record.errorKey = 'builtin.toolError'
           } else {
@@ -233,6 +291,8 @@ export class ToolRunner implements ToolExecutor {
           record.errorKey = err instanceof McpRuntimeError ? err.errorKey : 'mcp.callFailed'
         }
       }
+      progressEmitter.stop()
+      record.progressText = undefined
       onUpdate?.(snapshot())
       if (record.status === 'aborted') break
     }

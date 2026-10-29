@@ -153,6 +153,8 @@ const broadcastEventSchema = z.discriminatedUnion('event', [
     'queue',
     z.object({ speak: z.array(z.string()), hands: z.array(z.string()) }).strict(),
   ),
+  // 房间内是否有在途发言（含工具轮间隙）：前端据此常驻"中止"按钮与"仍在处理"提示
+  envelope('invoke.busy', z.object({ active: z.boolean() }).strict()),
   // 自由模式串行接龙：下一位分身已起跑但正文尚未上墙时的"正在输入"指示；
   // personaId 为 null 表示接龙链结束（含中止/预算截断）
   envelope('chain.typing', z.object({ personaId: z.string().nullable() }).strict()),

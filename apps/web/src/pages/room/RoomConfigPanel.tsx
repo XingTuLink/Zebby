@@ -1,10 +1,13 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { MessagesSquare, Search, UserPlus, Wrench } from 'lucide-react'
-import type { Persona } from '@zebby/shared'
+import { MessagesSquare, Search, Terminal, UserPlus, Wrench } from 'lucide-react'
+import type { Persona, RoomShellSettings } from '@zebby/shared'
 import { Avatar } from '../../components/Avatar.js'
 import { cn } from '../../components/ui.js'
+import { isTauriRuntime } from '../../lib/tauri.js'
 import type { ReplyMode } from './Composer.js'
+
+type ShellPolicy = NonNullable<RoomShellSettings['policy']>
 
 export interface RoomConfigPanelProps {
   isMeetingRoom: boolean
@@ -21,6 +24,16 @@ export interface RoomConfigPanelProps {
   toolMaxRounds: number
   toolCallsPerRound: number
   onToolLimitChange: (patch: { maxRounds?: number; calls?: number }) => void
+  /** 命令执行（shell）开关、写入边界与项目目录绑定 */
+  shellEnabled: boolean
+  shellPolicy: ShellPolicy
+  shellWorkspacePath: string
+  shellBusy: boolean
+  onToggleShell: () => void
+  onShellPolicyChange: (policy: ShellPolicy) => void
+  onPickWorkspace: () => void
+  onBindWorkspace: (path: string) => void
+  onUnbindWorkspace: () => void
   /** 尚未入席的分身 */
   inviteCandidates: Persona[]
   inviteBusyId: string | null
@@ -41,6 +54,15 @@ export function RoomConfigPanel({
   toolMaxRounds,
   toolCallsPerRound,
   onToolLimitChange,
+  shellEnabled,
+  shellPolicy,
+  shellWorkspacePath,
+  shellBusy,
+  onToggleShell,
+  onShellPolicyChange,
+  onPickWorkspace,
+  onBindWorkspace,
+  onUnbindWorkspace,
   inviteCandidates,
   inviteBusyId,
   inviteError,
@@ -49,8 +71,11 @@ export function RoomConfigPanel({
   const { t } = useTranslation()
   const [roundsDraft, setRoundsDraft] = useState(String(toolMaxRounds))
   const [callsDraft, setCallsDraft] = useState(String(toolCallsPerRound))
+  const [pathDraft, setPathDraft] = useState(shellWorkspacePath)
   useEffect(() => setRoundsDraft(String(toolMaxRounds)), [toolMaxRounds])
   useEffect(() => setCallsDraft(String(toolCallsPerRound)), [toolCallsPerRound])
+  useEffect(() => setPathDraft(shellWorkspacePath), [shellWorkspacePath])
+  const canPickDir = isTauriRuntime()
 
   function commitLimit(kind: 'maxRounds' | 'calls', raw: string, max: number, current: number) {
     const parsed = Number.parseInt(raw, 10)
@@ -147,6 +172,68 @@ export function RoomConfigPanel({
       </section>
 
       <section className="rounded-card border border-line p-2.5">
+        <SwitchRow
+          icon={<Terminal size={15} strokeWidth={1.5} />}
+          label={t('rooms.shellEnabled')}
+          hint={t('rooms.shellEnabledHint')}
+          active={shellEnabled}
+          disabled={isClosed || shellBusy}
+          onToggle={onToggleShell}
+        />
+        {shellEnabled ? (
+          <div className="mt-2 flex flex-col gap-2 border-t border-line pt-2">
+            <div className="flex flex-col gap-1">
+              <span className="text-[11px] text-tertiary">{t('rooms.shellWorkspace')}</span>
+              <div className="flex items-center gap-1.5">
+                <input
+                  value={pathDraft}
+                  disabled={isClosed || shellBusy}
+                  placeholder={t('rooms.shellManaged')}
+                  onChange={(e) => setPathDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && pathDraft.trim()) onBindWorkspace(pathDraft.trim())
+                  }}
+                  className="h-7 min-w-0 flex-1 rounded-button border border-line bg-surface px-2 text-xs text-primary outline-none focus:border-accent disabled:opacity-50"
+                />
+                <SmallButton
+                  disabled={isClosed || shellBusy || pathDraft.trim().length === 0}
+                  onClick={() => onBindWorkspace(pathDraft.trim())}
+                >
+                  {t('rooms.shellBind')}
+                </SmallButton>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {canPickDir ? (
+                <SmallButton disabled={isClosed || shellBusy} onClick={onPickWorkspace}>
+                  {t('rooms.shellPickDir')}
+                </SmallButton>
+              ) : null}
+              {shellWorkspacePath ? (
+                <SmallButton disabled={isClosed || shellBusy} onClick={onUnbindWorkspace}>
+                  {t('rooms.shellUnbind')}
+                </SmallButton>
+              ) : null}
+            </div>
+            <label className="flex items-center gap-2 text-[11px] text-tertiary">
+              {t('rooms.shellPolicy')}
+              <select
+                value={shellPolicy}
+                disabled={isClosed || shellBusy}
+                onChange={(e) => onShellPolicyChange(e.target.value as ShellPolicy)}
+                className="h-7 rounded-button border border-line bg-surface px-1.5 text-xs text-primary outline-none focus:border-accent disabled:opacity-50"
+              >
+                <option value="workspace-write">{t('rooms.shellPolicyWorkspace')}</option>
+                <option value="read-only">{t('rooms.shellPolicyReadOnly')}</option>
+                <option value="danger-full-access">{t('rooms.shellPolicyFull')}</option>
+              </select>
+            </label>
+            <p className="text-[11px] leading-snug text-tertiary">{t('rooms.shellWarning')}</p>
+          </div>
+        ) : null}
+      </section>
+
+      <section className="rounded-card border border-line p-2.5">
         <div className="flex items-center gap-1.5">
           <UserPlus size={15} strokeWidth={1.5} className="text-tertiary" />
           <p className="text-[12px] font-medium text-primary">{t('rooms.configPersonas')}</p>
@@ -218,6 +305,27 @@ function TogglePill({
     >
       {icon}
       {label}
+    </button>
+  )
+}
+
+function SmallButton({
+  children,
+  disabled,
+  onClick,
+}: {
+  children: React.ReactNode
+  disabled?: boolean
+  onClick: () => void
+}) {
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={onClick}
+      className="flex-none rounded-button border border-line px-2 py-0.5 text-[11px] text-secondary transition-colors hover:border-accent hover:text-accent disabled:opacity-50"
+    >
+      {children}
     </button>
   )
 }

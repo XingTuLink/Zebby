@@ -31,7 +31,7 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![save_export])
+        .invoke_handler(tauri::generate_handler![save_export, pick_directory])
         .setup(|app| {
             let handle = app.handle().clone();
             let data_dir = resolve_data_dir(app)?;
@@ -220,5 +220,29 @@ async fn save_export(
 
     let path = picked.into_path().map_err(|e| e.to_string())?;
     std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    Ok(Some(path.display().to_string()))
+}
+
+/// 桌面端选择项目目录：返回绝对路径，`None` 表示用户取消。
+///
+/// 服务端会再做绝对路径/存在性/realpath/白名单校验，这里只负责弹系统对话框。
+#[tauri::command]
+async fn pick_directory(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    let mut builder = app.dialog().file().set_title("选择项目目录");
+    if let Some(window) = app.get_webview_window("main") {
+        builder = builder.set_parent(&window);
+    }
+    // blocking_pick_folder 会在 async command 里与主线程事件循环互等；
+    // 改用回调 + 通道，让对话框照常在主线程弹出，命令线程只等结果
+    let (sender, receiver) = std::sync::mpsc::channel();
+    builder.pick_folder(move |path| {
+        let _ = sender.send(path);
+    });
+    let picked = receiver.recv().map_err(|e| e.to_string())?;
+
+    let Some(picked) = picked else {
+        return Ok(None);
+    };
+    let path = picked.into_path().map_err(|e| e.to_string())?;
     Ok(Some(path.display().to_string()))
 }

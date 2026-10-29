@@ -219,6 +219,93 @@ function normalizeCell(value: unknown): string | number | boolean | null {
   }
 }
 
+/** 显示宽度估算：中文/全角按 2 计，用于自适应列宽 */
+function displayWidth(text: string): number {
+  let width = 0
+  for (const ch of text) {
+    const code = ch.codePointAt(0) ?? 0
+    const wide =
+      (code >= 0x1100 && code <= 0x115f) ||
+      (code >= 0x2e80 && code <= 0xa4cf) ||
+      (code >= 0xac00 && code <= 0xd7a3) ||
+      (code >= 0xff00 && code <= 0xff60)
+    width += wide ? 2 : 1
+  }
+  return width
+}
+
+/** 给新建的表格套默认样式：首行当表头（加粗 + 灰底），整表细边框，列宽自适应，冻结表头 */
+function applyTableStyle(
+  target: ExcelJS.Worksheet,
+  startRow: number,
+  startCol: number,
+  matrix: Array<Array<string | number | boolean | null>>,
+  maxCols: number,
+): void {
+  const thin: Partial<ExcelJS.Border> = { style: 'thin', color: { argb: 'FFD0D7E5' } }
+  const medium: Partial<ExcelJS.Border> = { style: 'medium', color: { argb: 'FF9FB0CC' } }
+  const lastRow = startRow + matrix.length - 1
+  const lastCol = startCol + maxCols - 1
+
+  for (let r = 0; r < matrix.length; r += 1) {
+    const row = target.getRow(startRow + r)
+    row.height = r === 0 ? 28 : 22
+    for (let c = 0; c < maxCols; c += 1) {
+      const value = matrix[r]?.[c] ?? null
+      const cell = row.getCell(startCol + c)
+      cell.border = { top: thin, left: thin, bottom: thin, right: thin }
+      cell.alignment = {
+        vertical: 'middle',
+        horizontal: r === 0 ? 'center' : typeof value === 'number' ? 'right' : 'left',
+        wrapText: false,
+      }
+      if (r === 0) {
+        cell.font = { bold: true, size: 11, color: { argb: 'FFFFFFFF' } }
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF2F5597' } }
+      } else {
+        cell.font = { size: 11, color: { argb: 'FF333333' } }
+        // 隔行浅底，长表格更好读
+        if (r % 2 === 0) {
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF4F7FC' } }
+        }
+      }
+    }
+  }
+
+  // 外框加粗一点，视觉上把表格收住
+  for (let c = startCol; c <= lastCol; c += 1) {
+    const topCell = target.getCell(startRow, c)
+    const bottomCell = target.getCell(lastRow, c)
+    topCell.border = { ...topCell.border, top: medium }
+    bottomCell.border = { ...bottomCell.border, bottom: medium }
+  }
+  for (let r = startRow; r <= lastRow; r += 1) {
+    const leftCell = target.getCell(r, startCol)
+    const rightCell = target.getCell(r, lastCol)
+    leftCell.border = { ...leftCell.border, left: medium }
+    rightCell.border = { ...rightCell.border, right: medium }
+  }
+
+  // 列宽按内容自适应，给表头留余量
+  for (let c = 0; c < maxCols; c += 1) {
+    let width = 12
+    for (let r = 0; r < matrix.length; r += 1) {
+      width = Math.max(width, displayWidth(String(matrix[r]?.[c] ?? '')) + 3)
+    }
+    target.getColumn(startCol + c).width = Math.min(width, 48)
+  }
+
+  if (startRow === 1) {
+    target.views = [{ state: 'frozen', ySplit: 1 }]
+  }
+  if (matrix.length > 1) {
+    target.autoFilter = {
+      from: { row: startRow, column: startCol },
+      to: { row: lastRow, column: lastCol },
+    }
+  }
+}
+
 /** 复制原工作簿（或新建）后写入二维数组，另存为新文件 */
 export async function sheetWrite(
   repos: Repositories,
@@ -312,15 +399,18 @@ export async function sheetWrite(
     maxCols = Math.max(maxCols, row.length)
   })
 
+  // 只在新建工作簿时套样式，避免破坏用户已有文件的格式
+  if (!sourceFile && args.styled !== false) {
+    applyTableStyle(target, startRow, startCol, matrix, maxCols)
+  }
+
   const buffer = await workbook.xlsx.writeBuffer()
   const bytes = new Uint8Array(buffer as ArrayBuffer)
   const text = extractXlsxText(workbook)
-  // 同名且内容一致视为重复调用，沿用已有文件；内容不同则自动加序号，避免失败
+  // 同名文件直接覆盖，避免模型重复调用堆出副本
   const destination = resolveArtifactTarget(filesDir, context.room.id, ARTIFACT_DIR, output, bytes)
   if (!destination.ok) {
-    return builtinError(
-      destination.error === 'name_exhausted' ? '同名文件过多，请换一个 output 文件名' : 'output 文件名不合法',
-    )
+    return builtinError('output 文件名不合法')
   }
   const result = persistArtifact(repos, filesDir, context.room, {
     dir: ARTIFACT_DIR,
@@ -346,8 +436,8 @@ export async function sheetWrite(
   }`
   const note = destination.reused
     ? `（同名且内容一致，沿用已有文件「${destination.file}」）`
-    : destination.file !== output
-      ? `（同名文件已存在，已另存为「${destination.file}」）`
+    : destination.overwrote
+      ? `（已覆盖同名文件「${destination.file}」）`
       : ''
   return {
     text:

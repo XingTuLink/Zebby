@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   Ban,
@@ -89,6 +89,26 @@ function ToolCallRow({ call }: { call: ToolCallRecord }) {
   const { t } = useTranslation()
   const [argsOpen, setArgsOpen] = useState(false)
   const [resultOpen, setResultOpen] = useState(false)
+  const [now, setNow] = useState(() => Date.now())
+  const progressRef = useRef<HTMLPreElement | null>(null)
+
+  // 执行中每秒刷新一次，让"已执行 Ns"持续走动
+  useEffect(() => {
+    if (call.status !== 'running' || !call.startedAt) return
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [call.status, call.startedAt])
+
+  // 实时输出始终贴底，像终端一样滚到最新一行
+  useEffect(() => {
+    const el = progressRef.current
+    if (el) el.scrollTop = el.scrollHeight
+  }, [call.progressText])
+
+  const elapsedSec =
+    call.status === 'running' && call.startedAt
+      ? Math.max(0, Math.floor((now - call.startedAt) / 1000))
+      : null
 
   const hasArgs = Object.keys(call.arguments).length > 0
   const resultText = call.resultText ?? ''
@@ -109,10 +129,30 @@ function ToolCallRow({ call }: { call: ToolCallRecord }) {
         >
           {t(`tools.status.${call.status}`)}
         </span>
-        {call.durationMs !== undefined ? (
+        {call.status === 'running' ? (
+          <span className="ml-auto text-tertiary">
+            {t('tools.runningFor', { s: elapsedSec ?? 0 })}
+          </span>
+        ) : call.durationMs !== undefined ? (
           <span className="ml-auto text-tertiary">{t('tools.duration', { ms: call.durationMs })}</span>
         ) : null}
       </div>
+
+      {call.status === 'running' ? (
+        <div className="mt-1.5">
+          <div className="mb-1 flex items-center gap-1 text-[10px] text-tertiary">
+            <span>{t('tools.liveOutput')}</span>
+          </div>
+          <pre
+            ref={progressRef}
+            className="max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-tag bg-muted/50 px-2 py-1.5 font-mono text-[11px] leading-relaxed text-secondary"
+          >
+            {call.progressText && call.progressText.length > 0
+              ? call.progressText
+              : t('tools.waitingOutput')}
+          </pre>
+        </div>
+      ) : null}
 
       {call.errorKey ? (
         <div className="mt-1 text-[11px] text-danger">{t(call.errorKey)}</div>

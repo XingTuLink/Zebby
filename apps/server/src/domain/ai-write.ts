@@ -17,6 +17,7 @@ import {
   ROOM_DOC_MAX_COUNT,
   ROOM_DOC_TITLE_MAX,
   XLSX_MIME,
+  PPTX_MIME,
   type RoomDocMime,
 } from '@zebby/shared'
 import type { Repositories, RoomDocRow, RoomRow } from '@zebby/db'
@@ -59,9 +60,13 @@ const AI_WRITE_TYPES: Record<string, { mime: RoomDocMime; kind: string }> = {
  */
 const ARTIFACT_TYPES: Record<string, { mime: RoomDocMime; kind: string }> = {
   ...AI_WRITE_TYPES,
+  md: { mime: 'text/markdown', kind: 'doc/md' },
   json: { mime: 'application/json', kind: 'doc/json' },
   txt: { mime: 'text/plain', kind: 'doc/txt' },
   xlsx: { mime: XLSX_MIME, kind: 'doc/xlsx' },
+  pptx: { mime: PPTX_MIME, kind: 'doc/pptx' },
+  docx: { mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', kind: 'doc/docx' },
+  pdf: { mime: 'application/pdf', kind: 'doc/pdf' },
 }
 
 /** 按扩展名解析产物类型；不支持的扩展名返回 null */
@@ -179,16 +184,13 @@ export function prepareAiWritePath(
   }
 }
 
-/** 同名产物最多尝试的序号，超过视为文件名不可用 */
-const UNIQUE_NAME_TRIES = 100
-
 export type ArtifactTarget =
-  | { ok: true; path: string; file: string; reused: boolean }
-  | { ok: false; error: 'path_escape' | 'name_exhausted' }
+  | { ok: true; path: string; file: string; reused: boolean; overwrote: boolean }
+  | { ok: false; error: 'path_escape' }
 
 /**
- * 解析产物目标路径：同名且内容一致时复用已有文件（重复调用不产生副本），
- * 同名但内容不同时自动加序号（需求清单.xlsx → 需求清单(1).xlsx），不覆盖既有文件。
+ * 解析产物目标路径：同名文件直接覆盖（模型重复调用时不再堆出 (1)(2)(3) 副本），
+ * 内容完全一致时标记为复用，跳过重复写盘。
  */
 export function resolveArtifactTarget(
   filesDir: string,
@@ -197,23 +199,11 @@ export function resolveArtifactTarget(
   file: string,
   bytes: Uint8Array,
 ): ArtifactTarget {
-  const first = prepareAiWritePath(filesDir, roomId, dir, file)
-  if (!first.ok) return first
-  if (!existsSync(first.path)) return { ...first, file, reused: false }
-  if (sameFileBytes(first.path, bytes)) return { ...first, file, reused: true }
-
-  const dot = file.lastIndexOf('.')
-  const stem = dot > 0 ? file.slice(0, dot) : file
-  const ext = dot > 0 ? file.slice(dot) : ''
-  for (let index = 1; index <= UNIQUE_NAME_TRIES; index += 1) {
-    const candidate = `${stem}(${index})${ext}`
-    if (!isValidArtifactFileName(candidate)) return { ok: false, error: 'name_exhausted' }
-    const prepared = prepareAiWritePath(filesDir, roomId, dir, candidate)
-    if (!prepared.ok) return prepared
-    if (!existsSync(prepared.path)) return { ...prepared, file: candidate, reused: false }
-    if (sameFileBytes(prepared.path, bytes)) return { ...prepared, file: candidate, reused: true }
-  }
-  return { ok: false, error: 'name_exhausted' }
+  const target = prepareAiWritePath(filesDir, roomId, dir, file)
+  if (!target.ok) return target
+  if (!existsSync(target.path)) return { ...target, file, reused: false, overwrote: false }
+  const reused = sameFileBytes(target.path, bytes)
+  return { ...target, file, reused, overwrote: !reused }
 }
 
 function sameFileBytes(path: string, bytes: Uint8Array): boolean {
@@ -281,7 +271,12 @@ export function persistArtifact(
   const text = input.normalize ? normalizeAiWriteContent(input.file, rawText.trim()) : rawText
   const bytes = input.bytes ? Buffer.from(input.bytes) : Buffer.from(text, 'utf8')
   if (bytes.length === 0) return { ok: false, error: 'empty_content' }
-  const maxBytes = type.mime === XLSX_MIME ? ROOM_DOC_MAX_BYTES_BINARY : ROOM_DOC_MAX_BYTES
+  const binary =
+    type.mime === XLSX_MIME ||
+    type.mime === PPTX_MIME ||
+    type.mime === 'application/pdf' ||
+    type.mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+  const maxBytes = binary ? ROOM_DOC_MAX_BYTES_BINARY : ROOM_DOC_MAX_BYTES
   if (bytes.length > maxBytes) return { ok: false, error: 'content_too_large' }
 
   const prepared = prepareAiWritePath(filesDir, room.id, input.dir, input.file)

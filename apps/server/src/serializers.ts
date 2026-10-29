@@ -1,6 +1,7 @@
 import {
   messagePayloadSchema,
   modelCapabilitySchema,
+  parseSkillPackageMeta,
   parseSkillRequires,
   roomSettingsSchema,
   summaryBodySchema,
@@ -206,6 +207,7 @@ export function toSkillDto(row: SkillRow): SkillDto {
     alwaysInject: row.alwaysInject,
     requires: parseSkillRequires(row.requiresJson),
     builtin: row.builtin,
+    packageMeta: parseSkillPackageMeta(row.packageMeta),
     createdAt: row.createdAt.getTime(),
     updatedAt: row.updatedAt.getTime(),
     archivedAt: row.archivedAt ? row.archivedAt.getTime() : null,

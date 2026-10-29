@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { FileText, Upload } from 'lucide-react'
-import { XLSX_MIME, type RoomDocDto, type RoomDocSheetPreview, type VectorIndexStatusDto } from '@zebby/shared'
+import { PPTX_MIME, XLSX_MIME, type RoomDocDto, type RoomDocSheetPreview, type VectorIndexStatusDto } from '@zebby/shared'
 import { api } from '../../lib/api.js'
 import { downloadUrl } from '../../lib/download.js'
 import { isTauriRuntime } from '../../lib/tauri.js'
@@ -52,6 +52,7 @@ const DOC_EXT: Record<string, string> = {
   'application/pdf': 'pdf',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
   [XLSX_MIME]: 'xlsx',
+  [PPTX_MIME]: 'pptx',
 }
 
 /** 工作区展示文件名：标题缺扩展名时按 mime 补上 */

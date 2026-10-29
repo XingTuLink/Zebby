@@ -29,6 +29,13 @@ import {
 } from '../domain/doc-retrieval.js'
 import { selectTopTags } from '../domain/signal-rules.js'
 import { selectSkills } from '../domain/skill-select.js'
+import { materializeSkillPackage } from '../domain/skill-materialize.js'
+import {
+  capabilityKeyOf,
+  isCapabilityAvailable,
+  runtimeLine,
+} from '../tools/capabilities.js'
+import { resolveRoomWorkspace, type RoomWorkspace } from '../tools/workspace.js'
 import { buildToolsBlock } from '../mcp/tool-catalog.js'
 import {
   parseRoomSettingsJson,
@@ -291,6 +298,8 @@ export interface BuildContextOptions {
   onEvidence?: (row: RoomEvidenceRow) => void
   /** 调用方预先算好的查询向量；为空时检索退回纯关键词 */
   retrievalVector?: SemanticQuery | null
+  /** 房间文档落盘根目录：提供时才能把技能包物化到房间工作区 */
+  filesDir?: string
 }
 
 /** @ 点名硬指令：任何模式下被点到都必须正面回应真人 */
@@ -338,7 +347,13 @@ export function buildPersonaContext(
     opts.retrievalVector,
   )
   // 分身技能：紧跟性格设定注入；常驻技能全量展开，其余按当前话题匹配后展开
-  const skillsBlock = buildSkillsBlock(repos, room, persona, buildSkillQuery(repos, room, triggerTs))
+  const skillsBlock = buildSkillsBlock(
+    repos,
+    room,
+    persona,
+    buildSkillQuery(repos, room, triggerTs),
+    opts.filesDir,
+  )
   // 外部工具：与技能同属能力层，紧随其后注入；房间关掉总开关时为空
   const toolsBlock = buildToolsBlock(repos, room, persona)
   // 在席说话人名集合：用于把"整段只抄了一个名字"的无效发言挡在历史之外
@@ -554,16 +569,17 @@ function buildSkillsBlock(
   room: RoomRow,
   persona: PersonaRow,
   query: string,
+  filesDir?: string,
 ): string | null {
   const rows = repos.skills.listForPersona(persona.id)
   if (rows.length === 0) return null
 
   const { expanded, collapsed } = selectSkills(rows, query)
   const declared = expanded.map((row) => ({ row, requires: parseSkillRequires(row.requiresJson) }))
-  const hasRequires = declared.some((item) => item.requires.length > 0)
-  // 依赖只做提示：权限仍以 persona_mcp_tools 的绑定为准；没有依赖时不查工具表
+  // 依赖分两类：server/tool 走 MCP 授权比对；bin:xxx 走运行时探测
+  const needsMcp = declared.some((item) => item.requires.some((req) => !req.startsWith('bin:')))
   const bound = new Set<string>()
-  if (hasRequires) {
+  if (needsMcp) {
     const serverNames = new Map(
       repos.mcpServers.listActiveWithTools(persona.workspaceId).map(({ server }) => [
         server.id,
@@ -575,14 +591,50 @@ function buildSkillsBlock(
       if (serverName) bound.add(`${serverName}/${binding.toolName}`)
     }
   }
+
+  // 带包技能需要物化到房间工作区；没有包时完全不碰磁盘
+  let workspace: RoomWorkspace | null = null
+  if (filesDir && expanded.some((row) => row.packagePath)) {
+    try {
+      const resolved = resolveRoomWorkspace(filesDir, room)
+      workspace = resolved.ok ? resolved.workspace : null
+    } catch {
+      workspace = null
+    }
+  }
+  const shellEnabled = parseRoomSettingsJson(room.settingsJson).shell?.enabled === true
+
   const parts = [SKILL_PREAMBLE]
   for (const { row, requires } of declared) {
     parts.push(`## 技能：${row.name}`, row.body.trim())
+    // 包内脚本位置与运行时：每条发言都可能在不同房间，按 hash 缓存复制
+    if (row.packagePath && workspace) {
+      const materialized = materializeSkillPackage(workspace, row)
+      if (materialized) {
+        parts.push(`【本技能附带脚本】位置：${materialized.path}/（相对房间工作区）`)
+        if (materialized.runtimes.length > 0) {
+          const bins = materialized.runtimes.map((name) => (name === 'python' ? 'python3' : name))
+          parts.push(
+            shellEnabled
+              ? `执行环境：${runtimeLine(bins)}`
+              : '执行环境：当前房间未开启命令执行，脚本不可运行',
+          )
+        }
+      }
+    }
     if (requires.length > 0) {
-      const missing = requires.filter((item) => !bound.has(item))
+      const missing: string[] = []
+      for (const req of requires) {
+        if (req.startsWith('bin:')) {
+          const key = capabilityKeyOf(req.slice(4))
+          if (!key || !isCapabilityAvailable(key)) missing.push(req)
+        } else if (!bound.has(req)) {
+          missing.push(req)
+        }
+      }
       parts.push(
         `依赖工具：${requires.join('、')}` +
-          (missing.length > 0 ? `（当前未授权：${missing.join('、')}）` : ''),
+          (missing.length > 0 ? `（缺少依赖：${missing.join('、')}）` : ''),
       )
     }
   }

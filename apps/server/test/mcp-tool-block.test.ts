@@ -54,8 +54,17 @@ describe('zebby-tool 块解析', () => {
 
   test('超长请求块判为非法', () => {
     const huge = block(
-      JSON.stringify({ server: 's', tool: 't', arguments: { blob: 'x'.repeat(5000) } }),
+      JSON.stringify({ server: 's', tool: 't', arguments: { blob: 'x'.repeat(13000) } }),
     )
     expect(extractToolRequests(huge).invalid).toBe(1)
+  })
+
+  test('尾部围栏没闭合（输出被截断）时剥离残块并标记 truncated', () => {
+    const cut = '```zebby-tool\n{"server":"内置工具","tool":"shell.run","arguments":{"command":"echo hi'
+    const result = extractToolRequests('正文\n\n' + cut)
+    expect(result.text).toBe('正文')
+    expect(result.truncated).toBe(1)
+    expect(result.requests).toHaveLength(0)
+    expect(result.invalid).toBe(0)
   })
 })

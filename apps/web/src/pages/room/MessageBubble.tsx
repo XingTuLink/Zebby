@@ -385,7 +385,21 @@ export function MessageBubble({
           ) : null}
           {message.payload.type === 'text' || message.payload.type === 'quote' ? (
             <div className={cn(bodyCollapsible && !bodyExpanded && 'max-h-60 overflow-hidden')}>
-              <Markdown text={message.payload.text} onCite={onCite} />
+              {/* 占位气泡：模型还在思考/等待首 token，别让界面看起来像停了 */}
+              {message.status === 'streaming' &&
+              message.payload.text.trim().length === 0 &&
+              !(message.payload.reasoning ?? '').trim() ? (
+                <span className="flex items-center gap-1.5 text-xs text-tertiary">
+                  <span className="flex gap-0.5 text-accent">
+                    <span className="animate-bounce [animation-delay:-0.3s]">●</span>
+                    <span className="animate-bounce [animation-delay:-0.15s]">●</span>
+                    <span className="animate-bounce">●</span>
+                  </span>
+                  {t('rooms.thinking')}…
+                </span>
+              ) : (
+                <Markdown text={message.payload.text} onCite={onCite} />
+              )}
             </div>
           ) : null}
           {canSpeak ? (

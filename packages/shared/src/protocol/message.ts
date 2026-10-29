@@ -112,6 +112,10 @@ export const toolCallRecordSchema = z
     resultText: z.string().optional(),
     errorKey: z.string().optional(),
     durationMs: z.number().int().optional(),
+    /** 开始执行的时刻（epoch ms），前端据此显示已执行时长 */
+    startedAt: z.number().int().optional(),
+    /** 执行中的实时输出尾部（当前只用于 shell），完成后清空 */
+    progressText: z.string().optional(),
   })
   .strict()
 export type ToolCallRecord = z.infer<typeof toolCallRecordSchema>

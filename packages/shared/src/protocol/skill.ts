@@ -14,6 +14,59 @@ export const PERSONA_SKILL_MAX = 50
 export const SKILL_REQUIRES_MAX = 20
 /** 单条依赖标识的长度上限 */
 export const SKILL_REQUIRE_MAX = 200
+/** 技能包 zip 大小上限 */
+export const SKILL_PACKAGE_MAX_BYTES = 20 * 1024 * 1024
+/** 技能包内文件数量上限 */
+export const SKILL_PACKAGE_MAX_FILES = 200
+/** 技能包内单文件解压后大小上限 */
+export const SKILL_PACKAGE_MAX_FILE_BYTES = 10 * 1024 * 1024
+/** 禁止入包的扩展名（小写，不含点）：可执行二进制一律拒绝，其余类型放行 */
+export const SKILL_PACKAGE_BLOCKED_EXTENSIONS = [
+  'exe',
+  'dll',
+  'so',
+  'dylib',
+  'msi',
+  'msix',
+  'appx',
+  'com',
+  'scr',
+  'cpl',
+  'pif',
+  'sys',
+  'drv',
+  'ocx',
+  'node',
+  'jar',
+  'class',
+  'apk',
+  'ipa',
+  'dmg',
+  'pkg',
+  'deb',
+  'rpm',
+] as const
+
+/** 技能包元数据：只下发统计信息，不下发本地绝对路径 */
+export const skillPackageMetaSchema = z
+  .object({
+    files: z.number().int().min(0),
+    bytes: z.number().int().min(0),
+    runtimes: z.array(z.string().max(40)),
+  })
+  .strict()
+export type SkillPackageMeta = z.infer<typeof skillPackageMetaSchema>
+
+/** 解析已落库的包元数据 JSON：损坏或形状不符时降级为 null */
+export function parseSkillPackageMeta(json: string | null): SkillPackageMeta | null {
+  if (!json) return null
+  try {
+    const parsed = skillPackageMetaSchema.safeParse(JSON.parse(json))
+    return parsed.success ? parsed.data : null
+  } catch {
+    return null
+  }
+}
 
 /** 依赖标识统一写成 server/tool，服务端只做展示与授权比对 */
 export const skillRequireSchema = z.string().trim().min(1).max(SKILL_REQUIRE_MAX)
@@ -48,6 +101,7 @@ export const skillDtoSchema = z
     requires: z.array(skillRequireSchema),
     /** 系统内置技能：不可改删，新分身默认绑定 */
     builtin: z.boolean(),
+    packageMeta: skillPackageMetaSchema.nullable(),
     createdAt: z.number().int(),
     updatedAt: z.number().int(),
     archivedAt: z.number().int().nullable(),

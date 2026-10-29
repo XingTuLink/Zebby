@@ -13,9 +13,16 @@ services:
       TZ: ${TZ:-Asia/Shanghai}
       # HTTPS 反代部署时改为 1，登录 cookie 追加 Secure 标记
       ZEBBY_COOKIE_SECURE: "${ZEBBY_COOKIE_SECURE:-0}"
+      # PDF 导出用的中文字体。镜像里默认没有中文字体，PDF 里的中文会是方块。
+      # 两种做法（二选一）：
+      #   1) 构建时装字体：INSTALL_FONTS=1 docker compose build
+      #   2) 挂载宿主机字体并指向它（见下面 volumes 注释），此时取消下一行注释：
+      # ZEBBY_PDF_FONT: "/app/fonts/cn.ttf"
     volumes:
       # 数据库、主密钥、上传文件全部落在命名卷，容器可随删随建
       - zebby-data:/data
+      # 宿主机已有中文字体时挂进来，配合 ZEBBY_PDF_FONT 使用（.ttc 需带 #PostScript名）：
+      # - /usr/share/fonts/truetype/some-font.ttf:/app/fonts/cn.ttf:ro
     logging:
       driver: json-file
       options:

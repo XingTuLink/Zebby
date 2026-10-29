@@ -60,6 +60,8 @@ export class AiWriteService {
     private readonly fetchImpl?: FetchLike,
     /** 向量检索：写作前预计算查询向量；未配置时为空，检索退回关键词 */
     private readonly embedding?: EmbeddingService,
+    /** 房间文档落盘根目录：提供时写作上下文会物化技能包 */
+    private readonly filesDir?: string,
   ) {}
 
   /** 按优先级找在席且配置可用的写作分身；三位职能都不在席时不可写作 */
@@ -110,6 +112,7 @@ export class AiWriteService {
     const retrievalVector = (await this.embedding?.queryForRoom(room, triggerTs)) ?? null
     const context: ChatMessage[] = buildPersonaContext(this.repos, room, persona, triggerTs, {
       retrievalVector,
+      filesDir: this.filesDir,
     })
     const messages: ChatMessage[] = [
       ...context,

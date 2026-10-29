@@ -11,17 +11,19 @@ import type {
   ReactionKind,
   RoomDocDto,
   RoomMemberDto,
+  RoomShellSettings,
   SummaryBody,
   SummaryVersionDto,
   WriteProposalDto,
 } from '@zebby/shared'
 import { XLSX_MIME } from '@zebby/shared'
 import { api, ApiError } from '../lib/api.js'
+import { isTauriRuntime } from '../lib/tauri.js'
 import { hasPermission, useAuthStatus, AUTH_QUERY_KEY } from '../lib/auth.js'
 import { playNotificationSound, unlockNotificationSound } from '../lib/notify-sound.js'
 import type { HumanRefMeta } from '../components/QuoteCard.js'
 import { InviteLinksDialog } from '../components/InviteLinksDialog.js'
-import { Button, EmptyState, Modal, Select } from '../components/ui.js'
+import { Button, EmptyState, Modal, Select, Spinner } from '../components/ui.js'
 import { BoardPanel } from './room/BoardPanel.js'
 import { CommentDialog } from './room/CommentDialog.js'
 import { CommentPanel } from './room/CommentPanel.js'
@@ -128,6 +130,8 @@ export function RoomPage() {
     pendingDecisionId,
     clearPendingDecision,
     kicked,
+    abortLocal,
+    invokeBusy,
   } = useRoomLive(passwordRequired ? undefined : roomId, { onMessageCreated })
 
   // 仅属于页面交互的本地态
@@ -142,6 +146,8 @@ export function RoomPage() {
   })
   const [decisionsBusy, setDecisionsBusy] = useState(false)
   const [seatBusy, setSeatBusy] = useState(false)
+  /** 命令执行开关/工作区绑定的提交状态 */
+  const [shellBusy, setShellBusy] = useState(false)
   /** 配置面板里的邀请分身入席：记录正在提交的分身 id 与最近一次失败原因 */
   const [inviteBusyId, setInviteBusyId] = useState<string | null>(null)
   const [inviteError, setInviteError] = useState<string | null>(null)
@@ -341,6 +347,24 @@ export function RoomPage() {
   )
 
   const streamingCount = messages.filter((m) => m.status === 'streaming').length
+
+  /** 正在执行中的工具调用：用于顶部常驻条，避免长任务看起来像卡死 */
+  const runningTools = useMemo(() => {
+    const list: Array<{ id: string; tool: string; startedAt?: number }> = []
+    for (const m of messages) {
+      if (m.payload.type !== 'tool') continue
+      for (const c of m.payload.calls) {
+        if (c.status === 'running') list.push({ id: c.callId, tool: c.toolName, startedAt: c.startedAt })
+      }
+    }
+    return list
+  }, [messages])
+  const [toolClock, setToolClock] = useState(() => Date.now())
+  useEffect(() => {
+    if (runningTools.length === 0) return
+    const timer = setInterval(() => setToolClock(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [runningTools.length])
   const isClosed = room?.status !== 'open'
 
   /** 头部预算条：WS 触顶事件优先，其次轮询收尾条件 */
@@ -788,6 +812,8 @@ export function RoomPage() {
 
   async function handleAbort() {
     if (!roomId) return
+    // 先本地收口：点击瞬间就停住气泡与"正在输入"，不等服务端回包
+    abortLocal()
     try {
       await api.abort(roomId)
     } catch {
@@ -856,6 +882,71 @@ export function RoomPage() {
       setRoom(detail.room)
     } catch (err) {
       flashError(err instanceof ApiError ? err.messageKey : 'error.generic')
+    }
+  }
+
+  // 命令执行（shell）配置：settings.shell 是整块覆盖，改任一字段都要带上现有值
+  async function patchShellSettings(patch: Partial<RoomShellSettings>): Promise<boolean> {
+    if (!roomId || !room) return false
+    setShellBusy(true)
+    try {
+      const detail = await api.patchRoom(roomId, {
+        settings: { shell: { ...(room.settings.shell ?? {}), ...patch } },
+      })
+      setRoom(detail.room)
+      return true
+    } catch (err) {
+      flashError(err instanceof ApiError ? err.messageKey : 'error.generic')
+      return false
+    } finally {
+      setShellBusy(false)
+    }
+  }
+
+  async function handleShellToggle() {
+    await patchShellSettings({ enabled: room?.settings.shell?.enabled !== true })
+  }
+
+  async function handleShellPolicyChange(policy: NonNullable<RoomShellSettings['policy']>) {
+    await patchShellSettings({ policy })
+  }
+
+  async function bindWorkspace(path: string) {
+    if (!roomId) return
+    setShellBusy(true)
+    try {
+      const detail = await api.bindRoomWorkspace(roomId, path)
+      setRoom(detail.room)
+    } catch (err) {
+      flashError(err instanceof ApiError ? err.messageKey : 'error.generic')
+    } finally {
+      setShellBusy(false)
+    }
+  }
+
+  // 桌面端弹系统目录选择器；网页端没有原生能力，退回手动输入
+  async function handlePickWorkspace() {
+    if (!roomId || !isTauriRuntime()) return
+    try {
+      const { invoke } = await import('@tauri-apps/api/core')
+      const picked = await invoke<string | null>('pick_directory')
+      if (picked) await bindWorkspace(picked)
+    } catch (err) {
+      console.error('[pick_directory]', err)
+      flashError('error.generic')
+    }
+  }
+
+  async function handleUnbindWorkspace() {
+    if (!roomId) return
+    setShellBusy(true)
+    try {
+      const detail = await api.unbindRoomWorkspace(roomId)
+      setRoom(detail.room)
+    } catch (err) {
+      flashError(err instanceof ApiError ? err.messageKey : 'error.generic')
+    } finally {
+      setShellBusy(false)
     }
   }
 
@@ -1531,7 +1622,7 @@ export function RoomPage() {
           personaMembers={personaMembers}
           personaById={personaById}
           presence={presence}
-          streamingCount={streamingCount}
+          streamingCount={streamingCount > 0 || invokeBusy ? 1 : 0}
           budget={budgetView}
           isGuest={isVisitor}
           isHost={isHost}
@@ -1552,6 +1643,34 @@ export function RoomPage() {
           onAbort={() => void handleAbort()}
           onClose={() => void handleClose()}
         />
+
+        {/* 工具执行中的常驻条：长任务不在视野里时也能知道分身还在干活 */}
+        {runningTools.length > 0 ? (
+          <div className="flex items-center gap-2 border-b px-4 py-2 text-xs text-secondary">
+            <Spinner />
+            <span>{t('tools.runningBanner', { tool: runningTools[0]!.tool })}</span>
+            {runningTools.length > 1 ? (
+              <span className="text-tertiary">
+                {t('tools.runningMore', { n: runningTools.length - 1 })}
+              </span>
+            ) : null}
+            <span className="ml-auto tabular-nums text-tertiary">
+              {t('tools.runningFor', {
+                s: runningTools[0]!.startedAt
+                  ? Math.max(0, Math.floor((toolClock - runningTools[0]!.startedAt) / 1000))
+                  : 0,
+              })}
+            </span>
+          </div>
+        ) : null}
+
+        {/* 工具轮之间的空档：工具卡已显示"完成"，但整条发言还没结束 */}
+        {invokeBusy && runningTools.length === 0 && streamingCount === 0 ? (
+          <div className="flex items-center gap-2 border-b px-4 py-2 text-xs text-secondary">
+            <Spinner />
+            <span>{t('tools.continuing')}</span>
+          </div>
+        ) : null}
         {/* 发言队列与举手：议事模式专有，自由讨论房间不显示 */}
         {isMeetingRoom ? <QueueBar speakNames={speakNames} handEntries={handEntries} /> : null}
 
@@ -1899,6 +2018,15 @@ export function RoomPage() {
                   toolMaxRounds={room.settings.toolMaxRounds ?? 2}
                   toolCallsPerRound={room.settings.toolCallsPerRound ?? 3}
                   onToolLimitChange={(patch) => void handleToolLimitChange(patch)}
+                  shellEnabled={room.settings.shell?.enabled === true}
+                  shellPolicy={room.settings.shell?.policy ?? 'workspace-write'}
+                  shellWorkspacePath={room.settings.shell?.workspacePath ?? ''}
+                  shellBusy={shellBusy}
+                  onToggleShell={() => void handleShellToggle()}
+                  onShellPolicyChange={(policy) => void handleShellPolicyChange(policy)}
+                  onPickWorkspace={() => void handlePickWorkspace()}
+                  onBindWorkspace={(path) => void bindWorkspace(path)}
+                  onUnbindWorkspace={() => void handleUnbindWorkspace()}
                   inviteCandidates={inviteCandidates}
                   inviteBusyId={inviteBusyId}
                   inviteError={inviteError}

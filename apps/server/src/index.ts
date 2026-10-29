@@ -24,6 +24,7 @@ import { RoomHub } from './ws/room-channel.js'
 import { McpClientManager } from './mcp/client-manager.js'
 import { ToolRunner } from './mcp/tool-runner.js'
 import { BuiltinTools } from './tools/builtin.js'
+import { probeCapabilities } from './tools/capabilities.js'
 import { InvokeService } from './speech/invoke.js'
 import { SummaryService } from './speech/summarize.js'
 import { BoundaryAnnouncer } from './speech/boundary.js'
@@ -179,7 +180,7 @@ async function main() {
   // 会议压缩器：三段式摘要版本、阈值自动压缩、房主编辑生效
   const summarizer = new SummaryService(repos, cipher, hub)
   // 决议起草：客观收尾条件成立后由起草人模型出草案，进入异议窗口
-  const drafter = new DraftService(repos, cipher, hub, undefined, embeddingService)
+  const drafter = new DraftService(repos, cipher, hub, undefined, embeddingService, roomFilesDir)
   // 每轮收口后的"无新论点"便宜模型打标（失败不误触）
   const closeTagger = new RoundCloseTagger(repos, cipher)
   // MCP 连接池：账号级常驻，房间中止只取消当次调用
@@ -189,6 +190,8 @@ async function main() {
     hub.sinkFor(room.id).emit('workspace.updated', { roomId: room.id })
     vectorIndexer.enqueue(room.id)
   })
+  // CLI 执行能力探测：后台跑一次，结果注入提示词；ZEBBY_SHELL=0 时跳过
+  void probeCapabilities()
   // 发言主链路：分身流式作答、真中止、用量记账、轮次跟踪、客观收尾闸门
   const invoker = new InvokeService(
     repos,
@@ -210,7 +213,7 @@ async function main() {
     },
   )
   hub.setInvoker(invoker)
-  const aiWriter = new AiWriteService(repos, cipher, undefined, embeddingService)
+  const aiWriter = new AiWriteService(repos, cipher, undefined, embeddingService, roomFilesDir)
   /**
    * HTTPS 监听句柄：证书生成后要能不停机地换掉它，所以放在闭包外。
    * applyTlsRuntime 在监听启动后被赋值，接口调用时一定已经就绪。
@@ -225,6 +228,7 @@ async function main() {
     cipher,
     avatarsDir,
     roomFilesDir,
+    skillsDir: join(dataDir, 'skills'),
     manager: hub.manager,
     kickConnections: (roomId, memberId) => hub.kickMember(roomId, memberId),
     invoker,

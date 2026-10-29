@@ -150,7 +150,14 @@ export const enUS: TranslationDict = {
     subtitle:
       'Playbooks for personas: capability checklists, review angles, and working methods, injected when they speak',
     add: 'New skill',
-    import: 'Import Markdown',
+    import: 'Import skill',
+    dropHint: 'Drop to import a skill: a .zip package or a .md document',
+    importing: 'Importing…',
+    imported: 'Imported “{{name}}”',
+    errFileType: 'Only .md or .zip files are supported',
+    errPackageTooLarge: 'The skill package exceeds 20 MB. Trim the package and try again.',
+    errServerOld:
+      'The current server does not support skill package import yet. Please update it.',
     new: 'New skill',
     edit: 'Edit skill',
     empty: 'No skills yet. Write a playbook for your personas.',
@@ -179,6 +186,9 @@ export const enUS: TranslationDict = {
       'Inject the full text on every turn. Use it for short skills that must always apply; turn it off to expand only when the topic matches.',
     deleteConfirm:
       'Archive skill “{{name}}”? Persona bindings are kept, but the skill stops being injected.',
+    package: 'Skill package',
+    packageWithScripts: 'With scripts',
+    packageInfo: '{{files}} files · {{size}} KB',
   },
   mcp: {
     title: 'Tools',
@@ -245,6 +255,12 @@ export const enUS: TranslationDict = {
   tools: {
     cardTitle: 'Tool call',
     round: 'Round {{round}}',
+    runningFor: 'Running for {{s}}s',
+    runningBanner: 'Running {{tool}}',
+    runningMore: '{{n}} more tool calls running',
+    continuing: 'The persona is still working…',
+    liveOutput: 'Live output',
+    waitingOutput: 'Waiting for output…',
     status: {
       running: 'Running',
       ok: 'Done',
@@ -335,6 +351,20 @@ export const enUS: TranslationDict = {
     toolRoundsHint: 'Max tool rounds per message (1-200, default 2)',
     toolCalls: 'Calls/round',
     toolCallsHint: 'Max tool calls per round (1-200, default 3)',
+    shellEnabled: 'Command execution',
+    shellEnabledHint:
+      'Allow personas to run commands and read/write files in this room workspace. In-process weak isolation; host only.',
+    shellWorkspace: 'Workspace',
+    shellManaged: 'Leave empty to use the managed workspace',
+    shellBind: 'Bind',
+    shellPickDir: 'Choose folder',
+    shellUnbind: 'Unbind',
+    shellPolicy: 'Write policy',
+    shellPolicyWorkspace: 'Workspace write',
+    shellPolicyReadOnly: 'Read-only',
+    shellPolicyFull: 'Full access',
+    shellWarning:
+      'Commands run with the server account permissions; bind trusted folders only. Full access applies no path limits.',
     tableConfig: 'Table settings',
     tableConfigHint: 'Reply mode, retrieval and external tools for this table. Host only.',
     configReplyMode: 'Reply mode',
@@ -795,6 +825,9 @@ export const enUS: TranslationDict = {
     'skill.importEmpty':
       'No usable skill name or body found in this Markdown. Add a # heading or a frontmatter name.',
     'skill.tooLarge': 'The skill body is too long. The import limit is 20,000 characters.',
+    'skill.packageInvalid':
+      'Invalid skill package: illegal path or unsupported file type.',
+    'skill.packageTooLarge': 'The skill package exceeds 20 MB.',
   },
   tpl: {
     intro: 'Three steps for most vendors: pick a preset, fill Base URL / model / API key, then hit Test. Fields the form misses live under Advanced.',

@@ -21,6 +21,12 @@ export const skills = sqliteTable(
     requiresJson: text('requires_json').notNull().default('[]'),
     /** 系统内置技能：随工作区创建、不可改删，新分身自动绑定 */
     builtin: integer('builtin', { mode: 'boolean' }).notNull().default(false),
+    /** 技能包解包目录（绝对路径），未随包导入时为 null */
+    packagePath: text('package_path'),
+    /** zip 原始字节的 sha256，用于判断房间物化缓存是否失效 */
+    packageHash: text('package_hash'),
+    /** JSON：{"files":N,"bytes":N,"runtimes":["python"]} */
+    packageMeta: text('package_meta'),
     createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
     updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull(),
     archivedAt: integer('archived_at', { mode: 'timestamp_ms' }),

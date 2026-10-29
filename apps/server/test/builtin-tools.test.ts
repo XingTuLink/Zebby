@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -15,7 +15,9 @@ import {
 } from '@zebby/db'
 import { DEFAULT_WORKSPACE_ID } from '../src/domain.js'
 import { readXlsx } from '../src/domain/xlsx.js'
+import { resolveShell } from '../src/tools/shell/platform.js'
 import { BuiltinTools, type BuiltinToolContext } from '../src/tools/builtin.js'
+import { ToolRunner } from '../src/mcp/tool-runner.js'
 
 let opened: OpenedDatabase | null = null
 let dbPath = ''
@@ -189,7 +191,7 @@ describe('sheet 工具', () => {
     expect(sheet!.getCell('B2').value).toBe('导出')
   })
 
-  test('sheet.write 同名同内容复用、内容不同自动加序号，非法 output 报错', async () => {
+  test('sheet.write 同名同内容复用、内容不同覆盖原文件，非法 output 报错', async () => {
     const repos = setup()
     await seedWorkbook(repos, '预算.xlsx')
     const tools = new BuiltinTools(repos, filesDir)
@@ -211,15 +213,16 @@ describe('sheet 工具', () => {
     expect(same.text).toContain('沿用已有文件')
     expect(repos.roomDocs.listByRoom(roomId)).toHaveLength(2)
 
-    // 同名但内容不同：自动加序号，不覆盖也不失败
+    // 同名但内容不同：按现行语义直接覆盖，不再堆 (1)(2) 副本
     const changed = await tools.run(
       'sheet.write',
       { file: '预算.xlsx', output: '修订.xlsx', rows: [[2]] },
       ctx,
     )
     expect(changed.isError).toBe(false)
-    expect(changed.text).toContain('修订(1).xlsx')
-    const revised = await readXlsx(await docBytes(repos, '修订(1)'))
+    expect(changed.text).toContain('已覆盖同名文件「修订.xlsx」')
+    expect(repos.roomDocs.listByRoom(roomId)).toHaveLength(2)
+    const revised = await readXlsx(await docBytes(repos, '修订'))
     expect(revised.getWorksheet('数据')!.getCell('A1').value).toBe(2)
 
     const traversal = await tools.run(
@@ -291,14 +294,17 @@ describe('run_js 受限执行', () => {
     expect(result.isError).toBe(true)
   })
 
-  test('同名产物内容不同时自动改名', async () => {
+  test('同名产物内容不同时覆盖原文件，不堆副本', async () => {
     const repos = setup()
     const tools = new BuiltinTools(repos, filesDir)
     const ctx = contextOf(repos)
     await tools.run('run_js', { code: 'writeFile("out.txt", "a")' }, ctx)
     const second = await tools.run('run_js', { code: 'writeFile("out.txt", "b")' }, ctx)
     expect(second.isError).toBe(false)
-    expect(second.text).toContain('out(1).txt')
+    expect(second.text).toContain('out.txt')
+    const docs = repos.roomDocs.listByRoom(roomId).filter((item) => item.title === 'out')
+    expect(docs).toHaveLength(1)
+    expect(docs[0]!.text).toBe('b')
   })
 
   test('未提供文件时读取报错', async () => {
@@ -353,5 +359,135 @@ describe('内置工具身份', () => {
       { room, personaId: persona.id },
     )
     expect(prepared[0]!.record.status).toBe('denied')
+  })
+})
+
+describe('shell 与 fs 工具', () => {
+  function enableShell(repos: Repositories, extra: Record<string, unknown> = {}): void {
+    repos.rooms.patch(roomId, {
+      settingsJson: JSON.stringify({ shell: { enabled: true, ...extra } }),
+    })
+  }
+
+  test('未开启 shell 时 shell.run / fs.write 被拒绝', async () => {
+    const repos = setup()
+    const tools = new BuiltinTools(repos, filesDir)
+    const ctx = contextOf(repos)
+    const shell = await tools.run('shell.run', { command: 'echo hi' }, ctx)
+    expect(shell.isError).toBe(true)
+    const write = await tools.run('fs.write', { path: 'a.txt', content: 'x' }, ctx)
+    expect(write.isError).toBe(true)
+  })
+
+  test('shell.run 在托管工作区执行命令并登记产物', async () => {
+    const repos = setup()
+    enableShell(repos)
+    const tools = new BuiltinTools(repos, filesDir)
+    const spec = resolveShell()
+    const command = spec.kind === 'cmd' ? 'echo hello> out.txt' : "printf 'hello' > out.txt"
+    const result = await tools.run('shell.run', { command }, contextOf(repos))
+    expect(result.isError).toBe(false)
+    expect(result.text).toContain('弱隔离模式')
+    expect(result.text).toContain('【新文件】')
+    const doc = repos.roomDocs.listByRoom(roomId).find((item) => item.title === 'out')
+    expect(doc).toBeDefined()
+    expect(doc!.text).toBe('hello')
+  })
+
+  test('fs.write 越界被拒，正常写入可读回并登记产物', async () => {
+    const repos = setup()
+    enableShell(repos)
+    const tools = new BuiltinTools(repos, filesDir)
+    const ctx = contextOf(repos)
+    const escape = await tools.run('fs.write', { path: '../escape.txt', content: 'x' }, ctx)
+    expect(escape.isError).toBe(true)
+    const absolute = await tools.run('fs.write', { path: join(filesDir, 'abs.txt'), content: 'x' }, ctx)
+    expect(absolute.isError).toBe(true)
+
+    const write = await tools.run(
+      'fs.write',
+      { path: '工具产物/notes.md', content: '# hi' },
+      ctx,
+    )
+    expect(write.isError).toBe(false)
+    const read = await tools.run('fs.read', { path: '工具产物/notes.md' }, ctx)
+    expect(read.isError).toBe(false)
+    expect(read.text).toContain('# hi')
+    expect(repos.roomDocs.listByRoom(roomId).some((item) => item.title === 'notes')).toBe(true)
+  })
+
+  test('shell.run 执行中实时回传输出（前端进度条数据源）', async () => {
+    const repos = setup()
+    enableShell(repos)
+    const tools = new BuiltinTools(repos, filesDir)
+    const chunks: string[] = []
+    const spec = resolveShell()
+    const command = spec.kind === 'cmd' ? 'echo streaming' : 'printf streaming'
+    const result = await tools.run('shell.run', { command }, {
+      ...contextOf(repos),
+      onOutput: (_stream, text) => chunks.push(text),
+    })
+    expect(result.isError).toBe(false)
+    expect(chunks.join('')).toContain('streaming')
+  })
+
+  test('工具记录带 startedAt，running 快照可算出已执行时长', () => {
+    const repos = setup()
+    enableShell(repos)
+    const tools = new BuiltinTools(repos, filesDir)
+    const room = repos.rooms.get(roomId)!
+    const persona = { id: 'persona-1', workspaceId: DEFAULT_WORKSPACE_ID } as PersonaRow
+    const runner = new ToolRunner(repos, {} as never, tools)
+    const before = Date.now()
+    const prepared = runner.prepare(
+      persona,
+      [{ server: 'builtin', tool: 'shell.run', arguments: { command: 'echo hi' } }],
+      'running',
+      { room, personaId: persona.id },
+    )
+    expect(prepared[0]!.record.status).toBe('running')
+    expect(prepared[0]!.record.startedAt).toBeGreaterThanOrEqual(before)
+  })
+
+  test('黑名单命令被拒绝执行', async () => {
+    const repos = setup()
+    enableShell(repos)
+    const tools = new BuiltinTools(repos, filesDir)
+    const result = await tools.run('shell.run', { command: 'rm -rf /' }, contextOf(repos))
+    expect(result.isError).toBe(true)
+    expect(result.text).toContain('危险命令')
+  })
+
+  test('linked 模式在绑定项目目录内执行并只登记 .zebby/产物', async () => {
+    const repos = setup()
+    const projectDir = join(tmpdir(), `zebby-linked-${randomUUID()}`)
+    mkdirSync(projectDir, { recursive: true })
+    try {
+      enableShell(repos, { workspacePath: projectDir })
+      const tools = new BuiltinTools(repos, filesDir)
+      const ctx = contextOf(repos)
+      const spec = resolveShell()
+      const command = spec.kind === 'cmd' ? 'echo hi> shell-note.txt' : "printf 'hi' > shell-note.txt"
+      const shell = await tools.run('shell.run', { command }, ctx)
+      expect(shell.isError).toBe(false)
+      expect(existsSync(join(projectDir, 'shell-note.txt'))).toBe(true)
+      // 工程根下的文件不属于产物目录，不登记
+      expect(repos.roomDocs.listByRoom(roomId).some((item) => item.title === 'shell-note')).toBe(false)
+
+      const write = await tools.run(
+        'fs.write',
+        { path: '.zebby/产物/linked.md', content: '# linked' },
+        ctx,
+      )
+      expect(write.isError).toBe(false)
+      expect(existsSync(join(projectDir, '.zebby', '产物', 'linked.md'))).toBe(true)
+      expect(repos.roomDocs.listByRoom(roomId).some((item) => item.title === 'linked')).toBe(true)
+    } finally {
+      try {
+        rmSync(projectDir, { recursive: true, force: true })
+      } catch {
+        // Windows 句柄延迟：忽略
+      }
+    }
   })
 })

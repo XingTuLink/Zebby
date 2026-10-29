@@ -1,5 +1,5 @@
 import { describe, expect, test, afterEach } from 'bun:test'
-import { rmSync } from 'node:fs'
+import { rmSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -65,6 +65,13 @@ function seedRoom(repos: Repositories, mode: 'free' | 'meeting', seatRole: strin
 
 const systemText = (repos: Repositories, room: any, persona: any) =>
   buildPersonaContext(repos, room, persona, Date.now())
+    .filter((m) => m.role === 'system')
+    .map((m) => m.content)
+    .join('\n\n')
+
+/** 带房间文档根目录的注入：技能包会物化到 .work/skills/<id> */
+const systemTextWithFiles = (repos: Repositories, room: any, persona: any, filesDir: string) =>
+  buildPersonaContext(repos, room, persona, Date.now(), { filesDir })
     .filter((m) => m.role === 'system')
     .map((m) => m.content)
     .join('\n\n')
@@ -154,7 +161,56 @@ describe('技能注入 · 自由轨', () => {
 
     const text = systemText(repos, room, persona)
     expect(text).toContain('依赖工具：github/search_repo、files/read_file')
-    expect(text).toContain('当前未授权：files/read_file')
+    expect(text).toContain('缺少依赖：files/read_file')
+  })
+
+  test('bin: 依赖走运行时探测，未知 bin 标记缺少依赖', () => {
+    const repos = setup()
+    const { room, persona } = seedRoom(repos, 'free')
+    const skill = repos.skills.create({
+      workspaceId: DEFAULT_WORKSPACE_ID,
+      name: '脚本任务',
+      body: '按步骤执行脚本。',
+      alwaysInject: true,
+      requires: ['bin:not-a-real-bin'],
+    })
+    repos.skills.setForPersona(persona.id, [skill.id])
+
+    const text = systemText(repos, room, persona)
+    expect(text).toContain('依赖工具：bin:not-a-real-bin')
+    expect(text).toContain('缺少依赖：bin:not-a-real-bin')
+    expect(text).not.toContain('当前未授权')
+  })
+
+  test('带脚本的技能包会物化到 .work/skills/<id> 并提示位置与执行环境', () => {
+    const repos = setup()
+    const { room, persona } = seedRoom(repos, 'free')
+    const root = mkdtempSync(join(tmpdir(), 'zebby-skill-ctx-files-'))
+    const pkgDir = join(root, 'pkg')
+    mkdirSync(join(pkgDir, 'scripts'), { recursive: true })
+    writeFileSync(join(pkgDir, 'scripts', 'hello.py'), 'print(1)\n')
+    try {
+      const skill = repos.skills.create({
+        workspaceId: DEFAULT_WORKSPACE_ID,
+        name: '脚本技能',
+        body: '运行 scripts/hello.py。',
+        alwaysInject: true,
+        packagePath: pkgDir,
+        packageHash: 'h1',
+        packageMeta: JSON.stringify({ files: 1, bytes: 9, runtimes: ['python'] }),
+      })
+      repos.skills.setForPersona(persona.id, [skill.id])
+
+      const text = systemTextWithFiles(repos, room, persona, root)
+      expect(text).toContain(`【本技能附带脚本】位置：.work/skills/${skill.id}/`)
+      // 房间默认未开启命令执行
+      expect(text).toContain('执行环境：当前房间未开启命令执行，脚本不可运行')
+      expect(existsSync(join(root, room.id, '.work', 'skills', skill.id, 'scripts', 'hello.py'))).toBe(
+        true,
+      )
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 })
 
