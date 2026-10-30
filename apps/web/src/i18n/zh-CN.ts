@@ -45,6 +45,9 @@ export const zhCN = {
     mermaidFailed: '图表渲染失败',
     unsupportedMessage: '不支持的消息',
     fullscreen: '全屏',
+    viewSource: '查看源码',
+    viewDiagram: '查看图',
+    zoom: '缩放',
     htmlPreview: 'HTML 预览',
   },
   prefs: {

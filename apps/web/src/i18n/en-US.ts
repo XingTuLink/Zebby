@@ -47,6 +47,9 @@ export const enUS: TranslationDict = {
     mermaidFailed: 'Diagram failed to render',
     unsupportedMessage: 'Unsupported message',
     fullscreen: 'Fullscreen',
+    viewSource: 'View source',
+    viewDiagram: 'View diagram',
+    zoom: 'Zoom',
     htmlPreview: 'HTML preview',
   },
   prefs: {

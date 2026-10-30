@@ -1,4 +1,4 @@
-import { useEffect, isValidElement, useState, type ComponentPropsWithoutRef, type ReactNode } from 'react'
+import { useEffect, isValidElement, useMemo, useRef, useState, type ComponentPropsWithoutRef, type ReactNode } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
@@ -51,6 +51,10 @@ export function Markdown({
 }) {
   const [katexReady, setKatexReady] = useState(() => katexPlugin !== null)
   const hasMath = text.includes('$')
+  // 角标回调走 ref：父级每次渲染都会传新函数，但组件身份不能因此变化
+  const onCiteRef = useRef(onCite)
+  onCiteRef.current = onCite
+  const hasCite = Boolean(onCite)
 
   // 正文出现 $ 就预加载 KaTeX，等消息终态再真正解析公式
   useEffect(() => {
@@ -64,19 +68,31 @@ export function Markdown({
     }
   }, [hasMath, katexReady])
 
-  const prepared = onCite ? linkCitations(text) : text
+  const prepared = hasCite ? linkCitations(text) : text
   const plain = status !== 'done'
-  const richBlocks = plain ? null : selectRichBlocks(text)
+  const richBlocks = useMemo(() => (plain ? null : selectRichBlocks(text)), [plain, text])
   const mathOn = !plain && katexReady && hasMath && katexPlugin !== null
+  // 组件映射必须稳定引用：身份一变，react-markdown 会把它当作新元素类型，
+  // 导致 Mermaid/Chart iframe 子树被卸载重挂，表现为图表反复闪烁重绘
+  const components = useMemo(
+    () => ({
+      a: hasCite
+        ? (props: ComponentPropsWithoutRef<'a'>) => (
+            <CiteAnchor {...props} onCite={(index) => onCiteRef.current?.(index)} />
+          )
+        : Anchor,
+      pre: (props: ComponentPropsWithoutRef<'pre'>) => (
+        <Pre {...props} plain={plain} richBlocks={richBlocks} />
+      ),
+    }),
+    [hasCite, plain, richBlocks],
+  )
   return (
     <div className="md-body">
       <ReactMarkdown
         remarkPlugins={mathOn ? [remarkGfm, remarkMath] : [remarkGfm]}
         rehypePlugins={mathOn && katexPlugin ? [katexPlugin] : []}
-        components={{
-          a: onCite ? (props) => <CiteAnchor {...props} onCite={onCite} /> : Anchor,
-          pre: (props) => <Pre {...props} plain={plain} richBlocks={richBlocks} />,
-        }}
+        components={components}
       >
         {prepared}
       </ReactMarkdown>
