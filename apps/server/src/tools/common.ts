@@ -1,4 +1,5 @@
 import type { RoomRow } from '@zebby/db'
+import type { ArtifactRef } from '@zebby/shared'
 
 /** 工具产物统一落在房间目录下的这个子目录 */
 export const ARTIFACT_DIR = '工具产物'
@@ -6,6 +7,8 @@ export const ARTIFACT_DIR = '工具产物'
 export interface BuiltinToolResult {
   text: string
   isError: boolean
+  /** 本轮新登记的工作区产物，挂到工具消息的气泡产物卡 */
+  artifacts?: ArtifactRef[]
 }
 
 export interface BuiltinToolContext {

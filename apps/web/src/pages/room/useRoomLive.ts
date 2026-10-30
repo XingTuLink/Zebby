@@ -10,6 +10,7 @@ import type {
   RoomMemberDto,
   WriteProposalDto,
   ConfigProposalDto,
+  TaskProposalDto,
 } from '@zebby/shared'
 import { useRoomChannel } from '../../lib/useRoomChannel.js'
 import type { PresenceMap, RoomNotice } from './types.js'
@@ -59,6 +60,8 @@ export function useRoomLive(
   const [writeProposals, setWriteProposals] = useState<WriteProposalDto[]>([])
   /** 待管理员确认的全局配置变更提案 */
   const [configProposals, setConfigProposals] = useState<ConfigProposalDto[]>([])
+  /** 待真人确认的定时任务草案（内存驻留，确认前不落库） */
+  const [taskProposals, setTaskProposals] = useState<TaskProposalDto[]>([])
   const [threadCounts, setThreadCounts] = useState<Record<string, number>>({})
   /** 消息 → 花/茄计数（snapshot 基线 + reaction.updated 增量） */
   const [reactions, setReactions] = useState<Record<string, ReactionCounts>>({})
@@ -385,6 +388,27 @@ export function useRoomLive(
             prev.filter((p) => p.id !== event.payload.proposalId),
           )
           break
+        case 'task.proposed':
+          setTaskProposals((prev) =>
+            prev.some((p) => p.id === event.payload.proposal.id)
+              ? prev
+              : [...prev, event.payload.proposal],
+          )
+          break
+        case 'task.resolved':
+          setTaskProposals((prev) =>
+            prev.filter((p) => p.id !== event.payload.proposalId),
+          )
+          break
+        case 'task:changed':
+          void queryClient.invalidateQueries({ queryKey: ['room-tasks', roomId] })
+          break
+        case 'task-run:changed':
+          void queryClient.invalidateQueries({
+            queryKey: ['room-task-runs', roomId, event.payload.run.taskId],
+          })
+          void queryClient.invalidateQueries({ queryKey: ['room-tasks', roomId] })
+          break
         case 'reaction.updated': {
           const p = event.payload
           setReactions((prev) => ({
@@ -433,6 +457,7 @@ export function useRoomLive(
       setEvidences(payload.evidences ?? [])
       setWriteProposals(payload.writeProposals ?? [])
       setConfigProposals(payload.configProposals ?? [])
+      setTaskProposals(payload.taskProposals ?? [])
       setReactions(payload.signals?.reactions ?? {})
       setPersonaTotals(payload.signals?.personaTotals ?? {})
       // 合并而非整体替换：已展开线程里加载的回复保留
@@ -467,6 +492,7 @@ export function useRoomLive(
     evidences,
     writeProposals,
     configProposals,
+    taskProposals,
     threadCounts,
     reactions,
     setReactions,

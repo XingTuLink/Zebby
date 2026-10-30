@@ -16,6 +16,8 @@
   --color-danger-bg: rgba(255, 59, 48, 0.08);
   --color-success: #34c759;
   --color-success-bg: rgba(52, 199, 89, 0.08);
+  --color-warning: #b25000;
+  --color-warning-bg: rgba(255, 149, 0, 0.12);
   --color-border: rgba(0, 0, 0, 0.06);
   --color-switch-off: #e5e5ea;
   --color-switch-on: #0071e3;
@@ -41,6 +43,8 @@
   --color-danger-bg: rgba(255, 69, 58, 0.12);
   --color-success: #30d158;
   --color-success-bg: rgba(48, 209, 88, 0.12);
+  --color-warning: #ffd60a;
+  --color-warning-bg: rgba(255, 214, 10, 0.14);
   --color-border: rgba(255, 255, 255, 0.08);
   --color-switch-off: #3a3a3c;
   --color-switch-on: #2997ff;
@@ -80,6 +84,8 @@
   --color-danger-soft: var(--color-danger-bg);
   --color-success: var(--color-success);
   --color-success-soft: var(--color-success-bg);
+  --color-warning: var(--color-warning);
+  --color-warning-soft: var(--color-warning-bg);
   --color-line: var(--color-border);
   --color-switch-off: var(--color-switch-off);
   --color-switch-on: var(--color-switch-on);
@@ -398,6 +404,18 @@
   .md-body img {
     max-width: 100%;
     border-radius: var(--radius-card);
+  }
+
+  /* 公式：长公式横向滚动，不把气泡撑破 */
+  .md-body .katex-display {
+    margin: 0.6em 0;
+    padding: 2px 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
+
+  .md-body .katex-error {
+    font-size: 0.9em;
   }
 
   /* 引用卡片：人言与资料双式，统一边框/底/圆角 */

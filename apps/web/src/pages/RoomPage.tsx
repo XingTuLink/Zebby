@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } fro
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { ChartNoAxesColumn, ChevronDown, FileSignature, Filter, FolderOpen, ListTodo, MessageSquarePlus, MessagesSquare, ScrollText, SlidersHorizontal, UserCog, Users } from 'lucide-react'
+import { CalendarClock, ChartNoAxesColumn, ChevronDown, FileSignature, Filter, FolderOpen, ListTodo, MessageSquarePlus, MessagesSquare, ScrollText, SlidersHorizontal, UserCog, Users } from 'lucide-react'
 import type {
   BoardItemDto,
   DecisionDto,
@@ -16,6 +16,9 @@ import type {
   SummaryVersionDto,
   WriteProposalDto,
   ConfigProposalDto,
+  TaskProposalDto,
+  TaskProposalConfirm,
+  TaskReviewerSuggestion,
 } from '@zebby/shared'
 import { XLSX_MIME } from '@zebby/shared'
 import { api, ApiError } from '../lib/api.js'
@@ -30,6 +33,7 @@ import { CommentDialog } from './room/CommentDialog.js'
 import { CommentPanel } from './room/CommentPanel.js'
 import { AiWriteDialog, WriteProposalDialog } from './room/AiWriteDialog.js'
 import { ConfigProposalDialog } from './room/ConfigProposalDialog.js'
+import { TaskProposalDialog } from './room/TaskProposalDialog.js'
 import { AskUserDialog } from './room/AskUserDialog.js'
 import {
   Composer,
@@ -51,6 +55,7 @@ import { RoomUsagePanel } from './room/RoomUsagePanel.js'
 import { SearchPanel } from './room/SearchPanel.js'
 import { SeatsPanel } from './room/SeatsPanel.js'
 import { SummaryPanel, type SummaryDraft } from './room/SummaryPanel.js'
+import { TasksPanel } from './room/TasksPanel.js'
 import { ThreadPopover } from './room/ThreadPopover.js'
 import { roomDocFileName, WorkspacePanel, type DocPreview } from './room/WorkspacePanel.js'
 import type { RailTab, RightTab, SeatRole, TimelineNode } from './room/types.js'
@@ -118,6 +123,7 @@ export function RoomPage() {
     evidences,
     writeProposals,
     configProposals,
+    taskProposals,
     threadCounts,
     reactions,
     setReactions,
@@ -274,6 +280,10 @@ export function RoomPage() {
   const [configBusy, setConfigBusy] = useState(false)
   const [configError, setConfigError] = useState<string | null>(null)
   const [configDismissed, setConfigDismissed] = useState<string | null>(null)
+  // 定时任务提案：确认前不落库，取消无残留
+  const [taskBusy, setTaskBusy] = useState(false)
+  const [taskError, setTaskError] = useState<string | null>(null)
+  const [taskDismissed, setTaskDismissed] = useState<string | null>(null)
 
   // 预算用量轮询：open 房间每 20s 拉一次收尾条件（含 token/费用用量）
   const closeCriteriaQuery = useQuery({
@@ -1204,6 +1214,42 @@ export function RoomPage() {
     }
   }
 
+  /** 确认定时任务提案：提交弹窗里的最终配置，服务端校验后写库 */
+  async function confirmTaskProposal(proposal: TaskProposalDto, body: TaskProposalConfirm) {
+    if (!roomId) return
+    setTaskBusy(true)
+    setTaskError(null)
+    try {
+      await api.confirmTaskProposal(roomId, proposal.id, body)
+      void queryClient.invalidateQueries({ queryKey: ['room-tasks', roomId] })
+    } catch (err) {
+      setTaskError(err instanceof ApiError ? err.messageKey : 'error.generic')
+    } finally {
+      setTaskBusy(false)
+    }
+  }
+
+  async function cancelTaskProposal(proposal: TaskProposalDto) {
+    if (!roomId) return
+    setTaskBusy(true)
+    setTaskError(null)
+    try {
+      await api.cancelTaskProposal(roomId, proposal.id)
+    } catch (err) {
+      setTaskError(err instanceof ApiError ? err.messageKey : 'error.generic')
+    } finally {
+      setTaskBusy(false)
+    }
+  }
+
+  /** 让执行人分身提议审阅人：一次静默调用，只回一条建议 */
+  async function suggestTaskReviewer(
+    proposal: TaskProposalDto,
+  ): Promise<TaskReviewerSuggestion | null> {
+    if (!roomId) return null
+    return api.suggestTaskReviewer(roomId, proposal.id)
+  }
+
   const patchBoard = useCallback(
     async (itemId: string, patch: { status: BoardItemDto['status'] }) => {
       if (!roomId) return
@@ -1449,6 +1495,15 @@ export function RoomPage() {
   const pendingConfigProposal = canManageConfig
     ? (configProposals.find((p) => p.id !== configDismissed) ?? null)
     : null
+  /** 任务提案沿用同一权限门控：只有能改配置的账号会看到确认卡 */
+  const pendingTaskProposal = canManageConfig
+    ? (taskProposals.find((p) => p.id !== taskDismissed) ?? null)
+    : null
+  /** 定时任务面板与手动运行沿用配置权限：房主或持 admin.settings 的账号 */
+  const canManageTasks = isHost || canManageConfig
+  const taskPersonaOptions = personaMembers
+    .filter((m) => m.personaId)
+    .map((m) => ({ id: m.personaId as string, name: m.displayName }))
   const humanMember = members.find((m) => m.memberKind === 'human')
   const speakNames = queue.speak
     .map((pid) => personaMembers.find((m) => m.personaId === pid)?.displayName)
@@ -1469,6 +1524,10 @@ export function RoomPage() {
     { key: 'members', icon: Users, label: t('rooms.members') },
     // 成本看板对房内所有可见角色开放（与预算用量接口的可见性一致）
     { key: 'usage', icon: ChartNoAxesColumn, label: t('rooms.usage') },
+    // 定时任务面板：房主与能改配置的账号可见，普通成员看不到入口
+    ...(canManageTasks
+      ? [{ key: 'tasks' as const, icon: CalendarClock, label: t('rooms.tasks') }]
+      : []),
     // 旁观批注仅议事模式开放；在席访客同样可见可写
     ...(isMeetingRoom
       ? [
@@ -1843,6 +1902,7 @@ export function RoomPage() {
                         ? (index) => focusEvidence(citedEvidence.id, index)
                         : undefined
                     }
+                    onOpenTask={canManageTasks ? () => setRightTab('tasks') : undefined}
                   />
                 )
               })}
@@ -2004,6 +2064,13 @@ export function RoomPage() {
             ),
             comments: <CommentPanel comments={comments} />,
             usage: <RoomUsagePanel roomId={roomId} open={rightTab === 'usage'} />,
+            tasks: canManageTasks ? (
+              <TasksPanel
+                roomId={roomId!}
+                personas={taskPersonaOptions}
+                canManage={canManageTasks}
+              />
+            ) : undefined,
             seats: (
               <SeatsPanel
                 members={personaMembers}
@@ -2174,6 +2241,20 @@ export function RoomPage() {
         }}
         onConfirm={(proposal) => void confirmConfigProposal(proposal)}
         onCancel={(proposal) => void cancelConfigProposal(proposal)}
+      />
+
+      {/* 定时任务草案：确认前不落库，可改执行人/审阅方式 */}
+      <TaskProposalDialog
+        proposal={pendingTaskProposal}
+        personas={taskPersonaOptions}
+        busy={taskBusy}
+        errorKey={taskError}
+        onClose={() => {
+          if (pendingTaskProposal) setTaskDismissed(pendingTaskProposal.id)
+        }}
+        onConfirm={(proposal, body) => void confirmTaskProposal(proposal, body)}
+        onCancel={(proposal) => void cancelTaskProposal(proposal)}
+        onSuggest={suggestTaskReviewer}
       />
 
       {/* 主持人 ask_user：真人决策弹窗 */}

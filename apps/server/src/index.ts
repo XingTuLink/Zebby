@@ -18,6 +18,9 @@ import {
   ensureOrgBootstrap,
 } from './domain.js'
 import { ensureDocChunkIndex } from './domain/doc-index.js'
+import { TaskScheduler } from './domain/scheduler.js'
+import { TaskRunService } from './domain/task-run.js'
+import { TaskProposalStore } from './domain/task-proposal.js'
 import { EmbeddingService } from './domain/embedding.js'
 import { VectorIndexer } from './domain/vector-index.js'
 import { RoomHub } from './ws/room-channel.js'
@@ -172,6 +175,9 @@ async function main() {
   const roomFilesDir = join(dataDir, 'files')
   // 实时枢纽：房间会话注册表 + WS 频道（eventId/事件窗/扇出）
   const hub = new RoomHub(repos)
+  // 定时任务草案只驻留内存：确认后才写任务表，取消后立即移除
+  const taskProposals = new TaskProposalStore()
+  hub.setTaskProposals(taskProposals)
   // 发言边界秘书：进出事件合并后由书记席模型出模板播报（无事件/自由模式不调模型）
   const announcer = new BoundaryAnnouncer(repos, cipher, hub)
   hub.manager.setLifecycleHook((roomId, batch) => {
@@ -192,6 +198,10 @@ async function main() {
   }, (room, proposal) => {
     // 配置提案只登记不生效：把审批卡实时推给房间
     hub.sinkFor(room.id).emit('config.proposed', { proposal })
+  }, (room, draft, messageId) => {
+    // 任务草案只登记不落库：把确认弹窗实时推给房间
+    const proposal = taskProposals.add(draft, messageId)
+    hub.sinkFor(room.id).emit('task.proposed', { proposal })
   })
   // CLI 执行能力探测：后台跑一次，结果注入提示词；ZEBBY_SHELL=0 时跳过
   void probeCapabilities()
@@ -216,6 +226,24 @@ async function main() {
     },
   )
   hub.setInvoker(invoker)
+  /**
+   * 房间定时任务：调度器每分钟扫描到期任务，执行链只调用固定执行人一次，
+   * 不进入接龙；运行记录与任务状态经 WS 推给房间。
+   */
+  const taskRunService = new TaskRunService(repos, invoker, hub, roomFilesDir)
+  // 任务工具手动运行入口：一次性执行，不改 cron 与下次排期
+  builtinTools.setTaskRunner((task) => {
+    void taskRunService
+      .run(task, 'manual', null)
+      .catch((err) => console.error('[zebby-server] 手动运行定时任务失败:', err))
+  })
+  const taskScheduler = new TaskScheduler(repos, {
+    runner: (task, trigger, scheduledFor) =>
+      taskRunService.run(task, trigger, scheduledFor),
+    onError: (err, task) =>
+      console.error(`[zebby-server] 定时任务执行失败（${task?.id ?? '未知'}）：`, err),
+  })
+  taskScheduler.start()
   const aiWriter = new AiWriteService(repos, cipher, undefined, embeddingService, roomFilesDir)
   /**
    * HTTPS 监听句柄：证书生成后要能不停机地换掉它，所以放在闭包外。
@@ -231,6 +259,12 @@ async function main() {
     cipher,
     avatarsDir,
     roomFilesDir,
+    taskProposals,
+    taskRunner: (task) => {
+      void taskRunService
+        .run(task, 'manual', null)
+        .catch((err) => console.error('[zebby-server] 手动运行定时任务失败:', err))
+    },
     skillsDir: join(dataDir, 'skills'),
     manager: hub.manager,
     kickConnections: (roomId, memberId) => hub.kickMember(roomId, memberId),

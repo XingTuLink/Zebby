@@ -1,6 +1,7 @@
-import type { Repositories, RoomRow } from '@zebby/db'
-import type { ConfigProposalDto } from '@zebby/shared'
+import type { Repositories, RoomRow, RoomTaskRow } from '@zebby/db'
+import { TASK_NAME_MAX, type ConfigProposalDto, type TaskDraft } from '@zebby/shared'
 import { builtinError, type BuiltinToolContext, type BuiltinToolResult } from './common.js'
+import { parseTaskDraft, taskCreate, taskList, taskRunNow, taskUpdate } from './task.js'
 import { sheetList, sheetRead, sheetWrite } from './sheet.js'
 import { runJs } from './run-js.js'
 import { webFetch } from './web-fetch.js'
@@ -224,6 +225,76 @@ export const BUILTIN_TOOLS: readonly BuiltinToolDef[] = [
       required: ['path', 'content'],
     },
   },
+  {
+    name: 'task.create',
+    availability: 'config',
+    description:
+      '生成本房间定时任务草案（不落库，只返回草案与下次运行时间，需真人确认后创建）：给出名称、执行说明与 cron 表达式；仅在管理员发言触发的回合可用',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: `任务名称，最多 ${TASK_NAME_MAX} 字` },
+        description: { type: 'string', description: '自然语言执行说明' },
+        cronExpr: { type: 'string', description: '标准 5 段 cron，如 0 9 * * *' },
+        timezone: { type: 'string', description: 'IANA 时区，缺省取服务器本地时区' },
+        executorPersonaId: { type: 'string', description: '执行人分身 id 或名字（可选）' },
+        reviewMode: { type: 'string', description: 'none / persona / human，缺省 none' },
+        reviewerPersonaId: { type: 'string', description: 'reviewMode=persona 时的审阅人 id 或名字' },
+        catchUp: { type: 'string', description: 'skip / once，缺省 skip' },
+        outputSpec: {
+          type: 'object',
+          description: '产出要求：requireSummary/requireSources/requireDate/minItems/windowDays',
+        },
+      },
+      required: ['name', 'description', 'cronExpr'],
+    },
+  },
+  {
+    name: 'task.update',
+    availability: 'config',
+    description:
+      '生成房间定时任务的修改草案（不落库，只返回变更内容供真人确认）：按 id 或名称指认任务，传入要改的字段；仅在管理员发言触发的回合可用',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        taskId: { type: 'string', description: '任务 id 或名称' },
+        name: { type: 'string', description: '新的任务名称' },
+        description: { type: 'string', description: '新的执行说明' },
+        cronExpr: { type: 'string', description: '新的 cron 表达式' },
+        timezone: { type: 'string', description: '新的时区' },
+        executorPersonaId: { type: 'string', description: '新的执行人 id 或名字' },
+        reviewMode: { type: 'string', description: 'none / persona / human' },
+        reviewerPersonaId: { type: 'string', description: '新的审阅人 id 或名字' },
+        catchUp: { type: 'string', description: 'skip / once' },
+        outputSpec: { type: 'object', description: '新的产出要求' },
+        enabled: { type: 'boolean', description: '是否启用' },
+      },
+      required: ['taskId'],
+    },
+  },
+  {
+    name: 'task.runNow',
+    availability: 'config',
+    description:
+      '立即运行一次房间定时任务（一次性，不修改 cron 与下次排期）：按 id 或名称指认任务；仅在管理员发言触发的回合可用',
+    inputSchema: {
+      type: 'object',
+      properties: { taskId: { type: 'string', description: '任务 id 或名称' } },
+      required: ['taskId'],
+    },
+  },
+  {
+    name: 'task.list',
+    availability: 'config',
+    description:
+      '列出本房间的定时任务与最近运行结果；仅在管理员发言触发的回合可用',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        includeDisabled: { type: 'boolean', description: '是否包含停用任务，缺省 true' },
+      },
+    },
+  },
 ]
 
 /** 模型写的 server 名是否指向内置工具（容忍 ASCII 别名与大小写） */
@@ -238,6 +309,9 @@ export function findBuiltinTool(name: string): BuiltinToolDef | null {
 
 /** 内置工具调度器：工作表读写与受限脚本执行 */
 export class BuiltinTools {
+  /** 手动运行定时任务的入口；执行服务就绪后由 index.ts 注入 */
+  private runTask?: (task: RoomTaskRow) => void
+
   constructor(
     private readonly repos: Repositories,
     private readonly filesDir: string,
@@ -245,7 +319,27 @@ export class BuiltinTools {
     private readonly onArtifact?: (room: RoomRow) => void,
     /** 配置提案登记后的回调：广播审批卡 */
     private readonly onConfigProposed?: (room: RoomRow, proposal: ConfigProposalDto) => void,
+    /** 任务草案生成后的回调：登记待确认提案并推送弹窗事件 */
+    private readonly onTaskProposed?: (
+      room: RoomRow,
+      draft: TaskDraft,
+      messageId?: string,
+    ) => void,
   ) {}
+
+  /** 注入手动运行入口：避免构造顺序上先建工具、后建执行服务的循环依赖 */
+  setTaskRunner(runner: (task: RoomTaskRow) => void): void {
+    this.runTask = runner
+  }
+
+  /** 草案成功生成时交给上层登记并推送；解析失败静默跳过，不影响工具结果 */
+  private proposeTask(context: BuiltinToolContext, result: BuiltinToolResult): void {
+    if (result.isError || !this.onTaskProposed) return
+    const draft = parseTaskDraft(result.text)
+    if (draft && draft.roomId === context.room.id) {
+      this.onTaskProposed(context.room, draft, context.messageId)
+    }
+  }
 
   async run(
     tool: string,
@@ -292,6 +386,32 @@ export class BuiltinTools {
             args,
             this.onConfigProposed,
           )
+        case 'task.create': {
+          if (!context.configAccess) {
+            return builtinError('未获授权：定时任务工具仅对管理员发言触发的回合开放')
+          }
+          const result = taskCreate(this.repos, context.room, context.personaId, args)
+          this.proposeTask(context, result)
+          return result
+        }
+        case 'task.update': {
+          if (!context.configAccess) {
+            return builtinError('未获授权：定时任务工具仅对管理员发言触发的回合开放')
+          }
+          const result = taskUpdate(this.repos, context.room, args)
+          this.proposeTask(context, result)
+          return result
+        }
+        case 'task.runNow':
+          if (!context.configAccess) {
+            return builtinError('未获授权：定时任务工具仅对管理员发言触发的回合开放')
+          }
+          return taskRunNow(this.repos, context.room, args, this.runTask)
+        case 'task.list':
+          if (!context.configAccess) {
+            return builtinError('未获授权：定时任务工具仅对管理员发言触发的回合开放')
+          }
+          return taskList(this.repos, context.room, args)
         default:
           return builtinError(`未知的内置工具 ${tool}`)
       }

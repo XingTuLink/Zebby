@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { CHAIN_SILENCE_VARIANTS } from '@zebby/prompts'
-import type { ToolCallRecord } from '@zebby/shared'
+import type { ArtifactRef, ToolCallRecord } from '@zebby/shared'
 import type {
   Repositories,
   MessagePatch,
@@ -19,7 +19,7 @@ import {
 } from '@zebby/model-gateway'
 import { parseRoomSettingsJson, toEvidenceDto, toMessageDto } from '../serializers.js'
 import type { RoomHub } from '../ws/room-channel.js'
-import { buildPersonaContext } from './context.js'
+import { buildPersonaContext, payloadText, type TaskContextOptions } from './context.js'
 import { MeetingActionService, type AutoWriteWiring } from './meeting-actions.js'
 import type { SummaryService } from './summarize.js'
 import { RoundCloseTagger } from './close-tag.js'
@@ -83,6 +83,22 @@ export type InvokeSource = 'human' | 'facilitator_call_on'
 
 /** 单人生成收口结果（接龙链据此决定是否继续） */
 type RunOutcome = 'spoken' | 'silenced' | 'aborted' | 'failed'
+
+/** 定时任务单次触发的结果：在生成收口之外补上受理前的拒绝原因 */
+export type TaskInvokeOutcome = RunOutcome | 'budget-exceeded' | 'room-closed'
+
+/** 定时任务单次触发的产出：最终消息 id、正文与收口结果 */
+export interface TaskInvokeResult {
+  messageId: string | null
+  outcome: TaskInvokeOutcome
+  text: string
+}
+
+/** 定时任务调用的附加选项 */
+export interface TaskInvokeOptions {
+  /** 审阅等内部调用：不生成时间线消息、不执行职能动作与工具，只取文本 */
+  silent?: boolean
+}
 
 /** 去掉模型常裹的代码围栏与首尾空白，得到待判定的裸输出 */
 function unwrapFence(text: string): string {
@@ -395,6 +411,80 @@ export class InvokeService {
         .catch((err) => console.error('[zebby-server] round tagging hook failed:', err))
     }
     return accepted
+  }
+
+  /**
+   * 定时任务单次执行：受理、等待生成收口并返回最终消息与正文。
+   * 不进入接龙、不计会议轮次；预算触顶或房间关闭时直接返回拒绝原因。
+   */
+  async runTask(
+    room: RoomRow,
+    target: InvokeTarget,
+    taskContext: TaskContextOptions,
+    options: TaskInvokeOptions = {},
+  ): Promise<TaskInvokeResult> {
+    const session = this.hub.manager.getOrCreate(room.id)
+    if (!session || !session.isOpen()) {
+      return { messageId: null, outcome: 'room-closed', text: '' }
+    }
+    if (this.precheck(room) !== null) {
+      return { messageId: null, outcome: 'budget-exceeded', text: '' }
+    }
+
+    const silent = options.silent === true
+    const invokeId = randomUUID()
+    const controller = new AbortController()
+    // 静默调用落 status 记账行：即使进程重启也不会出现在时间线与模型上下文里
+    const message = this.repos.messages.create({
+      roomId: room.id,
+      senderKind: 'persona',
+      senderId: target.persona.id,
+      personaId: target.persona.id,
+      modelConfigId: target.config.id,
+      type: silent ? 'status' : 'text',
+      status: 'streaming',
+      payloadJson: JSON.stringify({ type: 'text', text: '' }),
+    })
+    const runState = this.newRunState(room, invokeId, [message.id])
+    if (silent) {
+      // 审阅只产出意见文本：禁用工具轮，避免内部调用触发外部副作用
+      runState.maxToolRounds = 0
+      runState.maxToolCalls = 0
+    }
+    const ok = session.registerInvoke({
+      invokeId,
+      personaId: target.persona.id,
+      controller,
+      messageIds: [message.id],
+    })
+    if (!ok) {
+      this.repos.messages.finish(message.id, { status: 'aborted' })
+      return { messageId: null, outcome: 'room-closed', text: '' }
+    }
+
+    this.enterBusy(room.id)
+    try {
+      const outcome = await this.runOne(
+        room,
+        target,
+        message.id,
+        controller,
+        Date.now(),
+        false,
+        { taskContext, silent },
+        runState,
+      )
+      const finalId = runState.messageIds[runState.messageIds.length - 1] ?? message.id
+      const row = this.repos.messages.get(finalId)
+      return {
+        messageId: finalId,
+        outcome,
+        text: row ? payloadText(row.payloadJson) : '',
+      }
+    } finally {
+      session.unregisterInvoke(invokeId)
+      this.leaveBusy(room.id)
+    }
   }
 
   /**
@@ -875,6 +965,10 @@ export class InvokeService {
       toolsExhausted?: boolean
       /** 管理员发言触发：本轮可提议修改全局配置 */
       configAccess?: boolean
+      /** 定时任务触发：注入任务上下文，替代闲聊历史 */
+      taskContext?: TaskContextOptions
+      /** 静默调用（审阅）：不广播任何消息事件，也不执行职能动作 */
+      silent?: boolean
     } = {},
     runState: InvokeRunState,
     /** runTurn 已提前 emit 过 message.created（点名缓冲），跳过首次 created 广播 */
@@ -882,6 +976,7 @@ export class InvokeService {
   ): Promise<RunOutcome> {
     const sink = this.hub.sinkFor(room.id)
     const freeMode = room.mode === 'free'
+    const silent = invokeOptions.silent === true
     // 占位消息落库但不立即上墙：只有"能活过终审清洗"的正文到达才广播 created，
     // 避免两种闪烁：①整段静默/脏输出上墙后又被 removed；②流了一大段脚本
     // 残料，终审截断成半句导致气泡突然缩水。自由轨因此采用"边流边清洗、
@@ -890,9 +985,10 @@ export class InvokeService {
     let displayedText = ''
     const ensureCreated = (): void => {
       if (createdEmitted) return
+      createdEmitted = true
+      if (silent) return
       const row = this.repos.messages.get(messageId)
       if (row) sink.emit('message.created', { message: toMessageDto(row) })
-      createdEmitted = true
     }
 
     const speakerNameList = freeMode
@@ -960,7 +1056,7 @@ export class InvokeService {
         displayedText = robust
         return
       }
-      if (robust.length > displayedText.length && robust.startsWith(displayedText)) {
+      if (!silent && robust.length > displayedText.length && robust.startsWith(displayedText)) {
         sink.emit('message.delta', {
           messageId,
           textDelta: robust.slice(displayedText.length),
@@ -1002,6 +1098,7 @@ export class InvokeService {
       configAccess: invokeOptions.configAccess === true,
       retrievalVector,
       filesDir: this.filesDir,
+      taskContext: invokeOptions.taskContext,
       onEvidence: (row) => sink.emit('evidence.created', { evidence: toEvidenceDto(row) }),
     })
 
@@ -1055,7 +1152,9 @@ export class InvokeService {
             if (robust !== null) pushFreeDelta(robust, reasoning)
           } else {
             if (ev.text.trim().length > 0) ensureCreated()
-            if (createdEmitted) sink.emit('message.delta', { messageId, textDelta: ev.text })
+            if (createdEmitted && !silent) {
+              sink.emit('message.delta', { messageId, textDelta: ev.text })
+            }
           }
           const now = Date.now()
           if (now - lastPersist >= PERSIST_INTERVAL_MS) {
@@ -1065,7 +1164,7 @@ export class InvokeService {
           }
         } else if (ev.type === 'reasoning') {
           reasoning += ev.text
-          sink.emit('message.reasoning', { messageId, textDelta: ev.text })
+          if (!silent) sink.emit('message.reasoning', { messageId, textDelta: ev.text })
           const now = Date.now()
           if (now - lastPersist >= PERSIST_INTERVAL_MS) {
             this.persistPartial(messageId, text, reasoning)
@@ -1121,25 +1220,28 @@ export class InvokeService {
         '（这次的工具调用块超过了模型的单次输出上限，被截断，命令没有执行。' +
         '请让我拆成更小的步骤重试。）'
     }
-    // 会议房间按席位执行职能动作；自由房间只受理写作提案，其他职能块仍只剥离不执行
-    const seat = this.repos.roomMembers
-      .listByRoom(room.id)
-      .find((m) => m.personaId === target.persona.id)
-    finalizedText = await this.meetingActions.apply(
-      room,
-      messageId,
-      { personaId: target.persona.id, seatRole: seat?.seatRole ?? null },
-      finalizedText,
-      {
-        // 点名只收集，由讨论循环在下一位开跑前串行消费
-        onCallOn: (persona, config) => runState.pendingCallOns.push({ persona, config }),
-        // 主持人 ask_user：把决策题存进 runState，讨论循环据此暂停
-        onAskUser: (q) => {
-          runState.pendingAskUser = q
+    // 会议房间按席位执行职能动作；自由房间只受理写作提案，其他职能块仍只剥离不执行。
+    // 静默调用（审阅）不执行任何职能动作，只保留清洗后的文本。
+    if (!silent) {
+      const seat = this.repos.roomMembers
+        .listByRoom(room.id)
+        .find((m) => m.personaId === target.persona.id)
+      finalizedText = await this.meetingActions.apply(
+        room,
+        messageId,
+        { personaId: target.persona.id, seatRole: seat?.seatRole ?? null },
+        finalizedText,
+        {
+          // 点名只收集，由讨论循环在下一位开跑前串行消费
+          onCallOn: (persona, config) => runState.pendingCallOns.push({ persona, config }),
+          // 主持人 ask_user：把决策题存进 runState，讨论循环据此暂停
+          onAskUser: (q) => {
+            runState.pendingAskUser = q
+          },
+          allowClose: runState.allowClose,
         },
-        allowClose: runState.allowClose,
-      },
-    )
+      )
+    }
     // 厂商内部通道记号（<|start|>assistant<|channel|>analysis 等）两轨都兜底截断，
     // 防止思考频道原文被当正文整条上墙
     if (finalizedText.includes('<|')) {
@@ -1269,15 +1371,17 @@ export class InvokeService {
       cost,
       costEstimated,
     })
-    sink.emit('message.done', {
-      messageId,
-      tokensIn,
-      tokensOut,
-      cost,
-      costEstimated,
-      text: canonicalText,
-      ...(refs.length > 0 ? { refs } : {}),
-    })
+    if (!silent) {
+      sink.emit('message.done', {
+        messageId,
+        tokensIn,
+        tokensOut,
+        cost,
+        costEstimated,
+        text: canonicalText,
+        ...(refs.length > 0 ? { refs } : {}),
+      })
+    }
 
     // 厂商 usage 落账后的最终裁定（T-05）：粗估没拦住但实际冲顶，同样广播+审计
     const settled = readBudget(this.repos, room)
@@ -1310,10 +1414,13 @@ export class InvokeService {
       toolResultsBlock?: string | null
       toolsExhausted?: boolean
       configAccess?: boolean
+      taskContext?: TaskContextOptions
+      silent?: boolean
     },
     runState: InvokeRunState,
     requests: ToolRequest[],
   ): Promise<RunOutcome> {
+    if (invokeOptions.silent) return 'spoken'
     if (!this.toolRunner || requests.length === 0) return 'spoken'
     // 房间总开关关闭：即便模型回显了动作块也不触达外部工具
     if (parseRoomSettingsJson(room.settingsJson).toolsEnabled === false) return 'spoken'
@@ -1356,7 +1463,13 @@ export class InvokeService {
     // 成功、失败、中止都在这里收口；进程重启由启动复位兜底
     const finished = this.repos.messages.finish(message.id, {
       status: 'done',
-      payloadJson: toolPayloadJson(round, runState.invokeId, parentMessageId, result.records),
+      payloadJson: toolPayloadJson(
+        round,
+        runState.invokeId,
+        parentMessageId,
+        result.records,
+        result.artifacts,
+      ),
     })
     if (finished) sink.emit('message.updated', { message: toMessageDto(finished) })
 
@@ -1389,6 +1502,7 @@ export class InvokeService {
         // 下一轮额度已用尽：强制收口，禁止再调工具
         toolsExhausted: runState.toolRound >= runState.maxToolRounds,
         configAccess: invokeOptions.configAccess,
+        taskContext: invokeOptions.taskContext,
       },
       runState,
     )
@@ -1409,6 +1523,7 @@ export class InvokeService {
       toolResultsBlock?: string | null
       toolsExhausted?: boolean
       configAccess?: boolean
+      taskContext?: TaskContextOptions
     },
     runState: InvokeRunState,
     usage: RunningUsage | null,
@@ -1673,14 +1788,22 @@ function payloadPlainText(payloadJson: string): string {
   return ''
 }
 
-/** 工具记录消息载荷；calls 为当前全量快照 */
+/** 工具记录消息载荷；calls 为当前全量快照，artifacts 为本轮新增产物 */
 function toolPayloadJson(
   round: number,
   invokeId: string,
   parentMessageId: string,
   calls: ToolCallRecord[],
+  artifacts?: ArtifactRef[],
 ): string {
-  return JSON.stringify({ type: 'tool', round, invokeId, parentMessageId, calls })
+  return JSON.stringify({
+    type: 'tool',
+    round,
+    invokeId,
+    parentMessageId,
+    calls,
+    ...(artifacts && artifacts.length > 0 ? { artifacts } : {}),
+  })
 }
 
 /** 思考过程为空时不写 reasoning 字段，保持载荷简洁 */

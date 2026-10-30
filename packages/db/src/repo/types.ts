@@ -25,6 +25,8 @@ import type {
   personaMcpTools,
   embeddingConfigs,
   docChunkVectors,
+  roomTasks,
+  roomTaskRuns,
 } from '../schema/index.js'
 
 export type WorkspaceRow = typeof workspaces.$inferSelect
@@ -54,6 +56,29 @@ export type SafeEmbeddingConfig = Omit<EmbeddingConfigRow, 'apiKeyEncrypted'>
 
 export type DocChunkVectorRow = typeof docChunkVectors.$inferSelect
 export type NewDocChunkVector = typeof docChunkVectors.$inferInsert
+
+export type RoomTaskRow = typeof roomTasks.$inferSelect
+export type NewRoomTask = typeof roomTasks.$inferInsert
+/** 调度配置可改列；id/roomId/createdAt 不可变 */
+export type RoomTaskPatch = Partial<Omit<RoomTaskRow, 'id' | 'roomId' | 'createdAt'>>
+
+export type RoomTaskRunRow = typeof roomTaskRuns.$inferSelect
+export type NewRoomTaskRun = typeof roomTaskRuns.$inferInsert
+export type RoomTaskRunPatch = Partial<
+  Pick<
+    RoomTaskRunRow,
+    | 'status'
+    | 'startedAt'
+    | 'finishedAt'
+    | 'summaryText'
+    | 'reportPath'
+    | 'messageId'
+    | 'validationJson'
+    | 'error'
+    | 'degradedReason'
+    | 'reviewNote'
+  >
+>
 
 export type PersonaRow = typeof personas.$inferSelect
 export type NewPersona = Omit<typeof personas.$inferInsert, 'id' | 'createdAt' | 'nameKey'>

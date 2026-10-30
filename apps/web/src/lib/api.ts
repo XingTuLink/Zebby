@@ -92,6 +92,11 @@ import type {
   SummaryCurrentResponse,
   SummaryManualEditRequest,
   SummaryVersionDto,
+  TaskDto,
+  TaskProposalConfirm,
+  TaskReviewerSuggestion,
+  TaskRunDto,
+  TaskUpdateInput,
   ThreadResponse,
 } from '@zebby/shared'
 
@@ -463,6 +468,43 @@ export const api = {
     ),
   cancelConfigProposal: (roomId: string, proposalId: string) =>
     request<void>(`/api/rooms/${roomId}/config-proposals/${proposalId}/cancel`, {
+      method: 'POST',
+    }),
+  /** 确认定时任务提案：提交最终配置/变更集，服务端才写任务表 */
+  confirmTaskProposal: (roomId: string, proposalId: string, body: TaskProposalConfirm) =>
+    request<{ proposalId: string; status: 'confirmed' }>(
+      `/api/rooms/${roomId}/task-proposals/${proposalId}/confirm`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+  cancelTaskProposal: (roomId: string, proposalId: string) =>
+    request<void>(`/api/rooms/${roomId}/task-proposals/${proposalId}/cancel`, {
+      method: 'POST',
+    }),
+  /** 让执行人分身提议审阅人：静默调用一次，只返回建议文本 */
+  suggestTaskReviewer: (roomId: string, proposalId: string) =>
+    request<TaskReviewerSuggestion>(
+      `/api/rooms/${roomId}/task-proposals/${proposalId}/suggest-reviewer`,
+      { method: 'POST' },
+    ),
+  /** 房间定时任务列表：面板用，默认含停用任务 */
+  listRoomTasks: (roomId: string) =>
+    request<{ tasks: TaskDto[] }>(`/api/rooms/${roomId}/tasks`),
+  /** 单任务运行历史：before 为上一页最后一条运行 id */
+  listRoomTaskRuns: (roomId: string, taskId: string, before?: string) => {
+    const query = before ? `?before=${encodeURIComponent(before)}` : ''
+    return request<{ runs: TaskRunDto[]; nextBefore: string | null }>(
+      `/api/rooms/${roomId}/tasks/${taskId}/runs${query}`,
+    )
+  },
+  /** 面板改任务：启停、计划等永久变更直接写入 */
+  patchRoomTask: (roomId: string, taskId: string, body: TaskUpdateInput) =>
+    request<{ task: TaskDto }>(`/api/rooms/${roomId}/tasks/${taskId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  /** 立即运行一次：不改 cron 与下次排期 */
+  runRoomTask: (roomId: string, taskId: string) =>
+    request<{ taskId: string; accepted: true }>(`/api/rooms/${roomId}/tasks/${taskId}/run`, {
       method: 'POST',
     }),
   /** 取工作区文档原文：接口返回纯文本而非 JSON 信封 */

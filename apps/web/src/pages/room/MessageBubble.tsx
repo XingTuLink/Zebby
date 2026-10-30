@@ -7,22 +7,51 @@ import {
   ChevronDown,
   Copy,
   Loader2,
+  Maximize2,
   MessagesSquare,
   Pin,
   Quote as QuoteIcon,
   Reply as ReplyIcon,
   Volume2,
+  X,
 } from 'lucide-react'
-import type { MessageDto, Persona, ReactionCounts, ReactionKind } from '@zebby/shared'
+import type { ArtifactRef, MessageDto, Persona, ReactionCounts, ReactionKind } from '@zebby/shared'
 import { Avatar } from '../../components/Avatar.js'
 import { Markdown } from '../../components/Markdown.js'
+import { ArtifactCard } from '../../components/richtext/ArtifactCard.js'
 import { PersonaProfilePopover } from '../../components/PersonaProfilePopover.js'
 import { QuoteCards, type HumanRefMeta } from '../../components/QuoteCard.js'
 import { cn } from '../../components/ui.js'
 import { api } from '../../lib/api.js'
 import { copyText } from '../../lib/clipboard.js'
+import { TaskRunCard } from './TaskRunCard.js'
 import { ToolCallCard } from './ToolCallCard.js'
 import { VoicePlayer } from './VoicePlayer.js'
+
+/** 当前渲染管线认识的载荷类型；未知类型走兜底占位，不中断会话 */
+const RENDERABLE_PAYLOAD_TYPES = new Set([
+  'text',
+  'image',
+  'quote',
+  'system',
+  'status',
+  'tool',
+  'comment',
+  'artifact',
+  'task_run',
+])
+
+/** 产物卡列表：工具轮与带产物正文共用 */
+function ArtifactList({ roomId, artifacts }: { roomId: string; artifacts?: ArtifactRef[] }) {
+  if (!artifacts || artifacts.length === 0) return null
+  return (
+    <div className="flex flex-col gap-1.5">
+      {artifacts.map((artifact) => (
+        <ArtifactCard key={artifact.path} roomId={roomId} artifact={artifact} />
+      ))}
+    </div>
+  )
+}
 
 export interface MessageBubbleProps {
   message: MessageDto
@@ -54,6 +83,8 @@ export interface MessageBubbleProps {
   onCite?: (index: number) => void
   /** 同一轮工具调用的后续片段（工具记录与续答正文），合并进当前气泡 */
   chainParts?: MessageDto[]
+  /** 任务卡跳转任务面板；无权查看面板时缺省 */
+  onOpenTask?: () => void
 }
 
 export function MessageBubble({
@@ -79,6 +110,7 @@ export function MessageBubble({
   isOwn = false,
   onCite,
   chainParts,
+  onOpenTask,
 }: MessageBubbleProps) {
   const { t } = useTranslation()
   const isPersona = message.senderKind === 'persona'
@@ -93,6 +125,8 @@ export function MessageBubble({
   const [bodyExpanded, setBodyExpanded] = useState(false)
   /** 点击图片全屏预览时的 assetId；非空时渲染 modal */
   const [imagePreviewId, setImagePreviewId] = useState<string | null>(null)
+  /** 整条消息正文全屏查看（只放正文，不带头像/名字） */
+  const [fullscreen, setFullscreen] = useState(false)
 
   // Esc 关闭图片预览 modal
   useEffect(() => {
@@ -103,6 +137,15 @@ export function MessageBubble({
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
   }, [imagePreviewId])
+
+  useEffect(() => {
+    if (!fullscreen) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setFullscreen(false)
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [fullscreen])
   const quotable =
     canAct &&
     onQuote &&
@@ -124,8 +167,11 @@ export function MessageBubble({
       ? (message.payload.attachments ?? []).filter((a) => a.mediaKind === 'audio')
       : []
   /** 只有分身发言且有正文时才提供朗读 */
-  const speakableText = 'text' in message.payload ? message.payload.text.trim() : ''
+  const speakableText = 'text' in message.payload ? (message.payload.text ?? '').trim() : ''
   const canSpeak = message.senderKind === 'persona' && speakableText.length > 0
+  /** 终态且正文非空时可全屏阅读（图表/长文档在窄气泡里挤） */
+  const canFullscreen = message.status !== 'streaming' && speakableText.length > 0
+  const bodyArtifacts = 'artifacts' in message.payload ? message.payload.artifacts : undefined
   const [speaking, setSpeaking] = useState(false)
   const [speakError, setSpeakError] = useState<string | null>(null)
   const speechRef = useRef<HTMLAudioElement | null>(null)
@@ -271,9 +317,21 @@ export function MessageBubble({
     })
   }
 
-  if (message.payload.type === 'tool') {
+  // 旧客户端遇到未来新增的载荷类型：保留可读文本，不崩溃也不空白
+  if (!RENDERABLE_PAYLOAD_TYPES.has((message.payload as { type: string }).type)) {
+    const fallbackText = (message.payload as { text?: string }).text
     return (
       <div id={`msg-${message.id}`} className="min-w-0 flex-1">
+        <div className="rounded-card bg-surface px-3 py-2 text-[13px] text-tertiary shadow-card">
+          {fallbackText ?? t('richText.unsupportedMessage')}
+        </div>
+      </div>
+    )
+  }
+
+  if (message.payload.type === 'tool') {
+    return (
+      <div id={`msg-${message.id}`} className="flex min-w-0 flex-1 flex-col gap-1.5">
         <ToolCallCard
           calls={message.payload.calls}
           round={message.payload.round}
@@ -281,6 +339,29 @@ export function MessageBubble({
           personaLabel={personaLabel}
           avatarRef={avatarRef}
         />
+        <ArtifactList roomId={message.roomId} artifacts={message.payload.artifacts} />
+      </div>
+    )
+  }
+
+  if (message.payload.type === 'artifact') {
+    return (
+      <div id={`msg-${message.id}`} className="min-w-0 flex-1">
+        <div className="rounded-card bg-surface px-3 py-2 shadow-card">
+          {message.payload.text ? (
+            <Markdown text={message.payload.text} status={message.status} />
+          ) : null}
+          <ArtifactList roomId={message.roomId} artifacts={message.payload.artifacts} />
+        </div>
+      </div>
+    )
+  }
+
+  // 定时任务卡与闲聊正文隔离：整条消息只渲染卡片，不套气泡与花/茄操作
+  if (message.payload.type === 'task_run') {
+    return (
+      <div id={`msg-${message.id}`} className="min-w-0 flex-1">
+        <TaskRunCard roomId={message.roomId} payload={message.payload} onOpenTask={onOpenTask} />
       </div>
     )
   }
@@ -398,22 +479,36 @@ export function MessageBubble({
                   {t('rooms.thinking')}…
                 </span>
               ) : (
-                <Markdown text={message.payload.text} onCite={onCite} />
+                <Markdown text={message.payload.text} onCite={onCite} status={message.status} />
               )}
             </div>
           ) : null}
-          {canSpeak ? (
+          {canSpeak || canFullscreen ? (
             <div className="mt-1.5 flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() => void handleSpeak()}
-                className="flex items-center gap-1 rounded-full border border-line px-2 py-0.5 text-[11px] text-secondary transition-colors hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-              >
-                {speaking ? <Loader2 size={12} className="animate-spin" /> : <Volume2 size={12} />}
-                {speaking ? t('room.stopSpeaking') : t('room.speak')}
-              </button>
-              {speakError ? (
+              {canSpeak ? (
+                <button
+                  type="button"
+                  onClick={() => void handleSpeak()}
+                  className="flex items-center gap-1 rounded-full border border-line px-2 py-0.5 text-[11px] text-secondary transition-colors hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                >
+                  {speaking ? <Loader2 size={12} className="animate-spin" /> : <Volume2 size={12} />}
+                  {speaking ? t('room.stopSpeaking') : t('room.speak')}
+                </button>
+              ) : null}
+              {canSpeak && speakError ? (
                 <span className="text-[11px] text-danger">{t(speakError)}</span>
+              ) : null}
+              {canFullscreen ? (
+                <button
+                  type="button"
+                  onClick={() => setFullscreen(true)}
+                  title={t('richText.fullscreen')}
+                  aria-label={t('richText.fullscreen')}
+                  className="flex items-center gap-1 rounded-full border border-line px-2 py-0.5 text-[11px] text-secondary transition-colors hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                >
+                  <Maximize2 size={12} />
+                  {t('richText.fullscreen')}
+                </button>
               ) : null}
             </div>
           ) : null}
@@ -462,23 +557,26 @@ export function MessageBubble({
               highlightId={cardHighlightId}
             />
           ) : null}
+          {message.payload.type === 'text' && message.payload.artifacts?.length ? (
+            <div className="mt-2">
+              <ArtifactList roomId={message.roomId} artifacts={message.payload.artifacts} />
+            </div>
+          ) : null}
           {chainParts && chainParts.length > 0 ? (
             <div className="mt-2 flex flex-col gap-2">
               {chainParts.map((part) => {
                 if (part.payload.type === 'tool') {
                   return (
-                    <ToolCallCard
-                      key={part.id}
-                      embedded
-                      calls={part.payload.calls}
-                      round={part.payload.round}
-                    />
+                    <div key={part.id} className="flex flex-col gap-1.5">
+                      <ToolCallCard embedded calls={part.payload.calls} round={part.payload.round} />
+                      <ArtifactList roomId={message.roomId} artifacts={part.payload.artifacts} />
+                    </div>
                   )
                 }
                 if (part.payload.type !== 'text' && part.payload.type !== 'quote') return null
                 return (
                   <div key={part.id} className="border-t border-line pt-2">
-                    <Markdown text={part.payload.text} onCite={onCite} />
+                    <Markdown text={part.payload.text} onCite={onCite} status={part.status} />
                     {part.payload.type === 'quote' && part.payload.refs.length > 0 ? (
                       <QuoteCards
                         refs={part.payload.refs}
@@ -543,6 +641,36 @@ export function MessageBubble({
       {menuAt ? (
         <BubbleContextMenu items={actionItems} x={menuAt.x} y={menuAt.y} onClose={() => setMenuAt(null)} />
       ) : null}
+      {fullscreen
+        ? createPortal(
+            <div
+              role="dialog"
+              aria-modal="true"
+              className="fixed inset-0 z-50 flex flex-col bg-surface"
+            >
+              <button
+                type="button"
+                onClick={() => setFullscreen(false)}
+                title={t('common.close')}
+                aria-label={t('common.close')}
+                className="absolute right-4 top-4 z-10 rounded-full border border-line bg-surface p-1.5 text-secondary shadow-card transition-colors hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                <X size={16} strokeWidth={1.8} />
+              </button>
+              <div className="min-h-0 flex-1 overflow-y-auto px-6 py-8">
+                <div className="mx-auto w-full max-w-[920px] text-[15px] leading-relaxed">
+                  <Markdown text={speakableText} onCite={onCite} status={message.status} />
+                  {bodyArtifacts?.length ? (
+                    <div className="mt-3">
+                      <ArtifactList roomId={message.roomId} artifacts={bodyArtifacts} />
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+            </div>,
+            document.body,
+          )
+        : null}
       {imagePreviewId
         ? createPortal(
             <div

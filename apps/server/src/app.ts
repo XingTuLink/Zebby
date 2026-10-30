@@ -84,6 +84,12 @@ import {
   SKILL_PACKAGE_MAX_BYTES,
   summaryManualEditRequestSchema,
   tagCreateRequestSchema,
+  taskListQuerySchema,
+  taskRunHistoryQuerySchema,
+  taskProposalConfirmSchema,
+  taskUpdateInputSchema,
+  taskOutputSpecSchema,
+  type TaskOutputSpec,
   type MessageRef,
 } from '@zebby/shared'
 import {
@@ -96,6 +102,7 @@ import {
   type Repositories,
   type RoomDocRow,
   type RoomRow,
+  type RoomTaskRow,
 } from '@zebby/db'
 import {
   probeConnection,
@@ -146,6 +153,8 @@ import {
 } from './domain/access.js'
 import { indexRoomDoc } from './domain/doc-index.js'
 import { ConfigActionError, applyConfigProposal } from './domain/config-center.js'
+import { validateSchedule } from './domain/scheduler.js'
+import type { TaskProposalStore } from './domain/task-proposal.js'
 import { maxSpeechChars, pickVoice, toSpeechConnection } from './domain/voice.js'
 import {
   NotTextDocumentError,
@@ -193,12 +202,15 @@ import {
   toRoomSummaryDto,
   toSkillDto,
   toSummaryVersionDto,
+  toTaskDto,
+  toTaskRunDto,
   parseRoomSettingsJson,
 } from './serializers.js'
 import type { RoomSessionManager } from './session/room-session.js'
 import { McpRuntimeError, type McpClientManager } from './mcp/client-manager.js'
 import { parseArgs, sealSecrets, secretKeys } from './mcp/secrets.js'
 import type { InvokeService, InvokeTarget } from './speech/invoke.js'
+import type { TaskContextOptions } from './speech/context.js'
 import { PersonalityRefiner, RefinerError } from './speech/refine-personality.js'
 import { AiWriteService } from './speech/ai-writer.js'
 import type { SummaryService } from './speech/summarize.js'
@@ -243,6 +255,10 @@ export interface AppDeps {
   getServerPort?: () => number
   /** 当前局域网 HTTPS 端口；null = 未启用 */
   getHttpsPort?: () => number | null
+  /** 待真人确认的定时任务提案；缺失时确认/取消路由返回 503 */
+  taskProposals?: TaskProposalStore
+  /** 手动运行入口：立即执行一次任务，不改 cron 与下次排期 */
+  taskRunner?: (task: RoomTaskRow) => void
 }
 
 export type AppType = Hono<{ Variables: AuthVariables }>
@@ -279,7 +295,7 @@ function lanIPv4Addresses(): string[] {
   return [...found].sort((left, right) => rank(left) - rank(right))
 }
 
-export function createApp({ repos, cipher, avatarsDir, manager, kickConnections, invoker, summarizer, drafter, refiner, aiWriter, mcp, roomFilesDir, skillsDir, embedding, vectorIndexer, serverPort, applyTls, getServerPort, getHttpsPort }: AppDeps): AppType {
+export function createApp({ repos, cipher, avatarsDir, manager, kickConnections, invoker, summarizer, drafter, refiner, aiWriter, mcp, roomFilesDir, skillsDir, embedding, vectorIndexer, serverPort, applyTls, getServerPort, getHttpsPort, taskProposals, taskRunner }: AppDeps): AppType {
   const personalityRefiner = refiner ?? new PersonalityRefiner(repos, cipher)
   const aiWriterService = aiWriter ?? new AiWriteService(repos, cipher)
   /** 工作区文档落盘根目录：默认与头像同级的 data/files */
@@ -1718,6 +1734,331 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     return c.json({
       messages: rows.map(toMessageDto),
       nextBefore: rows.length === limit ? (rows[0]?.id ?? null) : null,
+    })
+  })
+
+  // 房间任务列表：面板与创建确认弹窗共用；默认含停用任务
+  app.get('/api/rooms/:id/tasks', (c) => {
+    const room = requireRoom(c.req.param('id'))
+    const parsed = taskListQuerySchema.safeParse(c.req.query())
+    if (!parsed.success) {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
+    }
+    const includeDisabled = parsed.data.includeDisabled ?? true
+    return c.json({
+      tasks: repos.roomTasks.listByRoom(room.id, includeDisabled).map(toTaskDto),
+    })
+  })
+
+  // 单任务运行历史：按插入序倒序分页，before 为上一页最后一条运行 id
+  app.get('/api/rooms/:id/tasks/:taskId/runs', (c) => {
+    const room = requireRoom(c.req.param('id'))
+    const task = repos.roomTasks.get(c.req.param('taskId'))
+    if (!task || task.roomId !== room.id) {
+      throw new ResponseError(404, 'not_found', 'error.notFound')
+    }
+    const parsed = taskRunHistoryQuerySchema.safeParse(c.req.query())
+    if (!parsed.success) {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
+    }
+    const limit = parsed.data.limit ?? 20
+    const rows = repos.roomTaskRuns.listByTaskPage(task.id, parsed.data.before ?? null, limit)
+    return c.json({
+      runs: rows.map(toTaskRunDto),
+      nextBefore: rows.length === limit ? (rows[rows.length - 1]?.id ?? null) : null,
+    })
+  })
+
+  /** 面板直接改任务：启停/改计划等永久变更走这里，权限与工具侧一致 */
+  app.patch('/api/rooms/:id/tasks/:taskId', async (c) => {
+    const room = requireRoom(c.req.param('id'))
+    requireRoomPermission(repos, room, c, 'admin.settings')
+    const task = repos.roomTasks.get(c.req.param('taskId'))
+    if (!task || task.roomId !== room.id) {
+      throw new ResponseError(404, 'task_not_found', 'task.notFound')
+    }
+    const parsed = taskUpdateInputSchema.safeParse(await readJson(c))
+    if (!parsed.success) {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
+    }
+    const changes = parsed.data
+    const cronExpr = changes.cronExpr ?? task.cronExpr
+    const timezone = changes.timezone ?? task.timezone
+    const enabled = changes.enabled ?? task.enabled
+    const schedule = validateSchedule(cronExpr, timezone)
+    if (!schedule.ok) {
+      throw new ResponseError(409, 'task_schedule_invalid', 'task.scheduleInvalid')
+    }
+    let nextRunAt = task.nextRunAt
+    if (
+      changes.cronExpr !== undefined ||
+      changes.timezone !== undefined ||
+      changes.enabled !== undefined
+    ) {
+      nextRunAt = enabled ? schedule.nextRunAt : null
+    }
+    if (changes.executorPersonaId !== undefined) {
+      resolveInvokeTargets(room, [changes.executorPersonaId])
+    }
+    const reviewMode = changes.reviewMode ?? task.reviewMode
+    const reviewerId =
+      changes.reviewerPersonaId !== undefined
+        ? changes.reviewerPersonaId
+        : reviewMode === 'persona'
+          ? task.reviewerPersonaId
+          : null
+    if (reviewMode === 'persona') {
+      if (!reviewerId) {
+        throw new ResponseError(409, 'task_reviewer_required', 'task.reviewerRequired')
+      }
+      resolveInvokeTargets(room, [reviewerId])
+    }
+    const updated = repos.roomTasks.patch(task.id, {
+      name: changes.name,
+      description: changes.description,
+      cronExpr: changes.cronExpr,
+      timezone: changes.timezone,
+      executorPersonaId: changes.executorPersonaId,
+      reviewMode,
+      reviewerPersonaId: reviewMode === 'persona' ? reviewerId : null,
+      catchUp: changes.catchUp,
+      outputSpecJson:
+        changes.outputSpec !== undefined ? JSON.stringify(changes.outputSpec) : undefined,
+      enabled: changes.enabled,
+      nextRunAt,
+    })
+    if (!updated) throw new ResponseError(404, 'task_not_found', 'task.notFound')
+    manager?.sink(room.id).emit('task:changed', { task: toTaskDto(updated) })
+    return c.json({ task: toTaskDto(updated) })
+  })
+
+  /** 面板手动运行一次：只触发执行，不改 cron 与下次排期 */
+  app.post('/api/rooms/:id/tasks/:taskId/run', (c) => {
+    const room = requireRoom(c.req.param('id'))
+    requireRoomPermission(repos, room, c, 'admin.settings')
+    const task = repos.roomTasks.get(c.req.param('taskId'))
+    if (!task || task.roomId !== room.id) {
+      throw new ResponseError(404, 'task_not_found', 'task.notFound')
+    }
+    if (!task.enabled) {
+      throw new ResponseError(409, 'task_disabled', 'task.card.disabled')
+    }
+    if (!taskRunner) {
+      throw new ResponseError(503, 'task_runner_unavailable', 'error.internal')
+    }
+    taskRunner(task)
+    return c.json({ taskId: task.id, accepted: true as const }, 202)
+  })
+
+  /** 读任务既有产出要求；坏 JSON 或结构不符时退回空要求 */
+  const parseOutputSpecJson = (raw: string | undefined): TaskOutputSpec => {
+    if (!raw) return {}
+    try {
+      const parsed = taskOutputSpecSchema.safeParse(JSON.parse(raw))
+      return parsed.success ? parsed.data : {}
+    } catch {
+      return {}
+    }
+  }
+
+  /** 任务提案的权限闸：房主或持 admin.settings 的账号，与工具侧一致 */
+  const requireTaskProposal = (room: RoomRow, c: Context) => {
+    if (!taskProposals) {
+      throw new ResponseError(503, 'task_proposal_unavailable', 'task.proposalUnavailable')
+    }
+    requireRoomPermission(repos, room, c, 'admin.settings')
+    return taskProposals
+  }
+
+  /**
+   * 确认任务提案：create 建新任务，update 按变更集合并；确认前不落库。
+   * 执行人与审阅人必须在席且配置启用，cron 需再次通过调度护栏。
+   */
+  app.post('/api/rooms/:id/task-proposals/:proposalId/confirm', async (c) => {
+    const room = requireRoom(c.req.param('id'))
+    const store = requireTaskProposal(room, c)
+    const actor = requireRoomPermission(repos, room, c, 'admin.settings')
+    const proposal = store.get(c.req.param('proposalId'))
+    if (!proposal || proposal.roomId !== room.id) {
+      throw new ResponseError(404, 'not_found', 'error.notFound')
+    }
+    const parsed = taskProposalConfirmSchema.safeParse(await readJson(c))
+    if (!parsed.success) {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
+    }
+    if (parsed.data.op !== proposal.draft.op) {
+      throw new ResponseError(409, 'task_proposal_mismatch', 'task.proposalMismatch')
+    }
+
+    let task
+    if (parsed.data.op === 'create') {
+      const config = parsed.data.config
+      const schedule = validateSchedule(config.cronExpr, config.timezone)
+      if (!schedule.ok) {
+        throw new ResponseError(409, 'task_schedule_invalid', 'task.scheduleInvalid')
+      }
+      // 执行人与审阅人复用 @ 点名校验：必须在席、未归档、配置启用
+      resolveInvokeTargets(room, [config.executorPersonaId])
+      const reviewerId = config.reviewMode === 'persona' ? config.reviewerPersonaId : null
+      if (config.reviewMode === 'persona' && !reviewerId) {
+        throw new ResponseError(409, 'task_reviewer_required', 'task.reviewerRequired')
+      }
+      if (reviewerId) resolveInvokeTargets(room, [reviewerId])
+      task = repos.roomTasks.create({
+        roomId: room.id,
+        name: config.name,
+        description: config.description,
+        cronExpr: config.cronExpr,
+        timezone: config.timezone,
+        executorPersonaId: config.executorPersonaId,
+        reviewMode: config.reviewMode,
+        reviewerPersonaId: reviewerId,
+        catchUp: config.catchUp,
+        outputSpecJson: JSON.stringify(config.outputSpec),
+        enabled: true,
+        nextRunAt: schedule.nextRunAt,
+        createdByUserId: actor.id,
+      })
+    } else {
+      const changes = parsed.data.changes
+      const draft = proposal.draft
+      if (draft.op !== 'update') throw new ResponseError(409, 'task_proposal_mismatch', 'task.proposalMismatch')
+      const existing = repos.roomTasks.get(draft.taskId)
+      if (!existing || existing.roomId !== room.id) {
+        throw new ResponseError(404, 'task_not_found', 'task.notFound')
+      }
+      const cronExpr = changes.cronExpr ?? existing.cronExpr
+      const timezone = changes.timezone ?? existing.timezone
+      const enabled = changes.enabled ?? existing.enabled
+      const schedule = validateSchedule(cronExpr, timezone)
+      if (!schedule.ok) {
+        throw new ResponseError(409, 'task_schedule_invalid', 'task.scheduleInvalid')
+      }
+      let nextRunAt = existing.nextRunAt
+      if (
+        changes.cronExpr !== undefined ||
+        changes.timezone !== undefined ||
+        changes.enabled !== undefined
+      ) {
+        nextRunAt = enabled ? schedule.nextRunAt : null
+      }
+      if (changes.executorPersonaId !== undefined) {
+        resolveInvokeTargets(room, [changes.executorPersonaId])
+      }
+      const reviewMode = changes.reviewMode ?? existing.reviewMode
+      const reviewerId =
+        changes.reviewerPersonaId !== undefined
+          ? changes.reviewerPersonaId
+          : reviewMode === 'persona'
+            ? existing.reviewerPersonaId
+            : null
+      if (reviewMode === 'persona') {
+        if (!reviewerId) {
+          throw new ResponseError(409, 'task_reviewer_required', 'task.reviewerRequired')
+        }
+        resolveInvokeTargets(room, [reviewerId])
+      }
+      task = repos.roomTasks.patch(existing.id, {
+        name: changes.name,
+        description: changes.description,
+        cronExpr: changes.cronExpr,
+        timezone: changes.timezone,
+        executorPersonaId: changes.executorPersonaId,
+        reviewMode,
+        reviewerPersonaId: reviewMode === 'persona' ? reviewerId : null,
+        catchUp: changes.catchUp,
+        outputSpecJson:
+          changes.outputSpec !== undefined ? JSON.stringify(changes.outputSpec) : undefined,
+        enabled: changes.enabled,
+        nextRunAt,
+      })
+      if (!task) throw new ResponseError(404, 'task_not_found', 'task.notFound')
+    }
+
+    store.remove(proposal.id)
+    if (task) manager?.sink(room.id).emit('task:changed', { task: toTaskDto(task) })
+    manager?.sink(room.id).emit('task.resolved', {
+      proposalId: proposal.id,
+      status: 'confirmed',
+    })
+    return c.json({ proposalId: proposal.id, status: 'confirmed' as const })
+  })
+
+  /** 取消任务提案：只从内存移除，不产生任何任务记录 */
+  app.post('/api/rooms/:id/task-proposals/:proposalId/cancel', (c) => {
+    const room = requireRoom(c.req.param('id'))
+    const store = requireTaskProposal(room, c)
+    const proposal = store.get(c.req.param('proposalId'))
+    if (!proposal || proposal.roomId !== room.id) {
+      throw new ResponseError(404, 'not_found', 'error.notFound')
+    }
+    store.remove(proposal.id)
+    manager?.sink(room.id).emit('task.resolved', {
+      proposalId: proposal.id,
+      status: 'cancelled',
+    })
+    return c.body(null, 204)
+  })
+
+  /**
+   * 让执行人分身提议审阅人：静默调用一次，只返回建议文本。
+   * 候选取本房间在席可用分身（排除执行人本身）。
+   */
+  app.post('/api/rooms/:id/task-proposals/:proposalId/suggest-reviewer', async (c) => {
+    const room = requireRoom(c.req.param('id'))
+    const store = requireTaskProposal(room, c)
+    if (!invoker) {
+      throw new ResponseError(503, 'invoker_unavailable', 'error.internal')
+    }
+    const proposal = store.get(c.req.param('proposalId'))
+    if (!proposal || proposal.roomId !== room.id) {
+      throw new ResponseError(404, 'not_found', 'error.notFound')
+    }
+    const draft = proposal.draft
+
+    const existing = draft.op === 'update' ? repos.roomTasks.get(draft.taskId) : null
+    const executorId =
+      draft.op === 'create'
+        ? draft.executorPersonaId
+        : (draft.changes.executorPersonaId ?? existing?.executorPersonaId ?? null)
+    if (!executorId) {
+      throw new ResponseError(409, 'task_executor_missing', 'task.executorMissing')
+    }
+    const executor = resolveInvokeTargets(room, [executorId])[0]
+    if (!executor) {
+      throw new ResponseError(409, 'task_executor_missing', 'task.executorMissing')
+    }
+    const candidates = invoker
+      .eligibleTargets(room)
+      .filter((target) => target.persona.id !== executorId)
+    if (candidates.length === 0) {
+      throw new ResponseError(409, 'task_no_candidates', 'task.noReviewCandidates')
+    }
+
+    const context: TaskContextOptions = {
+      name: draft.op === 'create' ? draft.name : draft.taskName,
+      description:
+        draft.op === 'create'
+          ? draft.description
+          : (draft.changes.description ?? existing?.description ?? ''),
+      outputSpec:
+        draft.op === 'create'
+          ? draft.outputSpec
+          : (draft.changes.outputSpec ?? parseOutputSpecJson(existing?.outputSpecJson)),
+      suggestReviewer: {
+        executorName: executor.persona.name,
+        candidates: candidates.map((target) => target.persona.name),
+      },
+    }
+    const result = await invoker.runTask(room, executor, context, { silent: true })
+    const text = result.text.trim().slice(0, 300)
+    if (!text) {
+      throw new ResponseError(409, 'task_suggest_failed', 'task.suggestFailed')
+    }
+    const matched = candidates.find((target) => text.includes(target.persona.name)) ?? null
+    return c.json({
+      suggestion: text,
+      suggestedPersonaId: matched?.persona.id ?? null,
     })
   })
 

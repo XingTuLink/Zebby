@@ -7,6 +7,7 @@ import { evidenceDtoSchema } from './evidence.js'
 import { writeProposalDtoSchema } from './write.js'
 import { configProposalDtoSchema } from './config.js'
 import { roomSignalsSnapshotSchema } from './signals.js'
+import { taskDtoSchema, taskProposalDtoSchema, taskRunDtoSchema } from './task.js'
 
 /**
  * WebSocket 协议（/ws/room/:roomId）。
@@ -89,6 +90,8 @@ const snapshotPayloadSchema = z
     writeProposals: z.array(writeProposalDtoSchema).optional(),
     /** 待管理员确认的全局配置变更提案 */
     configProposals: z.array(configProposalDtoSchema).optional(),
+    /** 待真人确认的定时任务草案（仅内存驻留，确认前不落库） */
+    taskProposals: z.array(taskProposalDtoSchema).optional(),
     /** 议事模式旁观批注基线（不进时间线） */
     comments: z.array(messageDtoSchema).optional(),
   })
@@ -284,6 +287,23 @@ const broadcastEventSchema = z.discriminatedUnion('event', [
       .strict(),
   ),
   envelope('error', z.object({ error: errorPayloadSchema }).strict()),
+  // 模型生成了定时任务草案：前端弹确认框，确认前不落库
+  envelope('task.proposed', z.object({ proposal: taskProposalDtoSchema }).strict()),
+  // 任务提案被确认/取消/写库失败：客户端收起弹窗
+  envelope(
+    'task.resolved',
+    z
+      .object({
+        proposalId: z.string(),
+        status: z.enum(['confirmed', 'cancelled', 'failed']),
+        errorKey: z.string().optional(),
+      })
+      .strict(),
+  ),
+  // 房间定时任务新增/变更（面板整体按 id 替换）
+  envelope('task:changed', z.object({ task: taskDtoSchema }).strict()),
+  // 任务运行记录状态推进（面板与任务卡据此刷新）
+  envelope('task-run:changed', z.object({ run: taskRunDtoSchema }).strict()),
 ])
 export type BroadcastEvent = z.infer<typeof broadcastEventSchema>
 

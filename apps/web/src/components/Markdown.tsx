@@ -1,8 +1,35 @@
-import type { ComponentPropsWithoutRef, ReactNode } from 'react'
+import { useEffect, isValidElement, useState, type ComponentPropsWithoutRef, type ReactNode } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import remarkMath from 'remark-math'
+import type { MessageStatus } from '@zebby/shared'
+import 'katex/dist/katex.min.css'
 import { openExternal } from '../lib/external.js'
 import { isTauriRuntime } from '../lib/tauri.js'
+import { ChartBlock } from './richtext/ChartBlock.js'
+import { CodeBlock } from './richtext/CodeBlock.js'
+import { HtmlBlock } from './richtext/HtmlBlock.js'
+import { MermaidBlock } from './richtext/MermaidBlock.js'
+
+/**
+ * KaTeX 体积大，按需加载：只有正文出现 `$` 时才把 rehype 插件拉进来。
+ * 加载完成前正文按普通 Markdown 渲染，公式在终态一次性成型。
+ */
+let katexPlugin: typeof import('rehype-katex').default | null = null
+let katexLoading: Promise<void> | null = null
+
+function loadKatex(): Promise<void> {
+  if (!katexLoading) {
+    katexLoading = import('rehype-katex')
+      .then((module) => {
+        katexPlugin = module.default
+      })
+      .catch(() => {
+        katexLoading = null
+      })
+  }
+  return katexLoading
+}
 
 /**
  * 消息正文的 Markdown 渲染。
@@ -11,22 +38,45 @@ import { isTauriRuntime } from '../lib/tauri.js'
  *
  * `onCite` 存在时把正文里的 `[n]` 变成可点击角标：
  * 跳转到本轮证据卡的第 n 条片段（证据卡来自房间工作区检索）。
+ * `status` 非 done 时围栏统一按纯文本代码块渲染，避免流式中途反复重排。
  */
 export function Markdown({
   text,
   onCite,
+  status = 'done',
 }: {
   text: string
   onCite?: (index: number) => void
+  status?: MessageStatus
 }) {
+  const [katexReady, setKatexReady] = useState(() => katexPlugin !== null)
+  const hasMath = text.includes('$')
+
+  // 正文出现 $ 就预加载 KaTeX，等消息终态再真正解析公式
+  useEffect(() => {
+    if (katexReady || !hasMath) return
+    let cancelled = false
+    void loadKatex().then(() => {
+      if (!cancelled) setKatexReady(true)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [hasMath, katexReady])
+
   const prepared = onCite ? linkCitations(text) : text
+  const plain = status !== 'done'
+  const richBlocks = plain ? null : selectRichBlocks(text)
+  const mathOn = !plain && katexReady && hasMath && katexPlugin !== null
   return (
     <div className="md-body">
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        components={
-          onCite ? { a: (props) => <CiteAnchor {...props} onCite={onCite} />, pre: Pre } : { a: Anchor, pre: Pre }
-        }
+        remarkPlugins={mathOn ? [remarkGfm, remarkMath] : [remarkGfm]}
+        rehypePlugins={mathOn && katexPlugin ? [katexPlugin] : []}
+        components={{
+          a: onCite ? (props) => <CiteAnchor {...props} onCite={onCite} /> : Anchor,
+          pre: (props) => <Pre {...props} plain={plain} richBlocks={richBlocks} />,
+        }}
       >
         {prepared}
       </ReactMarkdown>
@@ -95,9 +145,64 @@ function Anchor({ children, ...rest }: ComponentPropsWithoutRef<'a'>) {
 const HIDDEN_BLOCK_RE =
   /language-zebby[-\u2010-\u2015\u2212\uFF0D]?(?:refs|fac|board|draft|write)/
 
-function Pre({ children }: { children?: ReactNode }) {
+/** 可升级为图形渲染的围栏语言：流式期间仍走纯代码块 */
+const MERMAID_LANGS = new Set(['mermaid', 'mmd'])
+/** 可直接内嵌预览的 HTML 围栏 */
+const HTML_LANGS = new Set(['html', 'htm'])
+
+/** 单条消息里可升级为图形的富块上限：超出部分保留源码，避免一屏挂满重型组件 */
+const RICH_BLOCKS_MAX = 20
+
+function richKey(lang: string, code: string): string {
+  // mdast 会吃掉围栏末尾的换行，扫描时同样去掉，保证两边键一致
+  return `${lang}\u0000${code.replace(/\r?\n$/, '')}`
+}
+
+/** 按围栏扫描，最多放行 20 种富块内容（mermaid / chart / html），超出保留源码 */
+function selectRichBlocks(text: string): Set<string> {
+  const allowed = new Set<string>()
+  const fences = /```([^\s`]+)[^\n]*\n([\s\S]*?)```/g
+  let match: RegExpExecArray | null
+  while ((match = fences.exec(text)) !== null) {
+    const lang = (match[1] ?? '').toLowerCase()
+    if (!MERMAID_LANGS.has(lang) && !HTML_LANGS.has(lang) && lang !== 'chart') continue
+    const key = richKey(lang, match[2] ?? '')
+    // 同内容重复出现不再占额度：渲染结果按内容哈希复用
+    if (allowed.has(key) || allowed.size < RICH_BLOCKS_MAX) allowed.add(key)
+  }
+  return allowed
+}
+
+function Pre({
+  children,
+  plain,
+  richBlocks,
+}: {
+  children?: ReactNode
+  plain?: boolean
+  richBlocks?: Set<string> | null
+}) {
   const className =
     (children as { props?: { className?: string } } | undefined)?.props?.className ?? ''
   if (HIDDEN_BLOCK_RE.test(className)) return null
-  return <pre>{children}</pre>
+  const lang = /language-([^\s]+)/.exec(className)?.[1]
+  const code = codeText(children)
+  if (!plain && lang && richBlocks) {
+    const normalized = lang.toLowerCase()
+    if (richBlocks.has(richKey(normalized, code))) {
+      if (MERMAID_LANGS.has(normalized)) return <MermaidBlock code={code} />
+      if (normalized === 'chart') return <ChartBlock code={code} />
+      if (HTML_LANGS.has(normalized)) return <HtmlBlock code={code} />
+    }
+  }
+  return <CodeBlock code={code} language={lang} plain={plain} />
+}
+
+/** 从 react-markdown 的 `<pre><code>` 子树取出纯文本（围栏原文） */
+function codeText(node: ReactNode): string {
+  if (typeof node === 'string') return node
+  if (typeof node === 'number') return String(node)
+  if (Array.isArray(node)) return node.map(codeText).join('')
+  if (isValidElement<{ children?: ReactNode }>(node)) return codeText(node.props.children)
+  return ''
 }

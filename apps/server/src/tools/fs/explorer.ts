@@ -46,6 +46,11 @@ const fail = (error: string, code: ExplorerErrorCode): ExplorerFailure => ({ ok:
 /** 私有目录（.work / .zebby）与索引、临时文件不在浏览器里操作 */
 function isPrivatePath(workspace: RoomWorkspace, rel: string): boolean {
   const normalized = rel.replace(/\\/g, '/')
+  // linked 模式的产物目录位于 .zebby/产物：气泡产物卡需要预览/下载，不按私有目录处理
+  const artifactRoot = workspace.artifactDirLabel.replace(/\\/g, '/')
+  if (artifactRoot && (normalized === artifactRoot || normalized.startsWith(`${artifactRoot}/`))) {
+    return false
+  }
   const privateRoots = [workspace.workDirLabel.replace(/\\/g, '/'), '.index.json']
   return privateRoots.some((item) => normalized === item || normalized.startsWith(`${item}/`))
 }

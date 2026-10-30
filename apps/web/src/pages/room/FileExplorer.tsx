@@ -16,16 +16,8 @@ import {
   Trash2,
 } from 'lucide-react'
 import CodeMirror from '@uiw/react-codemirror'
-import { markdown } from '@codemirror/lang-markdown'
-import { javascript } from '@codemirror/lang-javascript'
-import { python } from '@codemirror/lang-python'
-import { json } from '@codemirror/lang-json'
-import { html } from '@codemirror/lang-html'
-import { css } from '@codemirror/lang-css'
-import { xml } from '@codemirror/lang-xml'
-import { sql } from '@codemirror/lang-sql'
-import { yaml } from '@codemirror/lang-yaml'
 import { EXPLORER_MAX_ENTRIES, type ExplorerEntry, type ExplorerTreeResponse } from '@zebby/shared'
+import { extensionsForFile, extOf } from '../../components/richtext/code-lang.js'
 import { ApiError, api } from '../../lib/api.js'
 import { downloadUrl } from '../../lib/download.js'
 import { isTauriRuntime } from '../../lib/tauri.js'
@@ -43,11 +35,6 @@ const TEXT_EXTS = new Set([
 const TEXT_MAX_BYTES = 1024 * 1024
 const ROW_INDENT = 12
 
-function extOf(name: string): string {
-  const index = name.lastIndexOf('.')
-  return index < 0 ? '' : name.slice(index + 1).toLowerCase()
-}
-
 function isTextName(name: string): boolean {
   return TEXT_EXTS.has(extOf(name))
 }
@@ -63,49 +50,6 @@ function parentOf(path: string): string {
 
 function joinPath(parent: string, name: string): string {
   return parent ? `${parent}/${name}` : name
-}
-
-/** 编辑器语法高亮：按扩展名挑选 CodeMirror 语言包 */
-function extensionsFor(name: string) {
-  switch (extOf(name)) {
-    case 'md':
-    case 'markdown':
-      return [markdown()]
-    case 'js':
-    case 'mjs':
-    case 'cjs':
-    case 'jsx':
-      return [javascript({ jsx: true })]
-    case 'ts':
-      return [javascript({ typescript: true })]
-    case 'tsx':
-      return [javascript({ typescript: true, jsx: true })]
-    case 'json':
-    case 'jsonc':
-      return [json()]
-    case 'html':
-    case 'htm':
-    case 'vue':
-    case 'svelte':
-      return [html()]
-    case 'css':
-    case 'scss':
-    case 'less':
-      return [css()]
-    case 'xml':
-    case 'svg':
-      return [xml()]
-    case 'sql':
-      return [sql()]
-    case 'yaml':
-    case 'yml':
-    case 'toml':
-      return [yaml()]
-    case 'py':
-      return [python()]
-    default:
-      return []
-  }
 }
 
 interface EditorState {
@@ -730,7 +674,7 @@ export function FileExplorer({ roomId, canEdit }: FileExplorerProps) {
                 value={editorText}
                 height="62vh"
                 theme={isDark ? 'dark' : 'light'}
-                extensions={extensionsFor(editor.path)}
+                extensions={extensionsForFile(editor.path)}
                 basicSetup={{ lineNumbers: true, foldGutter: true, highlightActiveLine: true }}
                 onChange={(value) => setEditorText(value)}
               />

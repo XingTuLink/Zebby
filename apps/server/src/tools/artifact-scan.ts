@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import type { Repositories } from '@zebby/db'
+import { ARTIFACT_REFS_MAX, inferArtifactKind, type ArtifactRef } from '@zebby/shared'
 import { artifactTypeOf, aiWriteStem, isValidArtifactFileName, persistArtifact } from '../domain/ai-write.js'
 import type { BuiltinToolContext } from './common.js'
 import { ARTIFACT_DIR } from './common.js'
@@ -210,6 +211,41 @@ export function scanArtifacts(
 
   if (changed) writeIndex(workspace.indexFile, index)
   return { registered, skipped }
+}
+
+/**
+ * 把本轮扫描登记的展示路径映射为气泡产物卡引用：
+ * 去重、限上限，按扩展名取 mime/size，不存在的文件跳过（不阻断工具结果）。
+ */
+export function buildArtifactRefs(
+  workspace: RoomWorkspace,
+  registered: string[],
+): ArtifactRef[] {
+  const refs: ArtifactRef[] = []
+  const seen = new Set<string>()
+  for (const rel of registered) {
+    if (refs.length >= ARTIFACT_REFS_MAX) break
+    if (seen.has(rel)) continue
+    const name = basename(rel)
+    const type = artifactTypeOf(name)
+    if (!type) continue
+    let size = 0
+    try {
+      size = statSync(join(workspace.root, rel)).size
+    } catch {
+      continue
+    }
+    seen.add(rel)
+    refs.push({
+      name,
+      path: rel,
+      mime: type.mime,
+      size,
+      kind: inferArtifactKind(name, type.mime),
+      source: 'tool',
+    })
+  }
+  return refs
 }
 
 /** 是否疑似敏感文件名（fs.read 脱敏用） */

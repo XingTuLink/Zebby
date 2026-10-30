@@ -1,7 +1,7 @@
 import { statSync } from 'node:fs'
 import type { Repositories } from '@zebby/db'
 import { parseRoomSettingsJson } from '../../serializers.js'
-import { scanArtifacts, isSecretFileName } from '../artifact-scan.js'
+import { buildArtifactRefs, scanArtifacts, isSecretFileName } from '../artifact-scan.js'
 import { builtinError, type BuiltinToolContext, type BuiltinToolResult } from '../common.js'
 import { resolveRoomWorkspace, resolveWorkspacePath, runRoomExclusive } from '../workspace.js'
 import { appendText, readTextFile, writeAtomic } from './backend.js'
@@ -131,5 +131,9 @@ export async function fsWrite(
   if (scan.registered.length > 0) {
     parts.push(`【已登记产物】\n${scan.registered.map((item) => `- ${item}`).join('\n')}`)
   }
-  return { text: parts.join('\n'), isError: false }
+  return {
+    text: parts.join('\n'),
+    isError: false,
+    artifacts: buildArtifactRefs(workspace, scan.registered),
+  }
 }

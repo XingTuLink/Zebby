@@ -1,6 +1,7 @@
 export * from './workspace.js'
 export * from './model.js'
 export * from './room.js'
+export * from './task.js'
 export * from './message.js'
 export * from './signal.js'
 export * from './meeting.js'

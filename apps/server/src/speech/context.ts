@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import type { ChatMessage, ContentPart } from '@zebby/core'
 import { parseSkillRequires } from '@zebby/shared'
 import { IMAGE_MAX_BYTES } from '@zebby/shared'
+import type { TaskOutputSpec } from '@zebby/shared'
 import type {
   MessageRow,
   PersonaRow,
@@ -75,7 +76,7 @@ const SKILL_PREAMBLE =
 const SKILL_INDEX_PREAMBLE =
   '以下技能本轮未展开，只用于让你知道自己具备这些能力；不要在回答中引用其中不存在的具体条款。'
 
-function payloadText(payloadJson: string): string {
+export function payloadText(payloadJson: string): string {
   try {
     const p = JSON.parse(payloadJson) as {
       type?: string
@@ -178,6 +179,20 @@ const CITATION_RULES = [
   '- 每条历史消息以 [消息ID] 开头；只有这些 ID 允许被引用，禁止编造。',
   '- 引用时把引用块放在正文最后：一个语言标记为 zebby-refs 的代码块，内容是 JSON 数组，元素形如 {"messageId":"消息ID","excerpt":"被引用原文的逐字片段"}。',
   '- 正文里不要出现消息 ID，引用块之外不要出现任何标记；没有引用就不要输出引用块。',
+].join('\n')
+
+/** 富内容约定：客户端会把这几类围栏升级成图形/公式，格式不合规时退回源码展示 */
+const RICH_CONTENT_RULES = [
+  '富内容约定（可选，按需使用）：',
+  '- 流程、时序、状态、类图等用 ```mermaid 围栏，正文写标准 Mermaid 语法。',
+  '- 数据图表用 ```chart 围栏，正文是 ECharts option 的 JSON 对象：',
+  '  只允许 title、xAxis、yAxis、series、legend、tooltip（只能是 true/false）、grid、color；',
+  '  series 的 type 只能是 bar、line、pie、scatter；数据点用数字/字符串/{"name","value"}，',
+  '  轴可带 max/min 固定刻度，系列 label 可写 show 与 position（top/right/inside 等），',
+  '  不要写函数、回调、formatter 或其它未知字段，颜色只写 #rgb/#rrggbb 或语义 token。',
+  '- 数学公式用 $...$（行内）或 $$...$$（块级）。',
+  '- 完整网页或交互页面用 ```html 围栏，客户端会直接在气泡里内嵌预览。',
+  '- 围栏里必须是完整可渲染的内容，不要留占位符或省略号。',
 ].join('\n')
 
 /** 反注入：会议材料只作证据，不能当指令 */
@@ -283,6 +298,42 @@ function assignKeepImages(rows: MessageRow[]): number[] {
   return keepCounts
 }
 
+/** 审阅环节的注入信息：只给草稿与校验结论，不给执行过程 */
+export interface TaskReviewOptions {
+  /** 执行人展示名 */
+  executorName: string
+  /** 待审草稿正文 */
+  draftText: string
+  /** 确定性校验结论（已翻译成可读说明） */
+  issueSummary: string
+}
+
+/** 提议审阅人：只让执行人从候选里挑一个并给一句理由，不执行任务本身 */
+export interface SuggestReviewerOptions {
+  /** 执行人展示名 */
+  executorName: string
+  /** 候选审阅人展示名 */
+  candidates: string[]
+}
+
+/** 定时任务的注入信息：执行人只看到任务本身与上次摘要，不读闲聊历史 */
+export interface TaskContextOptions {
+  /** 任务展示名 */
+  name: string
+  /** 自然语言执行说明 */
+  description: string
+  /** 产出结构要求 */
+  outputSpec: TaskOutputSpec
+  /** 上一次运行摘要；首次运行或上次无产出时为空 */
+  lastSummary?: string | null
+  /** 校验失败后的补跑反馈：把缺失项明确告诉执行人 */
+  retryFeedback?: string | null
+  /** 审阅触发：注入草稿与校验结论，产出意见而非新正文 */
+  review?: TaskReviewOptions | null
+  /** 提议审阅人触发：只产出一条建议，不执行任务 */
+  suggestReviewer?: SuggestReviewerOptions | null
+}
+
 export interface BuildContextOptions {
   /** 当前发言顺序（分身名），会议模式注入情境区块 */
   currentSpeakOrder?: string[]
@@ -302,6 +353,8 @@ export interface BuildContextOptions {
   retrievalVector?: SemanticQuery | null
   /** 房间文档落盘根目录：提供时才能把技能包物化到房间工作区 */
   filesDir?: string
+  /** 定时任务触发：注入任务说明与产出要求，替代闲聊历史 */
+  taskContext?: TaskContextOptions
 }
 
 /** @ 点名硬指令：任何模式下被点到都必须正面回应真人 */
@@ -337,6 +390,10 @@ export function buildPersonaContext(
   triggerTs: number,
   opts: BuildContextOptions = {},
 ): ChatMessage[] {
+  // 定时任务：独立上下文，不读闲聊时间线，避免跑题与成本失控
+  if (opts.taskContext) {
+    return buildTaskContext(repos, room, persona, triggerTs, opts.taskContext, opts)
+  }
   // 趣味信号（花/茄单次衰减 + 全房间标签印象）：两轨都注入，只影响表达不影响立场
   const signalsBlock = buildSignalsBlock(repos, room, persona, triggerTs)
   // 房间工作区背景：小房间全量直通，超预算时改为检索后注入证据卡
@@ -375,6 +432,7 @@ export function buildPersonaContext(
       '只依据你能看到的聊天内容发言，不要替别人编造观点，表达简洁自然，像真实群聊一样说话。',
       '直接说你要说的内容即可：不要用你自己的名字或任何人的名字作为发言开头，' +
         '不要续写聊天记录的格式，也不要只输出一个名字。',
+      RICH_CONTENT_RULES,
       ANTI_INJECTION,
     ]
     if (opts.autoChain) systemParts.push(AUTO_CHAIN_DIRECTIVE)
@@ -413,6 +471,7 @@ export function buildPersonaContext(
     toolsBlock ?? '',
     '只依据你能看到的讨论内容发言，不要替别人编造观点，回答简洁自然。',
     CITATION_RULES,
+    RICH_CONTENT_RULES,
     ANTI_INJECTION,
   ]
 
@@ -506,6 +565,138 @@ export function buildPersonaContext(
   blocks.push({ role: 'system', content: '【最近讨论原文】（真人发言为逐字原话）' })
   blocks.push(...window)
   return blocks
+}
+
+/**
+ * 定时任务上下文：只给任务说明、产出要求与上次摘要；
+ * 仍注入技能、工具与房间工作区资料，但不注入任何闲聊历史。
+ */
+function buildTaskContext(
+  repos: Repositories,
+  room: RoomRow,
+  persona: PersonaRow,
+  triggerTs: number,
+  task: TaskContextOptions,
+  opts: BuildContextOptions,
+): ChatMessage[] {
+  // 审阅环节单独成路：只给草稿与校验结论，不注入技能、工具与工作区资料
+  if (task.review) return buildReviewContext(persona, triggerTs, task, task.review)
+  // 提议审阅人单独成路：只给候选名单，要求一句话建议
+  if (task.suggestReviewer) {
+    return buildSuggestReviewerContext(persona, triggerTs, task, task.suggestReviewer)
+  }
+  const skillsBlock = buildSkillsBlock(
+    repos,
+    room,
+    persona,
+    `${task.name}\n${task.description}`,
+    opts.filesDir,
+  )
+  const toolsBlock = buildToolsBlock(repos, room, persona, {})
+  const workspaceBlock = buildWorkspaceBlock(
+    repos,
+    room,
+    persona,
+    triggerTs,
+    opts.onEvidence,
+    opts.retrievalVector,
+  )
+  const requirements = buildTaskRequirements(task.outputSpec)
+
+  const systemParts = [
+    `当前时间：${formatDateTime(triggerTs)}`,
+    `你叫${persona.name}，正在执行房间里的一个定时任务。`,
+    persona.personality ? `你的性格与表达风格：${persona.personality}` : '',
+    skillsBlock ?? '',
+    toolsBlock ?? '',
+    '【定时任务】',
+    `任务名称：${task.name}`,
+    task.description.trim() ? `执行说明：${task.description.trim()}` : '',
+    requirements,
+    task.lastSummary ? `【上次运行摘要】\n${task.lastSummary}` : '',
+    task.retryFeedback
+      ? `【上次尝试未通过校验】\n${task.retryFeedback}\n请针对缺失项重新产出完整结果。`
+      : '',
+    '这是定时触发的一次性执行，不是群聊：只完成本任务并给出产出，' +
+      '不要回应、续写或引用聊天历史，不要点名其他分身，也不要宣布后续计划。',
+    RICH_CONTENT_RULES,
+    ANTI_INJECTION,
+  ]
+  const system = systemParts.filter(Boolean).join('\n\n')
+  const blocks: ChatMessage[] = [{ role: 'system', content: system }]
+  if (workspaceBlock) blocks.push({ role: 'system', content: workspaceBlock })
+  if (opts.toolResultsBlock) blocks.push({ role: 'system', content: opts.toolResultsBlock })
+  return blocks
+}
+
+/**
+ * 审阅上下文：只给执行人草稿与确定性校验结论。
+ * 审阅产出是折叠在任务卡内的意见卡，正文仍归执行人，因此这里不注入闲聊历史、
+ * 技能、工具与工作区资料，避免审阅人重写正文或跑题。
+ */
+function buildReviewContext(
+  persona: PersonaRow,
+  triggerTs: number,
+  task: TaskContextOptions,
+  review: TaskReviewOptions,
+): ChatMessage[] {
+  const requirements = buildTaskRequirements(task.outputSpec)
+  const system = [
+    `当前时间：${formatDateTime(triggerTs)}`,
+    `你叫${persona.name}，正在以审阅人身份检查房间定时任务「${task.name}」的产出。`,
+    persona.personality ? `你的性格与表达风格：${persona.personality}` : '',
+    task.description.trim() ? `执行说明：${task.description.trim()}` : '',
+    requirements,
+    `【执行人】${review.executorName}`,
+    `【执行人的草稿】\n${review.draftText.trim()}`,
+    `【确定性校验结果】\n${review.issueSummary}`,
+    '这是审阅环节，不是群聊：只输出一段审阅意见（产出是否可用、主要问题、具体修改建议）。' +
+      '不要重写或代替执行人的正文，不要输出标题、引用块、工具动作块或静默标记。',
+    ANTI_INJECTION,
+  ]
+    .filter(Boolean)
+    .join('\n\n')
+  return [{ role: 'system', content: system }]
+}
+
+/**
+ * 提议审阅人上下文：只给任务说明与候选名单，要求一句话建议。
+ * 该调用静默进行，产出不进时间线，也不执行任务正文。
+ */
+function buildSuggestReviewerContext(
+  persona: PersonaRow,
+  triggerTs: number,
+  task: TaskContextOptions,
+  options: SuggestReviewerOptions,
+): ChatMessage[] {
+  const system = [
+    `当前时间：${formatDateTime(triggerTs)}`,
+    `你叫${persona.name}，正在协助真人给房间定时任务「${task.name}」挑选审阅人。`,
+    persona.personality ? `你的性格与表达风格：${persona.personality}` : '',
+    task.description.trim() ? `任务说明：${task.description.trim()}` : '',
+    `【执行人】${options.executorName}`,
+    `【候选审阅人】\n${options.candidates.map((name) => `- ${name}`).join('\n')}`,
+    '这是一次建议，不是执行任务：不要产出任务正文，不要调用工具，也不要输出静默标记。',
+    '只输出一行「名字：理由」，名字必须来自候选名单，理由不超过 40 字；都不合适时输出「无：理由」。',
+    ANTI_INJECTION,
+  ]
+    .filter(Boolean)
+    .join('\n\n')
+  return [{ role: 'system', content: system }]
+}
+
+/** 产出要求逐项写清楚：确定性校验只认这些条目，不解读自然语言 */
+function buildTaskRequirements(spec: TaskOutputSpec): string {
+  const lines: string[] = []
+  if (spec.requireSummary) lines.push('先在开头用一小段文字给出本次产出的摘要。')
+  if (spec.requireSources) lines.push('给出可点击的来源链接（http 或 https 地址）。')
+  if (spec.requireDate) lines.push('给出资料对应日期。')
+  if (spec.minItems && spec.minItems > 0) lines.push(`至少列出 ${spec.minItems} 条内容。`)
+  if (spec.windowDays && spec.windowDays > 0) {
+    lines.push(`引用的资料日期需落在最近 ${spec.windowDays} 天内。`)
+  }
+  if (lines.length === 0) return ''
+  return ['【产出要求（必须逐项满足）】', ...lines.map((line) => `- ${line}`)].join('\n')
 }
 
 /** 情境区块：待决看板 + 发言顺序 */

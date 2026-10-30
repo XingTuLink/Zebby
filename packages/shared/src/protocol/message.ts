@@ -1,5 +1,7 @@
 import { z } from 'zod'
+import { ARTIFACT_REFS_MAX, artifactRefSchema, artifactRefsSchema } from './artifact.js'
 import { messageStatusSchema, messageTypeSchema, senderKindSchema } from './enums.js'
+import { taskRunPayloadSchema } from './task.js'
 
 /** 房间域长度约束（前后端共用） */
 export const MESSAGE_TEXT_MAX = 20_000
@@ -134,6 +136,8 @@ export const messagePayloadSchema = z.discriminatedUnion('type', [
       imageAssetIds: z.array(z.string().min(1)).max(MESSAGE_IMAGES_MAX).optional(),
       /** 本条消息附带的媒体（语音等）；图片仍走 imageAssetIds 的多模态通道 */
       attachments: z.array(mediaAttachmentSchema).max(MESSAGE_ATTACHMENTS_MAX).optional(),
+      /** 本轮生成的产物（最多 ARTIFACT_REFS_MAX 个），气泡内渲染为产物卡 */
+      artifacts: artifactRefsSchema.optional(),
     })
     .strict(),
   z
@@ -168,6 +172,18 @@ export const messagePayloadSchema = z.discriminatedUnion('type', [
       /** 发起该轮工具请求的分身消息 */
       parentMessageId: z.string(),
       calls: z.array(toolCallRecordSchema),
+      /** 本轮工具调用新增/变更的工作区文件，挂在本轮工具消息上 */
+      artifacts: artifactRefsSchema.optional(),
+    })
+    .strict(),
+  // 纯产物输出：没有正文，只承载产物卡（定时任务报告用）
+  z
+    .object({
+      type: z.literal('artifact'),
+      artifacts: z.array(artifactRefSchema).min(1).max(ARTIFACT_REFS_MAX),
+      /** 兜底可读文本：旧客户端只认 text 时也能显示一句说明 */
+      text: z.string().optional(),
+      reasoning: z.string().optional(),
     })
     .strict(),
   // 旁观批注：作者名由服务端按席位/账号补齐，客户端不能自报
@@ -178,6 +194,8 @@ export const messagePayloadSchema = z.discriminatedUnion('type', [
       authorName: z.string(),
     })
     .strict(),
+  // 定时任务运行卡：摘要与状态上时间线，正文与完整报告不进消息
+  taskRunPayloadSchema,
 ])
 export type MessagePayload = z.infer<typeof messagePayloadSchema>
 

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { ToolCallRecord } from '@zebby/shared'
+import { ARTIFACT_REFS_MAX, type ArtifactRef, type ToolCallRecord } from '@zebby/shared'
 import type { PersonaRow, Repositories, RoomRow } from '@zebby/db'
 import { parseRoomSettingsJson } from '../serializers.js'
 import {
@@ -43,6 +43,8 @@ export interface ToolRunOutcome {
   records: ToolCallRecord[]
   /** 供下一轮注入的结果区块；没有可注入内容时为 null */
   injection: string | null
+  /** 本轮工具新登记的工作区产物（去重，限 8 个） */
+  artifacts?: ArtifactRef[]
 }
 
 /** 执行所属房间与分身：内置工具按房间目录读写、产物按分身记账 */
@@ -225,6 +227,16 @@ export class ToolRunner implements ToolExecutor {
   ): Promise<ToolRunOutcome> {
     const records = prepared.map((item) => ({ ...item.record }))
     const snapshot = (): ToolCallRecord[] => records.map((record) => ({ ...record }))
+    // 产物按 path 去重：同一轮多次调用写同一个文件只挂一张卡
+    const artifacts: ArtifactRef[] = []
+    const seenArtifacts = new Set<string>()
+    const collectArtifacts = (next: ArtifactRef[] | undefined) => {
+      for (const ref of next ?? []) {
+        if (artifacts.length >= ARTIFACT_REFS_MAX || seenArtifacts.has(ref.path)) continue
+        seenArtifacts.add(ref.path)
+        artifacts.push(ref)
+      }
+    }
 
     for (let i = 0; i < prepared.length; i++) {
       const record = records[i]!
@@ -259,6 +271,7 @@ export class ToolRunner implements ToolExecutor {
           progressEmitter.stop()
           record.progressText = undefined
           record.durationMs = Date.now() - started
+          collectArtifacts(result.artifacts)
           record.resultText = neutralize(result.text).slice(0, RESULT_STORE_MAX)
           record.resultSummary = summarize(record.resultText)
           if (signal.aborted) {
@@ -314,7 +327,11 @@ export class ToolRunner implements ToolExecutor {
       }
     }
     onUpdate?.(snapshot())
-    return { records, injection: buildInjection(records) }
+    return {
+      records,
+      injection: buildInjection(records),
+      ...(artifacts.length > 0 ? { artifacts } : {}),
+    }
   }
 }
 

@@ -3,7 +3,7 @@ import { statSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Repositories } from '@zebby/db'
 import { parseRoomSettingsJson } from '../../serializers.js'
-import { scanArtifacts } from '../artifact-scan.js'
+import { buildArtifactRefs, scanArtifacts } from '../artifact-scan.js'
 import { builtinError, type BuiltinToolContext, type BuiltinToolResult } from '../common.js'
 import { resolveRoomWorkspace, resolveWorkspacePath, runRoomExclusive } from '../workspace.js'
 import { checkCommand } from './denylist.js'
@@ -264,7 +264,11 @@ export async function shellRun(
     return `${item}（${formatBytes(size)}）`
   })
 
-  return { text: formatOutcome(outcome, command, timeoutMs, workspace, newFiles), isError: false }
+  return {
+    text: formatOutcome(outcome, command, timeoutMs, workspace, newFiles),
+    isError: false,
+    artifacts: buildArtifactRefs(workspace, scan.registered),
+  }
 }
 
 function formatOutcome(

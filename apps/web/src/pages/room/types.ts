@@ -14,6 +14,7 @@ export type RightTab =
   | 'config'
   | 'comments'
   | 'usage'
+  | 'tasks'
 
 export type SeatRole = 'facilitator' | 'clerk' | 'draftsperson'
 

@@ -15,7 +15,7 @@
     "dev:server": "pnpm --filter @zebby/server dev",
     "dev:web": "pnpm --filter @zebby/web dev",
     "dev:desktop": "bun run scripts/build-sidecar.ts && pnpm --filter @zebby/desktop dev",
-    "build:desktop": "bun run scripts/build-sidecar.ts && pnpm --filter @zebby/desktop build"
+    "build:desktop": "pnpm --filter @zebby/web build && bun run scripts/build-sidecar.ts && pnpm --filter @zebby/desktop build"
   },
   "packageManager": "pnpm@12.9.1",
   "devDependencies": {

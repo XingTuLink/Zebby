@@ -1,0 +1,1 @@
+ALTER TABLE `room_task_runs` ADD `review_note` text;

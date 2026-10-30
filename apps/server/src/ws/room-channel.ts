@@ -13,6 +13,7 @@ import type { InvokeService } from '../speech/invoke.js'
 import { SESSION_COOKIE, parseCookie, resolveSession } from '../auth/session.js'
 import { canSeeRoom, roomUnlocked } from '../domain/access.js'
 import { toConfigProposalDto } from '../domain/config-center.js'
+import type { TaskProposalStore } from '../domain/task-proposal.js'
 import {
   decorateMembersWithAvatars,
   toBoardItemDto,
@@ -67,6 +68,8 @@ export class RoomHub {
   private readonly channels = new Map<string, ChannelRoom>()
   /** 发言主链路：index.ts 创建 InvokeService 后回注，用于 WS 端提交真人决策 */
   private invoker: InvokeService | null = null
+  /** 待确认任务草案：新建连接时随快照补发，避免刷新后丢失弹窗 */
+  private taskProposals: TaskProposalStore | null = null
 
   constructor(private readonly repos: Repositories) {
     this.manager = new RoomSessionManager(repos, (roomId) => this.sinkFor(roomId))
@@ -75,6 +78,11 @@ export class RoomHub {
   /** 由 index.ts 在 InvokeService 实例化后调用，打破构造顺序循环 */
   setInvoker(invoker: InvokeService): void {
     this.invoker = invoker
+  }
+
+  /** 由 index.ts 注入任务提案存储；缺省时快照不带 taskProposals */
+  setTaskProposals(store: TaskProposalStore): void {
+    this.taskProposals = store
   }
 
   /** HTTP 面升级入口：/ws/room/:roomId；返回 undefined 表示已接管升级 */
@@ -261,6 +269,7 @@ export class RoomHub {
           configProposals: this.repos.configProposals
             .listPendingByRoom(roomId)
             .map(toConfigProposalDto),
+          taskProposals: this.taskProposals?.list(roomId) ?? [],
         },
       })
     }

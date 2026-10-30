@@ -1,10 +1,20 @@
 import { expect, test } from 'bun:test'
 import {
+  ARTIFACT_REFS_MAX,
   COMMENT_TEXT_MAX,
   commentCreateSchema,
   messagePayloadSchema,
   serverEventSchema,
 } from '../index.js'
+
+const ref = {
+  name: 'report.md',
+  path: 'output/report.md',
+  mime: 'text/markdown',
+  size: 900,
+  kind: 'text' as const,
+  source: 'tool' as const,
+}
 
 test('comment 载荷必须带服务端补齐的作者名', () => {
   const ok = messagePayloadSchema.safeParse({
@@ -29,6 +39,49 @@ test('commentCreate 只收正文，空串/纯空白与超长均被拒', () => {
     false,
   )
   expect(commentCreateSchema.safeParse({ text: 'x', authorName: '冒名' }).success).toBe(false)
+})
+
+test('text/tool 载荷可携带产物，且受上限约束', () => {
+  expect(
+    messagePayloadSchema.safeParse({ type: 'text', text: '写好了', artifacts: [ref] }).success,
+  ).toBe(true)
+  expect(
+    messagePayloadSchema.safeParse({
+      type: 'tool',
+      round: 1,
+      invokeId: 'i1',
+      parentMessageId: 'm1',
+      calls: [],
+      artifacts: [ref],
+    }).success,
+  ).toBe(true)
+
+  const tooMany = Array.from({ length: ARTIFACT_REFS_MAX + 1 }, (_, i) => ({
+    ...ref,
+    name: `r${i}.md`,
+    path: `output/r${i}.md`,
+  }))
+  expect(
+    messagePayloadSchema.safeParse({ type: 'text', text: 'x', artifacts: tooMany }).success,
+  ).toBe(false)
+})
+
+test('artifact 载荷只承载产物卡，可为旧客户端带一句兜底文案', () => {
+  expect(messagePayloadSchema.safeParse({ type: 'artifact', artifacts: [ref] }).success).toBe(true)
+  expect(
+    messagePayloadSchema.safeParse({ type: 'artifact', artifacts: [ref], text: '已生成报告' })
+      .success,
+  ).toBe(true)
+  expect(messagePayloadSchema.safeParse({ type: 'artifact', artifacts: [] }).success).toBe(false)
+  expect(
+    messagePayloadSchema.safeParse({ type: 'artifact', artifacts: [ref], extra: 1 }).success,
+  ).toBe(false)
+})
+
+test('未知载荷类型只解析失败，不抛异常（旧客户端容错基础）', () => {
+  const parseUnknown = () => messagePayloadSchema.safeParse({ type: 'video', url: 'x' })
+  expect(parseUnknown).not.toThrow()
+  expect(parseUnknown().success).toBe(false)
 })
 
 test('comment.created 事件可被判别联合解析', () => {

@@ -5,6 +5,8 @@ import {
   parseSkillRequires,
   roomSettingsSchema,
   summaryBodySchema,
+  taskOutputSpecSchema,
+  taskValidationSchema,
   type AdminAccount,
   type AdminRoom,
   type AuthUser,
@@ -28,6 +30,8 @@ import {
   type RoomSummaryDto,
   type SkillDto,
   type SummaryVersionDto,
+  type TaskDto,
+  type TaskRunDto,
   type WriteProposalDto,
 } from '@zebby/shared'
 import { parseRolePermissions } from '@zebby/db'
@@ -45,6 +49,8 @@ import type {
   RoomEvidenceRow,
   RoomMemberRow,
   RoomRow,
+  RoomTaskRow,
+  RoomTaskRunRow,
   RoomWriteProposalRow,
   SafeEmbeddingConfig,
   SkillRow,
@@ -443,7 +449,7 @@ export function toMessageDto(row: MessageRow): MessageDto {
 
 /** 载荷中的正文：工具记录、纯状态行没有可展示文本 */
 function payloadTextOf(payload: MessagePayload): string | null {
-  return 'text' in payload ? payload.text : null
+  return 'text' in payload ? (payload.text ?? null) : null
 }
 
 /**
@@ -553,5 +559,64 @@ export function toAdminRoomDto(row: RoomRow): AdminRoom {
     createdBy: row.createdBy,
     createdAt: row.createdAt.getTime(),
     closedAt: row.closedAt ? row.closedAt.getTime() : null,
+  }
+}
+
+/** 任务配置 → DTO；产出要求按协议解析，损坏的 JSON 退回空要求 */
+export function toTaskDto(row: RoomTaskRow): TaskDto {
+  const parsed = taskOutputSpecSchema.safeParse(safeJson(row.outputSpecJson))
+  return {
+    id: row.id,
+    roomId: row.roomId,
+    name: row.name,
+    description: row.description,
+    cronExpr: row.cronExpr,
+    timezone: row.timezone,
+    executorPersonaId: row.executorPersonaId,
+    reviewMode: row.reviewMode,
+    reviewerPersonaId: row.reviewerPersonaId,
+    catchUp: row.catchUp,
+    outputSpec: parsed.success ? parsed.data : {},
+    enabled: row.enabled,
+    nextRunAt: row.nextRunAt ? row.nextRunAt.getTime() : null,
+    lastRunAt: row.lastRunAt ? row.lastRunAt.getTime() : null,
+    lastRunStatus: row.lastRunStatus,
+    createdByUserId: row.createdByUserId,
+    createdAt: row.createdAt.getTime(),
+    updatedAt: row.updatedAt.getTime(),
+  }
+}
+
+/** 运行记录 → DTO；校验结果按协议解析，损坏时置空 */
+export function toTaskRunDto(row: RoomTaskRunRow): TaskRunDto {
+  const parsed = row.validationJson
+    ? taskValidationSchema.safeParse(safeJson(row.validationJson))
+    : null
+  return {
+    id: row.id,
+    taskId: row.taskId,
+    roomId: row.roomId,
+    status: row.status,
+    trigger: row.trigger,
+    scheduledFor: row.scheduledFor ? row.scheduledFor.getTime() : null,
+    startedAt: row.startedAt ? row.startedAt.getTime() : null,
+    finishedAt: row.finishedAt ? row.finishedAt.getTime() : null,
+    summaryText: row.summaryText,
+    reportPath: row.reportPath,
+    messageId: row.messageId,
+    validation: parsed?.success ? parsed.data : null,
+    error: row.error,
+    degradedReason: row.degradedReason,
+    reviewNote: row.reviewNote,
+    createdAt: row.createdAt.getTime(),
+  }
+}
+
+/** JSON 文本解析失败时返回 null，交给调用方退回缺省值 */
+function safeJson(text: string): unknown {
+  try {
+    return JSON.parse(text)
+  } catch {
+    return null
   }
 }
