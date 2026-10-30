@@ -294,6 +294,8 @@ export interface BuildContextOptions {
   toolResultsBlock?: string | null
   /** 本轮工具调用次数已用完：禁止再输出工具块，必须基于已有结果收口 */
   toolsExhausted?: boolean
+  /** 管理员发言触发：本轮注入全局配置读写工具 */
+  configAccess?: boolean
   /** 新生成了证据卡：调用方据此广播上墙（同轮并行分身只触发一次） */
   onEvidence?: (row: RoomEvidenceRow) => void
   /** 调用方预先算好的查询向量；为空时检索退回纯关键词 */
@@ -354,8 +356,8 @@ export function buildPersonaContext(
     buildSkillQuery(repos, room, triggerTs),
     opts.filesDir,
   )
-  // 外部工具：与技能同属能力层，紧随其后注入；房间关掉总开关时为空
-  const toolsBlock = buildToolsBlock(repos, room, persona)
+  /** 房间关掉总开关时为空；管理员发言触发时额外列出全局配置工具 */
+  const toolsBlock = buildToolsBlock(repos, room, persona, { configAccess: opts.configAccess })
   // 在席说话人名集合：用于把"整段只抄了一个名字"的无效发言挡在历史之外
   const speakerNames = roomSpeakerNames(repos, room.id)
 

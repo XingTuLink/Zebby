@@ -15,6 +15,7 @@ import type {
   SummaryBody,
   SummaryVersionDto,
   WriteProposalDto,
+  ConfigProposalDto,
 } from '@zebby/shared'
 import { XLSX_MIME } from '@zebby/shared'
 import { api, ApiError } from '../lib/api.js'
@@ -28,6 +29,7 @@ import { BoardPanel } from './room/BoardPanel.js'
 import { CommentDialog } from './room/CommentDialog.js'
 import { CommentPanel } from './room/CommentPanel.js'
 import { AiWriteDialog, WriteProposalDialog } from './room/AiWriteDialog.js'
+import { ConfigProposalDialog } from './room/ConfigProposalDialog.js'
 import { AskUserDialog } from './room/AskUserDialog.js'
 import {
   Composer,
@@ -115,6 +117,7 @@ export function RoomPage() {
     board,
     evidences,
     writeProposals,
+    configProposals,
     threadCounts,
     reactions,
     setReactions,
@@ -267,6 +270,10 @@ export function RoomPage() {
   const [proposalError, setProposalError] = useState<string | null>(null)
   /** 用户关掉提案弹窗后先不打扰；提案仍在待确认列表中 */
   const [proposalDismissed, setProposalDismissed] = useState<string | null>(null)
+  // 全局配置提案：仅管理员看到审批卡
+  const [configBusy, setConfigBusy] = useState(false)
+  const [configError, setConfigError] = useState<string | null>(null)
+  const [configDismissed, setConfigDismissed] = useState<string | null>(null)
 
   // 预算用量轮询：open 房间每 20s 拉一次收尾条件（含 token/费用用量）
   const closeCriteriaQuery = useQuery({
@@ -1170,6 +1177,33 @@ export function RoomPage() {
     }
   }
 
+  /** 全局配置提案：仅持 admin.settings 的管理员可确认，确认后服务端立即写入 */
+  async function confirmConfigProposal(proposal: ConfigProposalDto) {
+    if (!roomId) return
+    setConfigBusy(true)
+    setConfigError(null)
+    try {
+      await api.confirmConfigProposal(roomId, proposal.id)
+    } catch (err) {
+      setConfigError(err instanceof ApiError ? err.messageKey : 'error.generic')
+    } finally {
+      setConfigBusy(false)
+    }
+  }
+
+  async function cancelConfigProposal(proposal: ConfigProposalDto) {
+    if (!roomId) return
+    setConfigBusy(true)
+    setConfigError(null)
+    try {
+      await api.cancelConfigProposal(roomId, proposal.id)
+    } catch (err) {
+      setConfigError(err instanceof ApiError ? err.messageKey : 'error.generic')
+    } finally {
+      setConfigBusy(false)
+    }
+  }
+
   const patchBoard = useCallback(
     async (itemId: string, patch: { status: BoardItemDto['status'] }) => {
       if (!roomId) return
@@ -1409,6 +1443,11 @@ export function RoomPage() {
   /** 分身自判提案：仅房主看到确认弹窗，关掉后不再打扰 */
   const pendingProposal = isHost
     ? (writeProposals.find((p) => p.id !== proposalDismissed) ?? null)
+    : null
+  /** 配置提案只对持 admin.settings 的账号弹审批卡；其他在席者不被打扰 */
+  const canManageConfig = Boolean(auth?.user) && hasPermission(auth, 'admin.settings')
+  const pendingConfigProposal = canManageConfig
+    ? (configProposals.find((p) => p.id !== configDismissed) ?? null)
     : null
   const humanMember = members.find((m) => m.memberKind === 'human')
   const speakNames = queue.speak
@@ -2123,6 +2162,18 @@ export function RoomPage() {
         }}
         onConfirm={(proposal) => void confirmWriteProposal(proposal)}
         onCancel={(proposal) => void cancelWriteProposal(proposal)}
+      />
+
+      {/* 全局配置变更提案：管理员确认后才写入 */}
+      <ConfigProposalDialog
+        proposal={pendingConfigProposal}
+        busy={configBusy}
+        errorKey={configError}
+        onClose={() => {
+          if (pendingConfigProposal) setConfigDismissed(pendingConfigProposal.id)
+        }}
+        onConfirm={(proposal) => void confirmConfigProposal(proposal)}
+        onCancel={(proposal) => void cancelConfigProposal(proposal)}
       />
 
       {/* 主持人 ask_user：真人决策弹窗 */}

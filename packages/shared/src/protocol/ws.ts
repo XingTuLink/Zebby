@@ -5,6 +5,7 @@ import { roomDtoSchema, roomMemberDtoSchema } from './room.js'
 import { boardItemDtoSchema } from './board.js'
 import { evidenceDtoSchema } from './evidence.js'
 import { writeProposalDtoSchema } from './write.js'
+import { configProposalDtoSchema } from './config.js'
 import { roomSignalsSnapshotSchema } from './signals.js'
 
 /**
@@ -86,6 +87,8 @@ const snapshotPayloadSchema = z
     evidences: z.array(evidenceDtoSchema).optional(),
     /** 待真人确认的 AI 写作提案 */
     writeProposals: z.array(writeProposalDtoSchema).optional(),
+    /** 待管理员确认的全局配置变更提案 */
+    configProposals: z.array(configProposalDtoSchema).optional(),
     /** 议事模式旁观批注基线（不进时间线） */
     comments: z.array(messageDtoSchema).optional(),
   })
@@ -223,6 +226,8 @@ const broadcastEventSchema = z.discriminatedUnion('event', [
   envelope('evidence.created', z.object({ evidence: evidenceDtoSchema }).strict()),
   // 分身自判想写文档：只提议，等真人确认后才落盘
   envelope('write.proposed', z.object({ proposal: writeProposalDtoSchema }).strict()),
+  // 分身提议全局配置变更：只登记，等管理员确认后才写入
+  envelope('config.proposed', z.object({ proposal: configProposalDtoSchema }).strict()),
   envelope(
     'write.resolved',
     z
@@ -230,6 +235,17 @@ const broadcastEventSchema = z.discriminatedUnion('event', [
         proposalId: z.string(),
         status: z.enum(['confirmed', 'cancelled']),
         docId: z.string().nullable().optional(),
+      })
+      .strict(),
+  ),
+  // 管理员确认/驳回配置提案：客户端据此收起审批卡
+  envelope(
+    'config.resolved',
+    z
+      .object({
+        proposalId: z.string(),
+        status: z.enum(['confirmed', 'cancelled', 'failed']),
+        errorKey: z.string().optional(),
       })
       .strict(),
   ),

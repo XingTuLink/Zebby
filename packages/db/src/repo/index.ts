@@ -15,6 +15,7 @@ import { RoomDocRepository } from './room-doc.repo.js'
 import { DocChunkRepository } from './doc-chunk.repo.js'
 import { RoomEvidenceRepository } from './room-evidence.repo.js'
 import { RoomWriteProposalRepository } from './room-write-proposal.repo.js'
+import { ConfigProposalRepository } from './config-proposal.repo.js'
 import { SignalRepository } from './signal.repo.js'
 import { UserRepository } from './user.repo.js'
 import { SessionRepository } from './session.repo.js'
@@ -44,6 +45,7 @@ export interface Repositories {
   docChunks: DocChunkRepository
   roomEvidences: RoomEvidenceRepository
   roomWriteProposals: RoomWriteProposalRepository
+  configProposals: ConfigProposalRepository
   signals: SignalRepository
   users: UserRepository
   sessions: SessionRepository
@@ -75,6 +77,7 @@ export function createRepositories(db: Db): Repositories {
     docChunks: new DocChunkRepository(db),
     roomEvidences: new RoomEvidenceRepository(db),
     roomWriteProposals: new RoomWriteProposalRepository(db),
+    configProposals: new ConfigProposalRepository(db),
     signals: new SignalRepository(db),
     users: new UserRepository(db),
     sessions: new SessionRepository(db),
@@ -108,6 +111,7 @@ export { RoomDocRepository } from './room-doc.repo.js'
 export { DocChunkRepository } from './doc-chunk.repo.js'
 export { RoomEvidenceRepository } from './room-evidence.repo.js'
 export { RoomWriteProposalRepository } from './room-write-proposal.repo.js'
+export { ConfigProposalRepository } from './config-proposal.repo.js'
 export { SignalRepository } from './signal.repo.js'
 export { UserRepository } from './user.repo.js'
 export { SessionRepository } from './session.repo.js'

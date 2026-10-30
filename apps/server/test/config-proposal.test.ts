@@ -1,0 +1,470 @@
+import { afterEach, describe, expect, test } from 'bun:test'
+import { rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { createRepositories, openDatabase, type OpenedDatabase, type Repositories } from '@zebby/db'
+import { createCipher } from '@zebby/model-gateway'
+import { createApp } from '../src/app.js'
+import { DEFAULT_WORKSPACE_ID, ensureBuiltinSkills, ensureDefaults } from '../src/domain.js'
+import { configApply, configGet } from '../src/tools/config.js'
+import { buildToolsBlock } from '../src/mcp/tool-catalog.js'
+import { seedAccountSession, sessionCookieHeader } from './helpers/auth.js'
+
+let opened: OpenedDatabase | null = null
+let dbPath = ''
+
+function setup(): {
+  app: ReturnType<typeof createApp>
+  repos: Repositories
+  adminCookie: string
+  memberCookie: string
+} {
+  dbPath = join(tmpdir(), `zebby-config-${randomUUID()}.db`)
+  opened = openDatabase({ path: dbPath })
+  const repos = createRepositories(opened.db)
+  repos.workspaces.create({ id: DEFAULT_WORKSPACE_ID, name: '默认工作区' })
+  const app = createApp({
+    repos,
+    cipher: createCipher(Buffer.from('k'.repeat(32))),
+    avatarsDir: join(tmpdir(), `av-${randomUUID()}`),
+  })
+  ensureDefaults(repos)
+  ensureBuiltinSkills(repos)
+  return {
+    app,
+    repos,
+    adminCookie: sessionCookieHeader(seedAccountSession(repos, 'root', 'admin')),
+    memberCookie: sessionCookieHeader(seedAccountSession(repos, 'mate', 'member')),
+  }
+}
+
+afterEach(() => {
+  opened?.close()
+  opened = null
+  if (!dbPath) return
+  for (const suffix of ['', '-wal', '-shm']) {
+    try {
+      rmSync(dbPath + suffix, { force: true })
+    } catch {
+      // Windows 句柄延迟：忽略
+    }
+  }
+})
+
+const jsonHeaders = { 'content-type': 'application/json' }
+
+async function createRoom(app: ReturnType<typeof createApp>, cookie: string): Promise<string> {
+  const res = await app.request('/api/rooms', {
+    method: 'POST',
+    headers: { cookie, ...jsonHeaders },
+    body: JSON.stringify({ title: '配置评审' }),
+  })
+  expect(res.status).toBe(201)
+  const body = (await res.json()) as { room: { id: string } }
+  return body.room.id
+}
+
+describe('全局配置提案', () => {
+  test('管理员确认后落库；非管理员 403；重复确认 409', async () => {
+    const { app, repos, adminCookie, memberCookie } = setup()
+    const room = repos.rooms.get(await createRoom(app, adminCookie))!
+
+    const proposed = configApply(repos, room, 'persona-1', 'msg-1', {
+      action: 'department.create',
+      args: { name: '研发部', sortOrder: 2 },
+    })
+    expect(proposed.isError).toBe(false)
+    const pending = repos.configProposals.listPendingByRoom(room.id)
+    expect(pending).toHaveLength(1)
+    const changes = JSON.parse(pending[0]!.changesJson) as Array<{ field: string }>
+    expect(changes.map((c) => c.field)).toContain('name')
+
+    const memberRes = await app.request(
+      `/api/rooms/${room.id}/config-proposals/${pending[0]!.id}/confirm`,
+      { method: 'POST', headers: { cookie: memberCookie } },
+    )
+    expect(memberRes.status).toBe(403)
+
+    const adminRes = await app.request(
+      `/api/rooms/${room.id}/config-proposals/${pending[0]!.id}/confirm`,
+      { method: 'POST', headers: { cookie: adminCookie } },
+    )
+    expect(adminRes.status).toBe(200)
+    const dept = repos.departments.list().find((d) => d.name === '研发部')
+    expect(dept).toBeTruthy()
+    expect(repos.configProposals.get(pending[0]!.id)?.status).toBe('confirmed')
+
+    const twice = await app.request(
+      `/api/rooms/${room.id}/config-proposals/${pending[0]!.id}/confirm`,
+      { method: 'POST', headers: { cookie: adminCookie } },
+    )
+    expect(twice.status).toBe(409)
+  })
+
+  test('取消不写入任何配置', async () => {
+    const { app, repos, adminCookie } = setup()
+    const room = repos.rooms.get(await createRoom(app, adminCookie))!
+    const before = repos.systemSettings.get('invite.defaultTtlMinutes')
+
+    const proposed = configApply(repos, room, 'persona-1', 'msg-2', {
+      action: 'system.set',
+      args: { key: 'invite.defaultTtlMinutes', value: before + 1 },
+    })
+    expect(proposed.isError).toBe(false)
+    const pending = repos.configProposals.listPendingByRoom(room.id)
+    expect(pending).toHaveLength(1)
+
+    const res = await app.request(
+      `/api/rooms/${room.id}/config-proposals/${pending[0]!.id}/cancel`,
+      { method: 'POST', headers: { cookie: adminCookie } },
+    )
+    expect(res.status).toBe(204)
+    expect(repos.systemSettings.get('invite.defaultTtlMinutes')).toBe(before)
+    expect(repos.configProposals.get(pending[0]!.id)?.status).toBe('cancelled')
+  })
+
+  test('未知动作与凭据类参数一律拒绝', async () => {
+    const { app, repos, adminCookie } = setup()
+    const room = repos.rooms.get(await createRoom(app, adminCookie))!
+
+    const unknown = configApply(repos, room, 'p', 'm1', { action: 'model.setApiKey', args: {} })
+    expect(unknown.isError).toBe(true)
+
+    // 参数 schema 严格校验：夹带 apiKey 的请求直接失败，不会进审批卡
+    const withSecret = configApply(repos, room, 'p', 'm2', {
+      action: 'model.setEnabled',
+      args: { modelConfigId: 'x', enabled: true, apiKey: 'sk-test-secret' },
+    })
+    expect(withSecret.isError).toBe(true)
+    expect(repos.configProposals.listPendingByRoom(room.id)).toHaveLength(0)
+  })
+
+  test('config.get 不返回密钥，且仅管理员回合列出配置工具', async () => {
+    const { app, repos, adminCookie } = setup()
+    const cfgRes = await app.request('/api/model-configs', {
+      method: 'POST',
+      headers: { cookie: adminCookie, ...jsonHeaders },
+      body: JSON.stringify({
+        name: '本地配置',
+        protocol: 'ollama',
+        baseUrl: 'http://127.0.0.1:9',
+        modelName: 'm',
+        apiKey: 'sk-test-secret',
+      }),
+    })
+    expect(cfgRes.status).toBeLessThan(300)
+    const personaRes = await app.request('/api/personas', {
+      method: 'POST',
+      headers: { cookie: adminCookie, ...jsonHeaders },
+      body: JSON.stringify({
+        modelConfigId: ((await cfgRes.json()) as { id: string }).id,
+        name: `点点-${randomUUID().slice(0, 6)}`,
+      }),
+    })
+    const persona = (await personaRes.json()) as { id: string }
+    const room = repos.rooms.get(await createRoom(app, adminCookie))!
+
+    const snapshot = configGet(repos, room, { section: 'models' })
+    expect(snapshot.isError).toBe(false)
+    expect(snapshot.text).not.toContain('sk-test-secret')
+
+    const personaRow = repos.personas.get(persona.id)!
+    expect(buildToolsBlock(repos, room, personaRow, {}) ?? '').not.toContain('config.get')
+    expect(buildToolsBlock(repos, room, personaRow, {}) ?? '').not.toContain(
+      'config.requestApproval',
+    )
+    expect(buildToolsBlock(repos, room, personaRow, { configAccess: true }) ?? '').toContain(
+      'config.get',
+    )
+    expect(buildToolsBlock(repos, room, personaRow, { configAccess: true }) ?? '').toContain(
+      'config.requestApproval',
+    )
+  })
+
+  test('persona.create 提议经确认后落库并自动挂载内置技能', async () => {
+    const { app, repos, adminCookie, memberCookie } = setup()
+    const modelConfigId = await createModel(app, adminCookie)
+    const room = repos.rooms.get(await createRoom(app, adminCookie))!
+    const name = `新分身-${randomUUID().slice(0, 6)}`
+
+    const proposed = configApply(repos, room, 'persona-1', 'pc-1', {
+      action: 'persona.create',
+      args: { name, modelConfigId },
+    })
+    expect(proposed.isError).toBe(false)
+    const pending = repos.configProposals.listPendingByRoom(room.id)
+    expect(pending).toHaveLength(1)
+    const changes = JSON.parse(pending[0]!.changesJson) as Array<{ field: string; after: string }>
+    expect(changes.map((c) => c.field)).toContain('name')
+
+    const memberRes = await app.request(
+      `/api/rooms/${room.id}/config-proposals/${pending[0]!.id}/confirm`,
+      { method: 'POST', headers: { cookie: memberCookie } },
+    )
+    expect(memberRes.status).toBe(403)
+
+    const adminRes = await app.request(
+      `/api/rooms/${room.id}/config-proposals/${pending[0]!.id}/confirm`,
+      { method: 'POST', headers: { cookie: adminCookie } },
+    )
+    expect(adminRes.status).toBe(200)
+
+    const created = repos.personas.list(DEFAULT_WORKSPACE_ID).find((p) => p.name === name)!
+    expect(created).toBeTruthy()
+    expect(repos.skills.listIdsForPersona(created.id).length).toBeGreaterThan(0)
+  })
+
+  test('persona.patch 改席位时冲突在提议阶段即失败', async () => {
+    const { app, repos, adminCookie } = setup()
+    const modelConfigId = await createModel(app, adminCookie)
+    const first = await createPersona(app, adminCookie, modelConfigId, '甲')
+    const second = await createPersona(app, adminCookie, modelConfigId, '乙')
+    repos.personas.update(first.id, { defaultSeatRole: 'facilitator' })
+    const room = repos.rooms.get(await createRoom(app, adminCookie))!
+
+    const conflicting = configApply(repos, room, 'persona-9', 'pp-1', {
+      action: 'persona.patch',
+      args: { personaId: second.id, defaultSeatRole: 'facilitator' },
+    })
+    expect(conflicting.isError).toBe(true)
+    expect(repos.configProposals.listPendingByRoom(room.id)).toHaveLength(0)
+  })
+
+  test('room.addPersona 确认后在席；重复入席被拒', async () => {
+    const { app, repos, adminCookie } = setup()
+    const modelConfigId = await createModel(app, adminCookie)
+    const persona = await createPersona(app, adminCookie, modelConfigId, '助手')
+    const room = repos.rooms.get(await createRoom(app, adminCookie))!
+
+    const proposed = configApply(repos, room, 'persona-1', 'ra-1', {
+      action: 'room.addPersona',
+      args: { personaId: persona.id },
+    })
+    expect(proposed.isError).toBe(false)
+    const pending = repos.configProposals.listPendingByRoom(room.id)
+    expect(pending).toHaveLength(1)
+
+    const res = await app.request(
+      `/api/rooms/${room.id}/config-proposals/${pending[0]!.id}/confirm`,
+      { method: 'POST', headers: { cookie: adminCookie } },
+    )
+    expect(res.status).toBe(200)
+    expect(repos.roomMembers.findActiveByPersona(room.id, persona.id)).toBeTruthy()
+
+    const again = configApply(repos, room, 'persona-1', 'ra-2', {
+      action: 'room.addPersona',
+      args: { personaId: persona.id },
+    })
+    expect(again.isError).toBe(true)
+  })
+
+  test('room.removePersona 移出主持人后清空职能开关', async () => {
+    const { app, repos, adminCookie } = setup()
+    const modelConfigId = await createModel(app, adminCookie)
+    const persona = await createPersona(app, adminCookie, modelConfigId, '主持')
+    const room = repos.rooms.get(await createRoom(app, adminCookie))!
+    repos.roomMembers.create({
+      roomId: room.id,
+      memberKind: 'persona',
+      personaId: persona.id,
+      userId: null,
+      displayName: persona.name,
+      seatRole: 'facilitator',
+      isTempVisitor: false,
+      online: false,
+      costOwnerKind: 'config',
+      costOwnerRef: modelConfigId,
+    })
+    repos.rooms.patch(room.id, {
+      enabledFacilitator: true,
+      facilitatorPersonaId: persona.id,
+    })
+
+    const proposed = configApply(repos, room, 'persona-1', 'rr-1', {
+      action: 'room.removePersona',
+      args: { personaId: persona.id },
+    })
+    expect(proposed.isError).toBe(false)
+    const pending = repos.configProposals.listPendingByRoom(room.id)
+    const res = await app.request(
+      `/api/rooms/${room.id}/config-proposals/${pending[0]!.id}/confirm`,
+      { method: 'POST', headers: { cookie: adminCookie } },
+    )
+    expect(res.status).toBe(200)
+    expect(repos.roomMembers.findActiveByPersona(room.id, persona.id)).toBeNull()
+    const updated = repos.rooms.get(room.id)!
+    expect(updated.facilitatorPersonaId).toBeNull()
+    expect(updated.enabledFacilitator).toBe(false)
+  })
+
+  test('skill.create + skill.bind 生效；内置技能不可改删', async () => {
+    const { app, repos, adminCookie } = setup()
+    const modelConfigId = await createModel(app, adminCookie)
+    const persona = await createPersona(app, adminCookie, modelConfigId, '写手')
+    const room = repos.rooms.get(await createRoom(app, adminCookie))!
+    const skillName = `技能-${randomUUID().slice(0, 6)}`
+
+    const created = configApply(repos, room, 'persona-1', 'sk-1', {
+      action: 'skill.create',
+      args: { name: skillName, body: '先列提纲，再写正文。' },
+    })
+    expect(created.isError).toBe(false)
+    let pending = repos.configProposals.listPendingByRoom(room.id)
+    await app.request(`/api/rooms/${room.id}/config-proposals/${pending[0]!.id}/confirm`, {
+      method: 'POST',
+      headers: { cookie: adminCookie },
+    })
+    const skill = repos.skills.list(DEFAULT_WORKSPACE_ID).find((s) => s.name === skillName)!
+    expect(skill).toBeTruthy()
+
+    const bound = configApply(repos, room, 'persona-2', 'sk-2', {
+      action: 'skill.bind',
+      args: { personaId: persona.id, skillIds: [skill.id] },
+    })
+    expect(bound.isError).toBe(false)
+    pending = repos.configProposals.listPendingByRoom(room.id)
+    const bindRes = await app.request(
+      `/api/rooms/${room.id}/config-proposals/${pending[0]!.id}/confirm`,
+      { method: 'POST', headers: { cookie: adminCookie } },
+    )
+    expect(bindRes.status).toBe(200)
+    expect(repos.skills.listIdsForPersona(persona.id)).toContain(skill.id)
+
+    const builtin = repos.skills.list(DEFAULT_WORKSPACE_ID).find((s) => s.builtin)!
+    const patchBuiltin = configApply(repos, room, 'persona-3', 'sk-3', {
+      action: 'skill.patch',
+      args: { skillId: builtin.id, name: '改名' },
+    })
+    expect(patchBuiltin.isError).toBe(true)
+  })
+
+  test('mcpServer.create 拒收 env；不带凭据可建；配额生效', async () => {
+    const { app, repos, adminCookie } = setup()
+    const room = repos.rooms.get(await createRoom(app, adminCookie))!
+
+    const withSecret = configApply(repos, room, 'persona-1', 'mc-1', {
+      action: 'mcpServer.create',
+      args: {
+        name: '泄露服务',
+        transport: 'stdio',
+        command: 'npx',
+        env: { TOKEN: 'sk-test-secret' },
+      },
+    })
+    expect(withSecret.isError).toBe(true)
+
+    const created = configApply(repos, room, 'persona-1', 'mc-2', {
+      action: 'mcpServer.create',
+      args: { name: '本地工具', transport: 'stdio', command: 'npx' },
+    })
+    expect(created.isError).toBe(false)
+    const pending = repos.configProposals.listPendingByRoom(room.id)
+    expect(pending[0]!.inputJson).not.toContain('sk-test-secret')
+    const beforeJson = pending[0]!.beforeJson
+    expect(beforeJson).not.toContain('sk-test-secret')
+    const res = await app.request(
+      `/api/rooms/${room.id}/config-proposals/${pending[0]!.id}/confirm`,
+      { method: 'POST', headers: { cookie: adminCookie } },
+    )
+    expect(res.status).toBe(200)
+    expect(repos.mcpServers.listByWorkspace(DEFAULT_WORKSPACE_ID).some((s) => s.name === '本地工具')).toBe(
+      true,
+    )
+
+    for (let i = 0; i < 20; i += 1) {
+      repos.mcpServers.create({
+        workspaceId: DEFAULT_WORKSPACE_ID,
+        name: `配额服务-${i}`,
+        nameKey: `配额服务-${i}`,
+        transport: 'stdio',
+        command: 'echo',
+        argsJson: '[]',
+        cwd: null,
+        url: null,
+        enabled: true,
+      })
+    }
+    const over = configApply(repos, room, 'persona-2', 'mc-3', {
+      action: 'mcpServer.create',
+      args: { name: '超额服务', transport: 'stdio', command: 'echo' },
+    })
+    expect(over.isError).toBe(true)
+  })
+
+  test('config.get 新区段可读且不含密钥', async () => {
+    const { app, repos, adminCookie } = setup()
+    const modelConfigId = await createModel(app, adminCookie)
+    const persona = await createPersona(app, adminCookie, modelConfigId, '可读分身')
+    const room = repos.rooms.get(await createRoom(app, adminCookie))!
+
+    for (const section of ['personas', 'rooms', 'skills', 'mcp'] as const) {
+      const snapshot = configGet(repos, room, { section })
+      expect(snapshot.isError).toBe(false)
+      expect(snapshot.text).not.toContain('sk-test-secret')
+    }
+    const detailed = configGet(repos, room, { section: 'personas', id: persona.id })
+    expect(detailed.isError).toBe(false)
+    expect(detailed.text).toContain('性格设定')
+
+    // 单数写法应被归一，不再整轮失败
+    const singular = configGet(repos, room, { section: 'persona' })
+    expect(singular.isError).toBe(false)
+    expect(singular.text).toContain('## 分身')
+  })
+
+  test('config.get 中文区段名与口语说法被归一', async () => {
+    const { app, repos, adminCookie } = setup()
+    const modelConfigId = await createModel(app, adminCookie)
+    await createPersona(app, adminCookie, modelConfigId, '中文区段分身')
+    const room = repos.rooms.get(await createRoom(app, adminCookie))!
+
+    // 实测截图里的三种失败写法：口语短语 + 中文区段名，均应可读
+    for (const [section, heading] of [
+      ['分身', '## 分身'],
+      ['房间', '## 房间'],
+      ['可提议动作清单', '## 可提议动作'],
+      ['分身配置', '## 分身'],
+      ['外部工具', '## 外部工具服务器'],
+    ] as const) {
+      const snapshot = configGet(repos, room, { section })
+      expect(snapshot.isError).toBe(false)
+      expect(snapshot.text).toContain(heading)
+    }
+  })
+})
+
+async function createModel(
+  app: ReturnType<typeof createApp>,
+  cookie: string,
+): Promise<string> {
+  const res = await app.request('/api/model-configs', {
+    method: 'POST',
+    headers: { cookie, ...jsonHeaders },
+    body: JSON.stringify({
+      name: `模型-${randomUUID().slice(0, 6)}`,
+      protocol: 'ollama',
+      baseUrl: 'http://127.0.0.1:9',
+      modelName: 'm',
+      apiKey: 'sk-test-secret',
+    }),
+  })
+  expect(res.status).toBeLessThan(300)
+  return ((await res.json()) as { id: string }).id
+}
+
+async function createPersona(
+  app: ReturnType<typeof createApp>,
+  cookie: string,
+  modelConfigId: string,
+  prefix: string,
+): Promise<{ id: string; name: string }> {
+  const name = `${prefix}-${randomUUID().slice(0, 6)}`
+  const res = await app.request('/api/personas', {
+    method: 'POST',
+    headers: { cookie, ...jsonHeaders },
+    body: JSON.stringify({ modelConfigId, name }),
+  })
+  expect(res.status).toBe(201)
+  return (await res.json()) as { id: string; name: string }
+}

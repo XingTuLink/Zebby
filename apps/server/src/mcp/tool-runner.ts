@@ -49,6 +49,10 @@ export interface ToolRunOutcome {
 export interface ToolRunContext {
   room: RoomRow
   personaId: string
+  /** 触发本轮工具调用的消息 id；配置提案按消息去重与留档 */
+  messageId?: string
+  /** 管理员发言触发时放行全局配置工具 */
+  configAccess?: boolean
 }
 
 /** 发言链路依赖的最小执行器接口（测试可注入替身） */
@@ -164,6 +168,7 @@ export class ToolRunner implements ToolExecutor {
       context !== undefined &&
       roomSettings?.toolsEnabled !== false
     const shellEnabled = roomSettings?.shell?.enabled === true && process.env.ZEBBY_SHELL !== '0'
+    const configAllowed = context?.configAccess === true
 
     return requests.map((request) => {
       const rawArguments = request.arguments ?? {}
@@ -171,7 +176,10 @@ export class ToolRunner implements ToolExecutor {
       if (isBuiltinServerName(request.server)) {
         const tool = findBuiltinTool(request.tool)
         const allowed =
-          builtinAllowed && tool !== null && (tool.availability !== 'shell' || shellEnabled)
+          builtinAllowed &&
+          tool !== null &&
+          (tool.availability !== 'shell' || shellEnabled) &&
+          (tool.availability !== 'config' || configAllowed)
         const record: ToolCallRecord = {
           callId: randomUUID(),
           serverId: 'builtin',
@@ -240,6 +248,8 @@ export class ToolRunner implements ToolExecutor {
           const result = await this.builtin.run(record.toolName, prepared[i]!.rawArguments, {
             room: context.room,
             personaId: context.personaId,
+            messageId: context.messageId,
+            configAccess: context.configAccess,
             signal,
             onOutput: (_stream, text) => {
               appendProgress(record, text)

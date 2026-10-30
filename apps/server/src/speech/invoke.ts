@@ -323,7 +323,7 @@ export class InvokeService {
     room: RoomRow,
     targets: InvokeTarget[],
     source: InvokeSource = 'human',
-    options: { mentioned?: boolean } = {},
+    options: { mentioned?: boolean; configAccess?: boolean } = {},
   ): Array<{ personaId: string; invokeId: string }> {
     const session = this.hub.manager.getOrCreate(room.id)
     if (!session || !session.isOpen()) return []
@@ -376,7 +376,7 @@ export class InvokeService {
         controller,
         triggerTs,
         false,
-        { mentioned: options.mentioned },
+        { mentioned: options.mentioned, configAccess: options.configAccess },
         this.newRunState(room, invokeId, messageIds),
       )
         .finally(() => {
@@ -422,7 +422,11 @@ export class InvokeService {
    * 分身判定静默时不发消息；预算触顶或房间中止则终止后续。
    * 返回入链人数；房间关闭/已有链在跑/预算触顶/无在席分身时返回 0。
    */
-  startChain(room: RoomRow, targets: InvokeTarget[]): number {
+  startChain(
+    room: RoomRow,
+    targets: InvokeTarget[],
+    options: { configAccess?: boolean } = {},
+  ): number {
     if (room.mode !== 'free') return 0
     const session = this.hub.manager.getOrCreate(room.id)
     if (!session || !session.isOpen()) return 0
@@ -436,7 +440,7 @@ export class InvokeService {
     const unregisterChainAbort = session.registerChainAbort(() => {
       stopped = true
     })
-    void this.runChain(room, targets, () => stopped)
+    void this.runChain(room, targets, () => stopped, options)
       .finally(() => {
         unregisterChainAbort()
         this.activeChainRooms.delete(room.id)
@@ -451,6 +455,7 @@ export class InvokeService {
     room: RoomRow,
     targets: InvokeTarget[],
     isStopped: () => boolean,
+    options: { configAccess?: boolean } = {},
   ): Promise<void> {
     for (const target of targets) {
       if (isStopped()) return
@@ -492,7 +497,7 @@ export class InvokeService {
         controller,
         triggerTs,
         true,
-        {},
+        { configAccess: options.configAccess },
         this.newRunState(room, invokeId, messageIds),
       ).finally(() => session.unregisterInvoke(invokeId))
 
@@ -868,6 +873,8 @@ export class InvokeService {
       mentioned?: boolean
       toolResultsBlock?: string | null
       toolsExhausted?: boolean
+      /** 管理员发言触发：本轮可提议修改全局配置 */
+      configAccess?: boolean
     } = {},
     runState: InvokeRunState,
     /** runTurn 已提前 emit 过 message.created（点名缓冲），跳过首次 created 广播 */
@@ -992,6 +999,7 @@ export class InvokeService {
       mentioned: invokeOptions.mentioned,
       toolResultsBlock: invokeOptions.toolResultsBlock ?? null,
       toolsExhausted: invokeOptions.toolsExhausted ?? false,
+      configAccess: invokeOptions.configAccess === true,
       retrievalVector,
       filesDir: this.filesDir,
       onEvidence: (row) => sink.emit('evidence.created', { evidence: toEvidenceDto(row) }),
@@ -1301,6 +1309,7 @@ export class InvokeService {
       mentioned?: boolean
       toolResultsBlock?: string | null
       toolsExhausted?: boolean
+      configAccess?: boolean
     },
     runState: InvokeRunState,
     requests: ToolRequest[],
@@ -1313,7 +1322,12 @@ export class InvokeService {
 
     const sink = this.hub.sinkFor(room.id)
     const round = runState.toolRound + 1
-    const toolContext = { room, personaId: target.persona.id }
+    const toolContext = {
+      room,
+      personaId: target.persona.id,
+      messageId: parentMessageId,
+      configAccess: invokeOptions.configAccess,
+    }
     const prepared = this.toolRunner.prepare(target.persona, requests, 'running', toolContext)
     const message = this.createToolMessage(
       room,
@@ -1374,6 +1388,7 @@ export class InvokeService {
         toolResultsBlock: result.injection,
         // 下一轮额度已用尽：强制收口，禁止再调工具
         toolsExhausted: runState.toolRound >= runState.maxToolRounds,
+        configAccess: invokeOptions.configAccess,
       },
       runState,
     )
@@ -1393,6 +1408,7 @@ export class InvokeService {
       mentioned?: boolean
       toolResultsBlock?: string | null
       toolsExhausted?: boolean
+      configAccess?: boolean
     },
     runState: InvokeRunState,
     usage: RunningUsage | null,

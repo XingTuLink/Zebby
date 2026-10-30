@@ -9,6 +9,7 @@ import type {
   RoomDto,
   RoomMemberDto,
   WriteProposalDto,
+  ConfigProposalDto,
 } from '@zebby/shared'
 import { useRoomChannel } from '../../lib/useRoomChannel.js'
 import type { PresenceMap, RoomNotice } from './types.js'
@@ -56,6 +57,8 @@ export function useRoomLive(
   const [evidences, setEvidences] = useState<EvidenceDto[]>([])
   /** 待真人确认的 AI 写作提案 */
   const [writeProposals, setWriteProposals] = useState<WriteProposalDto[]>([])
+  /** 待管理员确认的全局配置变更提案 */
+  const [configProposals, setConfigProposals] = useState<ConfigProposalDto[]>([])
   const [threadCounts, setThreadCounts] = useState<Record<string, number>>({})
   /** 消息 → 花/茄计数（snapshot 基线 + reaction.updated 增量） */
   const [reactions, setReactions] = useState<Record<string, ReactionCounts>>({})
@@ -370,6 +373,18 @@ export function useRoomLive(
             prev.filter((p) => p.id !== event.payload.proposalId),
           )
           break
+        case 'config.proposed':
+          setConfigProposals((prev) =>
+            prev.some((p) => p.id === event.payload.proposal.id)
+              ? prev
+              : [...prev, event.payload.proposal],
+          )
+          break
+        case 'config.resolved':
+          setConfigProposals((prev) =>
+            prev.filter((p) => p.id !== event.payload.proposalId),
+          )
+          break
         case 'reaction.updated': {
           const p = event.payload
           setReactions((prev) => ({
@@ -417,6 +432,7 @@ export function useRoomLive(
       setBoard(payload.board ?? [])
       setEvidences(payload.evidences ?? [])
       setWriteProposals(payload.writeProposals ?? [])
+      setConfigProposals(payload.configProposals ?? [])
       setReactions(payload.signals?.reactions ?? {})
       setPersonaTotals(payload.signals?.personaTotals ?? {})
       // 合并而非整体替换：已展开线程里加载的回复保留
@@ -450,6 +466,7 @@ export function useRoomLive(
     board,
     evidences,
     writeProposals,
+    configProposals,
     threadCounts,
     reactions,
     setReactions,

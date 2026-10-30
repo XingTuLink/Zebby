@@ -189,6 +189,9 @@ async function main() {
   const builtinTools = new BuiltinTools(repos, roomFilesDir, (room) => {
     hub.sinkFor(room.id).emit('workspace.updated', { roomId: room.id })
     vectorIndexer.enqueue(room.id)
+  }, (room, proposal) => {
+    // 配置提案只登记不生效：把审批卡实时推给房间
+    hub.sinkFor(room.id).emit('config.proposed', { proposal })
   })
   // CLI 执行能力探测：后台跑一次，结果注入提示词；ZEBBY_SHELL=0 时跳过
   void probeCapabilities()

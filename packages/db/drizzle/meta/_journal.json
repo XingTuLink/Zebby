@@ -169,6 +169,13 @@
       "when": 1793287165832,
       "tag": "0023_sturdy_nebula",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "6",
+      "when": 1793332059442,
+      "tag": "0024_long_terrax",
+      "breakpoints": true
     }
   ]
 }

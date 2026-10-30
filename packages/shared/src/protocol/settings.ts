@@ -6,7 +6,9 @@ const URL_MAX = 300
 const MODEL_NAME_MAX = 120
 const BIO_MAX = 500
 const CONTACT_MAX = 200
-const PERSONALITY_MAX = 4000
+export const PERSONALITY_MAX = 4000
+/** 单个工作区未归档分身数量上限（配置中心配额守卫用） */
+export const PERSONAS_MAX = 50
 const PRICE_MAX = 10_000_000
 const NUM_CTX_MAX = 131_072
 /** 工作区注入字符预算上限（模型级覆盖） */

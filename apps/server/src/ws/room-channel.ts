@@ -12,6 +12,7 @@ import { RoomSessionManager, type RoomEventSink } from '../session/room-session.
 import type { InvokeService } from '../speech/invoke.js'
 import { SESSION_COOKIE, parseCookie, resolveSession } from '../auth/session.js'
 import { canSeeRoom, roomUnlocked } from '../domain/access.js'
+import { toConfigProposalDto } from '../domain/config-center.js'
 import {
   decorateMembersWithAvatars,
   toBoardItemDto,
@@ -257,6 +258,9 @@ export class RoomHub {
           writeProposals: this.repos.roomWriteProposals
             .listPendingByRoom(roomId)
             .map(toWriteProposalDto),
+          configProposals: this.repos.configProposals
+            .listPendingByRoom(roomId)
+            .map(toConfigProposalDto),
         },
       })
     }

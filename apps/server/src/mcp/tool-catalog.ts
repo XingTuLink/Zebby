@@ -53,13 +53,18 @@ export function buildToolsBlock(
   repos: Repositories,
   room: RoomRow,
   persona: PersonaRow,
+  opts: { configAccess?: boolean } = {},
 ): string | null {
   const settings = parseRoomSettingsJson(room.settingsJson)
   if (settings.toolsEnabled === false) return null
 
   // 未开启 shell 的房间不列出 shell/fs 工具，避免挤占工具预算（行为零回归）
   const shellEnabled = settings.shell?.enabled === true && process.env.ZEBBY_SHELL !== '0'
-  const defs = BUILTIN_TOOLS.filter((def) => def.availability !== 'shell' || shellEnabled)
+  const defs = BUILTIN_TOOLS.filter(
+    (def) =>
+      (def.availability !== 'shell' || shellEnabled) &&
+      (def.availability !== 'config' || opts.configAccess === true),
+  )
   const capabilityLine = shellEnabled ? getCapabilityLine() : null
 
   const lines: string[] = []

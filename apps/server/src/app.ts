@@ -133,6 +133,7 @@ import { registerAdminRoutes } from './routes/admin.js'
 import {
   accountOnly,
   filterVisibleRooms,
+  hasPermission,
   requireAccountUser,
   requirePermission,
   requireRoomHost,
@@ -144,6 +145,7 @@ import {
   visitorRoomScope,
 } from './domain/access.js'
 import { indexRoomDoc } from './domain/doc-index.js'
+import { ConfigActionError, applyConfigProposal } from './domain/config-center.js'
 import { maxSpeechChars, pickVoice, toSpeechConnection } from './domain/voice.js'
 import {
   NotTextDocumentError,
@@ -2834,6 +2836,84 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     return c.body(null, 204)
   })
 
+  // 确认全局配置提案：全局配置属组织级，仅持 admin.settings 的账号可确认
+  app.post('/api/rooms/:id/config-proposals/:proposalId/confirm', (c) => {
+    const room = requireRoom(c.req.param('id'))
+    const admin = requireAccountUser(c)
+    if (!hasPermission(repos, admin, 'admin.settings')) {
+      throw new ResponseError(403, 'forbidden', 'auth.forbidden')
+    }
+    const proposal = repos.configProposals.get(c.req.param('proposalId'))
+    if (!proposal || proposal.roomId !== room.id) {
+      throw new ResponseError(404, 'not_found', 'error.notFound')
+    }
+    if (proposal.status !== 'pending') {
+      throw new ResponseError(409, 'config_proposal_settled', 'config.proposalSettled')
+    }
+    try {
+      const after = applyConfigProposal(
+        repos,
+        room.workspaceId,
+        proposal.action,
+        JSON.parse(proposal.inputJson),
+        room.id,
+      )
+      repos.configProposals.resolve(proposal.id, {
+        status: 'confirmed',
+        afterJson: JSON.stringify(after),
+        resolvedBy: admin.id,
+      })
+      // 分身入席/移出与房间设置变更会影响房间视图，确认后立即广播
+      manager?.broadcastMembers(room.id)
+      manager?.broadcastRoomUpdated(room.id)
+      manager?.sink(room.id).emit('config.resolved', {
+        proposalId: proposal.id,
+        status: 'confirmed',
+      })
+      return c.json({ proposalId: proposal.id, status: 'confirmed' as const })
+    } catch (err) {
+      // 目标对象已被删除/值已变化：提案置为失败，避免审批卡永久挂在房间
+      repos.configProposals.resolve(proposal.id, {
+        status: 'failed',
+        errorKey: 'config.applyFailed',
+        resolvedBy: admin.id,
+      })
+      manager?.sink(room.id).emit('config.resolved', {
+        proposalId: proposal.id,
+        status: 'failed',
+        errorKey: 'config.applyFailed',
+      })
+      throw err instanceof ConfigActionError
+        ? new ResponseError(409, 'config_apply_failed', 'config.applyFailed')
+        : err
+    }
+  })
+
+  // 取消全局配置提案：不产生任何写入
+  app.post('/api/rooms/:id/config-proposals/:proposalId/cancel', (c) => {
+    const room = requireRoom(c.req.param('id'))
+    const admin = requireAccountUser(c)
+    if (!hasPermission(repos, admin, 'admin.settings')) {
+      throw new ResponseError(403, 'forbidden', 'auth.forbidden')
+    }
+    const proposal = repos.configProposals.get(c.req.param('proposalId'))
+    if (!proposal || proposal.roomId !== room.id) {
+      throw new ResponseError(404, 'not_found', 'error.notFound')
+    }
+    if (proposal.status !== 'pending') {
+      throw new ResponseError(409, 'config_proposal_settled', 'config.proposalSettled')
+    }
+    repos.configProposals.resolve(proposal.id, {
+      status: 'cancelled',
+      resolvedBy: admin.id,
+    })
+    manager?.sink(room.id).emit('config.resolved', {
+      proposalId: proposal.id,
+      status: 'cancelled',
+    })
+    return c.body(null, 204)
+  })
+
   app.post('/api/rooms/:id/messages', async (c) => {
     const room = requireRoom(c.req.param('id'))
     if (room.status !== 'open') {
@@ -2971,16 +3051,24 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
       // - 无 @ 时自由模式按房间设置走串行接龙(round)/并行齐答(parallel)/不应答(off)；
       // - 会议模式无 @ 由主持人自动接棒，主持人可在本轮动作块里点名秘书/起草人。
       if (invoker) {
+        // 全局配置工具只对"管理员发言触发"的回合开放：访客/权限不足一律不注入
+        const actorId = actor.userId
+        const configAccess =
+          actorId !== null &&
+          (() => {
+            const user = repos.users.get(actorId)
+            return !!user && hasPermission(repos, user, 'admin.settings')
+          })()
         const mentionIds = dedupe(d.mentionPersonaIds ?? [])
         if (mentionIds.length > 0) {
           const targets = resolveInvokeTargets(room, mentionIds)
-          invoker.start(room, targets, 'human', { mentioned: true })
+          invoker.start(room, targets, 'human', { mentioned: true, configAccess })
         } else if (room.mode === 'free') {
           const mode = parseRoomSettingsJson(room.settingsJson).autoReply ?? 'round'
           const targets = invoker.eligibleTargets(room)
           if (targets.length > 0) {
-            if (mode === 'parallel') invoker.start(room, targets)
-            else if (mode === 'round') invoker.startChain(room, targets)
+            if (mode === 'parallel') invoker.start(room, targets, 'human', { configAccess })
+            else if (mode === 'round') invoker.startChain(room, targets, { configAccess })
           }
         } else {
           // 会议模式＝自主讨论：主持人开场并逐轮点名，发言完自动回到主持人；

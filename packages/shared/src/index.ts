@@ -13,6 +13,7 @@ export * from './protocol/workspace.js'
 export * from './protocol/explorer.js'
 export * from './protocol/evidence.js'
 export * from './protocol/write.js'
+export * from './protocol/config.js'
 
 export * from './protocol/functions.js'
 export * from './protocol/decision.js'

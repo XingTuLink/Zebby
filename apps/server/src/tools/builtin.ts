@@ -1,4 +1,5 @@
 import type { Repositories, RoomRow } from '@zebby/db'
+import type { ConfigProposalDto } from '@zebby/shared'
 import { builtinError, type BuiltinToolContext, type BuiltinToolResult } from './common.js'
 import { sheetList, sheetRead, sheetWrite } from './sheet.js'
 import { runJs } from './run-js.js'
@@ -7,6 +8,7 @@ import { docWrite } from './doc-write.js'
 import { pdfWrite } from './pdf-write.js'
 import { shellRun } from './shell/run.js'
 import { fsRead, fsWrite } from './fs/tools.js'
+import { configApply, configGet } from './config.js'
 
 export { ARTIFACT_DIR, builtinError } from './common.js'
 export type { BuiltinToolContext, BuiltinToolResult } from './common.js'
@@ -24,8 +26,8 @@ const BUILTIN_SERVER_ALIASES = new Set([
 export interface BuiltinToolDef {
   name: string
   description: string
-  /** always=始终列出；shell=房间开启 shell 后才列出（裁剪工具预算） */
-  availability?: 'always' | 'shell'
+  /** always=始终列出；shell=房间开启 shell 后才列出；config=管理员发言触发时才列出 */
+  availability?: 'always' | 'shell' | 'config'
   inputSchema: {
     type: 'object'
     properties: Record<string, { type: string; description?: string }>
@@ -140,6 +142,43 @@ export const BUILTIN_TOOLS: readonly BuiltinToolDef[] = [
     },
   },
   {
+    name: 'config.get',
+    availability: 'config',
+    description:
+      '读取 Zebby 配置（模型、向量化、系统、成员/部门/角色、分身、房间、技能、外部工具）；section 可省略，缺省返回全量快照与可提议动作清单；仅在管理员发言触发的回合可用',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        section: {
+          type: 'string',
+          description:
+            '读取区段：models / embedding / system / members / personas / rooms / skills / mcp / actions（中英文均可，如 分身 / 房间 / 技能 / 外部工具；单数 persona / room / skill 也可以）',
+        },
+        id: {
+          type: 'string',
+          description: '可选，单条详情的对象 id（配合 personas / rooms / skills / mcp 区段，技能返回正文）',
+        },
+      },
+    },
+  },
+  {
+    name: 'config.requestApproval',
+    availability: 'config',
+    description:
+      '生成并弹出配置审批卡（分身、房间、技能、外部工具与全局配置）：调用成功即代表卡片已推送到房间，管理员确认后才写入。想让分身改配置就直接调用本工具并传 action + args；不要只口头说"已发审批卡"。禁止提交 env/headers/口令等凭据，删除均为归档',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          description: '动作 id，如 persona.create / room.addPersona / skill.bind / mcpServer.create / system.set',
+        },
+        args: { type: 'object', description: '动作参数对象，字段见 config.get 的动作清单' },
+      },
+      required: ['action', 'args'],
+    },
+  },
+  {
     name: 'shell.run',
     availability: 'shell',
     description:
@@ -204,6 +243,8 @@ export class BuiltinTools {
     private readonly filesDir: string,
     /** 产物落盘后的回调：广播 workspace.updated、触发向量索引 */
     private readonly onArtifact?: (room: RoomRow) => void,
+    /** 配置提案登记后的回调：广播审批卡 */
+    private readonly onConfigProposed?: (room: RoomRow, proposal: ConfigProposalDto) => void,
   ) {}
 
   async run(
@@ -234,6 +275,23 @@ export class BuiltinTools {
           return fsRead(this.filesDir, context, args)
         case 'fs.write':
           return await fsWrite(this.repos, this.filesDir, context, args, artifact)
+        case 'config.get':
+          if (!context.configAccess) {
+            return builtinError('未获授权：全局配置工具仅对管理员发言触发的回合开放')
+          }
+          return configGet(this.repos, context.room, args)
+        case 'config.requestApproval':
+          if (!context.configAccess || !context.messageId) {
+            return builtinError('未获授权：全局配置工具仅对管理员发言触发的回合开放')
+          }
+          return configApply(
+            this.repos,
+            context.room,
+            context.personaId,
+            context.messageId,
+            args,
+            this.onConfigProposed,
+          )
         default:
           return builtinError(`未知的内置工具 ${tool}`)
       }

@@ -455,6 +455,16 @@ export const api = {
     request<void>(`/api/rooms/${roomId}/write-proposals/${proposalId}/cancel`, {
       method: 'POST',
     }),
+  /** 确认全局配置提案：仅持 admin.settings 的账号，确认后才真正写入 */
+  confirmConfigProposal: (roomId: string, proposalId: string) =>
+    request<{ proposalId: string; status: 'confirmed' }>(
+      `/api/rooms/${roomId}/config-proposals/${proposalId}/confirm`,
+      { method: 'POST' },
+    ),
+  cancelConfigProposal: (roomId: string, proposalId: string) =>
+    request<void>(`/api/rooms/${roomId}/config-proposals/${proposalId}/cancel`, {
+      method: 'POST',
+    }),
   /** 取工作区文档原文：接口返回纯文本而非 JSON 信封 */
   getRoomDocRaw: async (roomId: string, docId: string): Promise<string> => {
     const res = await fetch(`/api/rooms/${roomId}/docs/${docId}/raw`)
