@@ -12,7 +12,7 @@ import {
   type Repositories,
 } from '@zebby/db'
 import { createApp } from '../src/app.js'
-import { ensureDefaults } from '../src/domain.js'
+import { ensureDefaults, DEFAULT_WORKSPACE_ID } from '../src/domain.js'
 import { RoomHub } from '../src/ws/room-channel.js'
 import { InvokeService } from '../src/speech/invoke.js'
 import type {
@@ -152,6 +152,8 @@ async function setup(
   replies: string[],
   options: FakeOptions = {},
   mode: 'meeting' | 'free' = 'meeting',
+  /** 原生 function calling 用例注入自定义模型端 */
+  fetchImpl?: FetchLike,
 ): Promise<Harness> {
   dbPath = join(tmpdir(), `zebby-mcp-invoke-${randomUUID()}.db`)
   opened = openDatabase({ path: dbPath })
@@ -164,7 +166,7 @@ async function setup(
     repos,
     cipher,
     hub,
-    sequencedFetch(replies, captured),
+    fetchImpl ?? sequencedFetch(replies, captured),
     undefined,
     undefined,
     undefined,
@@ -475,5 +477,97 @@ describe('工具调用多轮链路', () => {
     expect(h.captured).toHaveLength(3)
     expect(h.captured[2]).toContain('外部工具结果')
     expect(h.captured[2]).toContain('工具调用已结束')
+  }, 10000)
+
+  test('原生 function calling：首轮调用工具，续答按 callId 回填 assistant + tool 消息', async () => {
+    // 首轮：正文 + 原生 tool_calls；第二轮：基于结果作答
+    const nativeCaptured: string[] = []
+    const nativeFetch = (): FetchLike => {
+      let calls = 0
+      return (_input, init) => {
+        nativeCaptured.push(String(init?.body ?? ''))
+        calls += 1
+        const frames =
+          calls === 1
+            ? [
+                { choices: [{ index: 0, delta: { content: '我查一下。' } }] },
+                {
+                  choices: [
+                    {
+                      index: 0,
+                      delta: {
+                        tool_calls: [
+                          {
+                            index: 0,
+                            id: 'call_native_1',
+                            function: {
+                              name: 'mcp_1_search',
+                              arguments: '{"query":"Zebby 是什么"}',
+                            },
+                          },
+                        ],
+                      },
+                    },
+                  ],
+                },
+                { choices: [], usage: { prompt_tokens: 10, completion_tokens: 5 } },
+              ]
+            : [
+                { choices: [{ index: 0, delta: { content: '查到了，Zebby 是一个多模型讨论室。' } }] },
+                { choices: [], usage: { prompt_tokens: 12, completion_tokens: 6 } },
+              ]
+        const body =
+          frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join('') + 'data: [DONE]\n\n'
+        return Promise.resolve(
+          new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+        )
+      }
+    }
+
+    const h = await setup([], {}, 'meeting', nativeFetch())
+    // 原生工具声明来自绑定：登记一台 MCP 服务器并绑定 search
+    const server = h.repos.mcpServers.create({
+      workspaceId: DEFAULT_WORKSPACE_ID,
+      name: '搜索服务器',
+      nameKey: '搜索服务器',
+      transport: 'stdio',
+      command: 'bun',
+      argsJson: '[]',
+    })
+    h.repos.mcpServers.replaceTools(server.id, [
+      {
+        name: 'search',
+        description: '联网搜索',
+        inputSchemaJson: JSON.stringify({
+          type: 'object',
+          properties: { query: { type: 'string' } },
+          required: ['query'],
+        }),
+      },
+    ])
+    h.repos.mcpServers.setBindings(h.personaId, [{ serverId: server.id, toolName: 'search' }])
+    await postHuman(h.app, h.roomId, h.personaId)
+
+    const timeline = await waitFor<TimelineMessage[]>(async () => {
+      const messages = await listMessages(h.app, h.roomId)
+      const personaMessages = messages.filter((m) => m.type !== 'tool' && m.senderKind === 'persona')
+      return personaMessages.length >= 2 && messages.every((m) => m.status !== 'streaming')
+        ? messages
+        : null
+    })
+
+    expect(h.executor.executeCalls).toBe(1)
+    // 人类消息 + 首轮正文 + 工具记录 + 续答正文
+    expect(timeline.map((m) => m.type)).toEqual(['text', 'text', 'tool', 'text'])
+    // 请求体带原生工具声明，函数名走 ASCII 序号名
+    expect(nativeCaptured[0]).toContain('"tools"')
+    expect(nativeCaptured[0]).toContain('"mcp_1_search"')
+    // 续答轮按协议回填：assistant 带 tool_calls，结果用 role:tool + call_id 对齐
+    expect(nativeCaptured[1]).toContain('"tool_calls"')
+    expect(nativeCaptured[1]).toContain('"call_native_1"')
+    expect(nativeCaptured[1]).toContain('"role":"tool"')
+    expect(nativeCaptured[1]).toContain('Zebby 是一个多模型讨论室')
+    // 同一轮正文不会因为回填出现两次
+    expect((nativeCaptured[1] ?? '').match(/我查一下。/g) ?? []).toHaveLength(1)
   }, 10000)
 })

@@ -69,12 +69,84 @@ describe('OpenAI 兼容适配：正常路径', () => {
     expect(observed.value?.body.stream).toBe(true)
     expect(observed.value?.body.stream_options.include_usage).toBe(true)
     expect(observed.value?.body.model).toBe('gpt-test')
+    // 未传 tools 时请求体不出现这个字段，保持老行为
+    expect(observed.value?.body.tools).toBeUndefined()
     expect(events).toEqual([
       { type: 'chunk', text: '你' },
       { type: 'chunk', text: '好' },
       { type: 'usage', tokensIn: 11, tokensOut: 7, cachedIn: 3, estimated: false },
       { type: 'done' },
     ])
+  })
+
+  test('原生工具调用：请求体带 tools，分包 tool_calls 合并成一次完整调用', async () => {
+    let bodySeen: any = null
+    const fx = track(async (req) => {
+      bodySeen = await req.json()
+      const body =
+        sseFrame({
+          choices: [
+            {
+              index: 0,
+              delta: {
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: 'call_abc',
+                    function: { name: 'web_search', arguments: '{"q":' },
+                  },
+                ],
+              },
+            },
+          ],
+        }) +
+        sseFrame({
+          choices: [
+            {
+              index: 0,
+              delta: { tool_calls: [{ index: 0, function: { arguments: '"zebby"}' } }] },
+            },
+          ],
+        }) +
+        'data: [DONE]\n\n'
+      return new Response(body, { headers: SSE_HEADERS })
+    })
+    const prov = new OpenAICompatibleProvider({ baseUrl: fx.url, modelName: 'm' })
+    const events = await collect(
+      prov.streamChat(
+        {
+          ...REQ,
+          tools: [
+            {
+              name: 'web_search',
+              description: '联网搜索',
+              parameters: {
+                type: 'object',
+                properties: { q: { type: 'string' } },
+                required: ['q'],
+              },
+            },
+          ],
+        },
+        new AbortController().signal,
+      ),
+    )
+
+    expect(bodySeen.tools).toEqual([
+      {
+        type: 'function',
+        function: {
+          name: 'web_search',
+          description: '联网搜索',
+          parameters: { type: 'object', properties: { q: { type: 'string' } }, required: ['q'] },
+        },
+      },
+    ])
+    expect(events.find((e) => e.type === 'tool-call')).toEqual({
+      type: 'tool-call',
+      call: { id: 'call_abc', name: 'web_search', arguments: '{"q":"zebby"}' },
+    })
+    expect(events.at(-1)).toEqual({ type: 'done', finishReason: 'tool-calls' })
   })
 
   test('reasoning_content / reasoning 思考增量 → reasoning 事件', async () => {
@@ -255,5 +327,49 @@ describe('OpenAI 兼容适配：错误归一化', () => {
     const err = await collect(prov.streamChat(REQ, ac.signal)).then(() => null, (e) => e)
     expect(err.errorKey).toBe('model.aborted')
     expect(called).toBe(false)
+  })
+
+  test('原生回填：assistant(tool_calls) 与 role:tool 按 callId 对齐', async () => {
+    let bodySeen: any = null
+    const fx = track(async (req) => {
+      bodySeen = await req.json()
+      return new Response(sseFrame(openaiChunk('好')) + 'data: [DONE]\n\n', {
+        headers: SSE_HEADERS,
+      })
+    })
+    const prov = new OpenAICompatibleProvider({ baseUrl: fx.url, modelName: 'm' })
+    await collect(
+      prov.streamChat(
+        {
+          ...REQ,
+          messages: [
+            { role: 'user', content: '查一下' },
+            {
+              role: 'assistant',
+              content: '我查一下。',
+              toolCalls: [{ id: 'call_1', name: 'web_search', arguments: '{"q":"zebby"}' }],
+            },
+            { role: 'tool', content: '结果正文', toolCallId: 'call_1', toolName: 'web_search' },
+          ],
+        },
+        new AbortController().signal,
+      ),
+    )
+    expect(bodySeen.messages[1]).toEqual({
+      role: 'assistant',
+      content: '我查一下。',
+      tool_calls: [
+        {
+          id: 'call_1',
+          type: 'function',
+          function: { name: 'web_search', arguments: '{"q":"zebby"}' },
+        },
+      ],
+    })
+    expect(bodySeen.messages[2]).toEqual({
+      role: 'tool',
+      tool_call_id: 'call_1',
+      content: '结果正文',
+    })
   })
 })

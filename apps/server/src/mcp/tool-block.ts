@@ -23,6 +23,10 @@ export interface ToolRequest {
   server: string
   tool: string
   arguments: Record<string, unknown>
+  /** 原生 function calling 的调用 id；文本围栏路径没有这个字段 */
+  id?: string
+  /** 原生调用的函数名（回填 assistant 消息时必须原样带回） */
+  nativeName?: string
 }
 
 export interface ToolBlockExtraction {

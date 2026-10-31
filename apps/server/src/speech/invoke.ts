@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import type { ToolCallSpec } from '@zebby/core'
 import { CHAIN_SILENCE_VARIANTS } from '@zebby/prompts'
 import type { ArtifactRef, ToolCallRecord } from '@zebby/shared'
 import type {
@@ -19,7 +20,12 @@ import {
 } from '@zebby/model-gateway'
 import { parseRoomSettingsJson, toEvidenceDto, toMessageDto } from '../serializers.js'
 import type { RoomHub } from '../ws/room-channel.js'
-import { buildPersonaContext, payloadText, type TaskContextOptions } from './context.js'
+import {
+  buildPersonaContext,
+  payloadText,
+  type NativeToolExchange,
+  type TaskContextOptions,
+} from './context.js'
 import { MeetingActionService, type AutoWriteWiring } from './meeting-actions.js'
 import type { SummaryService } from './summarize.js'
 import { RoundCloseTagger } from './close-tag.js'
@@ -32,13 +38,14 @@ import {
 } from './budget-guard.js'
 import type { DraftService } from './decision.js'
 import type { EmbeddingService } from '../domain/embedding.js'
-import { MAX_TOOL_ROUNDS, type ToolExecutor } from '../mcp/tool-runner.js'
+import { MAX_TOOL_ROUNDS, failureText, type ToolExecutor } from '../mcp/tool-runner.js'
 import {
   TOOL_REQUESTS_PER_ROUND,
   extractToolRequests,
   type ToolBlockExtraction,
   type ToolRequest,
 } from '../mcp/tool-block.js'
+import { buildNativeTools, resolveNativeToolCalls } from '../mcp/native-tools.js'
 
 /** 半截正文落盘节流间隔：断线重连最多看到 250ms 前的内容 */
 const PERSIST_INTERVAL_MS = 250
@@ -83,6 +90,8 @@ interface InvokeRunState {
   hadFacBlock: boolean
   /** 本次受理中最近一条真正上墙的消息；静默轮的工具记录挂到它上面，避免单独成泡 */
   lastVisibleMessageId: string | null
+  /** 上一轮原生工具交换：下一轮按协议回填，消费一次即清空 */
+  nativeExchange: NativeToolExchange | null
 }
 
 /** 触发来源：人工批次计轮；主持人点名产生的批次不计轮 */
@@ -1217,6 +1226,7 @@ export class InvokeService {
       finalText: '',
       hadFacBlock: false,
       lastVisibleMessageId: null,
+      nativeExchange: null,
     }
   }
 
@@ -1375,6 +1385,18 @@ export class InvokeService {
       this.fetchImpl ? { fetchImpl: this.fetchImpl } : {},
     )
 
+    // 原生工具声明：汇总轮/审阅轮不提供工具；额度用尽后也不再发，避免模型继续请求
+    const nativeTools =
+      !silent && !invokeOptions.summaryBlock
+        ? buildNativeTools(this.repos, room, target.persona, {
+            configAccess: invokeOptions.configAccess === true,
+          })
+        : null
+    const nativeToolsActive = nativeTools !== null && invokeOptions.toolsExhausted !== true
+    // 上一轮的原生交换只服务于紧接着的续答轮，读完即清空
+    const nativeExchange = runState.nativeExchange
+    runState.nativeExchange = null
+
     // 每个分身独立构建上下文数组（物理隔离）；会议模式附带当前发言顺序
     const currentSpeakOrder = this.hub.manager.get(room.id)?.currentSpeakOrder() ?? []
     const retrievalVector = (await this.embedding?.queryForRoom(room, triggerTs)) ?? null
@@ -1391,6 +1413,7 @@ export class InvokeService {
       callOnTask: invokeOptions.callOnTask ?? null,
       summaryBlock: invokeOptions.summaryBlock ?? null,
       parallelPeers: invokeOptions.parallelPeers,
+      nativeToolExchange: nativeExchange,
       onEvidence: (row) => sink.emit('evidence.created', { evidence: toEvidenceDto(row) }),
     })
 
@@ -1416,6 +1439,8 @@ export class InvokeService {
     let reasoning = ''
     let lastPersist = 0
     let usage: RunningUsage | null = null
+    /** 本轮原生工具调用：整轮结束后统一映射成宿主请求 */
+    const nativeCalls: ToolCallSpec[] = []
 
     /**
      * 预算中止时的补账：半截发言已被上游计费，必须落进房间已用量，
@@ -1434,7 +1459,11 @@ export class InvokeService {
 
     try {
       for await (const ev of provider.streamChat(
-        { model: target.config.modelName, messages: chatMessages },
+        {
+          model: target.config.modelName,
+          messages: chatMessages,
+          ...(nativeToolsActive && nativeTools ? { tools: nativeTools.definitions } : {}),
+        },
         controller.signal,
       )) {
         if (ev.type === 'chunk') {
@@ -1464,6 +1493,8 @@ export class InvokeService {
           }
         } else if (ev.type === 'usage') {
           usage = { tokensIn: ev.tokensIn, tokensOut: ev.tokensOut, estimated: ev.estimated }
+        } else if (ev.type === 'tool-call') {
+          nativeCalls.push(ev.call)
         } else if (ev.type === 'error') {
           throw new StreamFrameError(ev.errorKey)
         }
@@ -1501,11 +1532,21 @@ export class InvokeService {
     // 终态：先从正文末尾剥离工具请求，再处理会议职能动作块与引用块，顺序互不影响
     const toolExtraction = extractToolRequests(text, runState.maxToolCalls)
     let finalizedText = toolExtraction.text
+    // 双路互斥：本轮拿到原生调用就以原生为准，围栏块只剥正文、不再执行；
+    // 端点或模型不支持原生 FC 时，围栏路径保持原样兜底
+    const nativeResolution =
+      nativeTools && nativeCalls.length > 0
+        ? resolveNativeToolCalls(nativeTools, nativeCalls, runState.maxToolCalls)
+        : null
+    const requests =
+      nativeResolution && nativeResolution.requests.length > 0
+        ? nativeResolution.requests
+        : toolExtraction.requests
     // 工具块没有执行时必须给出可见说明：被输出上限截断、写在正文中间、
     // JSON 不合规、超过单轮上限都会让请求静默失效。以前只剥块不留话，
     // 界面表现为"它说了要做，然后没有然后"
     // 汇总轮与审阅轮本来就不受理工具，这里不再补说明，避免把记录混进汇总正文
-    if (!silent && !invokeOptions.summaryBlock && toolExtraction.requests.length === 0) {
+    if (!silent && !invokeOptions.summaryBlock && requests.length === 0) {
       const note = describeUnexecutedToolBlocks(toolExtraction)
       if (note) {
         finalizedText =
@@ -1555,7 +1596,7 @@ export class InvokeService {
         const keep = keepDisplayed()
         if (keep === null) {
           // 正文全被工具块占满：隐藏本条但工具照常执行，由结果驱动续答
-          if (toolExtraction.requests.length > 0) {
+          if (requests.length > 0) {
             return this.continueToolsWithoutProse(
               room,
               target,
@@ -1565,7 +1606,8 @@ export class InvokeService {
               invokeOptions,
               runState,
               usage,
-              toolExtraction.requests,
+              requests,
+              text,
             )
           }
           return this.settleSilence(room, messageId, target, usage)
@@ -1586,7 +1628,7 @@ export class InvokeService {
           const keep = keepDisplayed()
           if (keep === null) {
             // 正文全被工具块占满：隐藏本条但工具照常执行，由结果驱动续答
-            if (toolExtraction.requests.length > 0) {
+            if (requests.length > 0) {
               return this.continueToolsWithoutProse(
                 room,
                 target,
@@ -1596,7 +1638,8 @@ export class InvokeService {
                 invokeOptions,
                 runState,
                 usage,
-                toolExtraction.requests,
+                requests,
+                text,
               )
             }
             return this.settleSilence(room, messageId, target, usage)
@@ -1621,7 +1664,7 @@ export class InvokeService {
       finalizedText = displayedText
     }
     // 流式期可能已露出围栏开头（裸 ``` 或 ```z…）：本轮有工具请求时终审去掉残片
-    if (toolExtraction.requests.length > 0) {
+    if (requests.length > 0) {
       finalizedText = cutToolFence(finalizedText).trimEnd()
     }
     const { text: canonicalText, refs } = this.resolveRefs(room.id, finalizedText)
@@ -1721,13 +1764,24 @@ export class InvokeService {
     if (settledHit) {
       this.reportBudgetHit(room.id, settled, settledHit, 'final_settle')
       // 预算已触顶：工具不执行，只落一条 skipped 记录供追溯
-      if (toolExtraction.requests.length > 0) {
-        this.recordSkippedTools(room, target, runState.lastVisibleMessageId ?? messageId, runState, toolExtraction.requests)
+      if (requests.length > 0) {
+        this.recordSkippedTools(room, target, runState.lastVisibleMessageId ?? messageId, runState, requests)
       }
       return 'spoken'
     }
     // 第一轮正文已上墙后再执行工具，结果作为不可信资料驱动续答
-    return this.continueWithTools(room, target, messageId, controller, autoChain, invokeOptions, runState, toolExtraction.requests)
+    return this.continueWithTools(
+      room,
+      target,
+      messageId,
+      controller,
+      autoChain,
+      invokeOptions,
+      runState,
+      requests,
+      finalizedText,
+      messageId,
+    )
   }
 
   /**
@@ -1754,6 +1808,10 @@ export class InvokeService {
     },
     runState: InvokeRunState,
     requests: ToolRequest[],
+    /** 发起调用的那一轮正文：原生回填时作为 assistant 消息内容 */
+    assistantText: string,
+    /** 发起调用的那一轮消息 id：回填时替代历史窗口里的同一条消息 */
+    assistantMessageId: string,
   ): Promise<RunOutcome> {
     if (invokeOptions.silent) return 'spoken'
     if (!this.toolRunner || requests.length === 0) return 'spoken'
@@ -1809,6 +1867,28 @@ export class InvokeService {
     if (finished) sink.emit('message.updated', { message: toMessageDto(finished) })
 
     runState.toolRound = round
+    // 原生路径：把这一轮交换存给续答轮，按协议回填 assistant(tool_calls) + tool 结果。
+    // 文本围栏路径的请求没有 id，不走原生回填，继续用 system 资料块注入。
+    if (requests.every((request, index) => request.id && result.records[index])) {
+      runState.nativeExchange = {
+        assistantMessageId,
+        assistantText,
+        calls: requests.map((request) => ({
+          id: request.id!,
+          // 回填必须用模型当初调用的函数名，不能用还原后的宿主工具名
+          name: request.nativeName ?? request.tool,
+          arguments: JSON.stringify(request.arguments),
+        })),
+        results: requests.map((request, index) => {
+          const record = result.records[index]!
+          return {
+            callId: request.id!,
+            name: request.nativeName ?? request.tool,
+            text: record.status === 'ok' ? (record.resultText ?? '') : failureText(record),
+          }
+        }),
+      }
+    }
     if (controller.signal.aborted) return 'spoken'
     if (!result.injection) return 'spoken'
 
@@ -1863,6 +1943,8 @@ export class InvokeService {
     runState: InvokeRunState,
     usage: RunningUsage | null,
     requests: ToolRequest[],
+    /** 本轮原始输出：原生回填时作为 assistant 消息内容（可能为空） */
+    assistantText: string,
   ): Promise<RunOutcome> {
     this.settleSilence(room, messageId, target, usage)
     const settled = readBudget(this.repos, room)
@@ -1883,6 +1965,8 @@ export class InvokeService {
       invokeOptions,
       runState,
       requests,
+      assistantText,
+      messageId,
     )
   }
 

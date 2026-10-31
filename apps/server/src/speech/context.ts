@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import type { ChatMessage, ContentPart } from '@zebby/core'
+import type { ChatMessage, ContentPart, ToolCallSpec } from '@zebby/core'
 import { parseSkillRequires } from '@zebby/shared'
 import { IMAGE_MAX_BYTES } from '@zebby/shared'
 import type { TaskOutputSpec } from '@zebby/shared'
@@ -528,6 +528,31 @@ export interface BuildContextOptions {
   summaryBlock?: string | null
   /** 自由模式并行批次：同批同时在答的分身数量（含自己），用于注入分工提示 */
   parallelPeers?: number
+  /** 原生 function calling 的上一轮交换：按协议回填 assistant(tool_calls) + tool 结果 */
+  nativeToolExchange?: NativeToolExchange | null
+}
+
+/** 原生工具调用的一轮交换：assistant 发起调用，宿主执行后按 callId 回填结果 */
+export interface NativeToolExchange {
+  /** 发起调用的那一轮消息 id：历史窗口里用它替代原先的纯文本 assistant 消息 */
+  assistantMessageId: string
+  assistantText: string
+  calls: ToolCallSpec[]
+  results: Array<{ callId: string; name: string; text: string }>
+}
+
+/** 把一轮原生交换拼成协议消息：assistant 带 toolCalls，随后每个结果一条 role:'tool' */
+function nativeExchangeMessages(exchange?: NativeToolExchange | null): ChatMessage[] {
+  if (!exchange || exchange.calls.length === 0) return []
+  return [
+    { role: 'assistant', content: exchange.assistantText, toolCalls: exchange.calls },
+    ...exchange.results.map((result) => ({
+      role: 'tool' as const,
+      toolCallId: result.callId,
+      toolName: result.name,
+      content: result.text,
+    })),
+  ]
 }
 
 /** @ 点名硬指令：任何模式下被点到都必须正面回应真人 */
@@ -682,6 +707,8 @@ export function buildPersonaContext(
           (m.senderKind === 'human' || m.senderKind === 'persona'),
       )
       .filter((m) => isContentful(m, speakerNames))
+      // 原生交换里会用带 toolCalls 的 assistant 消息替代这一轮，避免同一条正文出现两次
+      .filter((m) => m.id !== opts.nativeToolExchange?.assistantMessageId)
     const keepCounts = assignKeepImages(filteredHistory)
     const window = filteredHistory.map((m, i) =>
       historyMessage(repos, room.id, m, persona, false, keepCounts[i] ?? 0),
@@ -697,7 +724,11 @@ export function buildPersonaContext(
     ]
       .filter(Boolean)
       .join('\n\n')
-    return [{ role: 'system', content: system }, ...window]
+    return [
+      { role: 'system', content: system },
+      ...window,
+      ...nativeExchangeMessages(opts.nativeToolExchange),
+    ]
   }
 
   // 会议轨：固定的技术方案评审场景，分区组装
@@ -816,6 +847,8 @@ export function buildPersonaContext(
         (m.senderKind === 'human' || m.senderKind === 'persona'),
     )
     .filter((m) => isContentful(m, speakerNames))
+    // 原生交换里会用带 toolCalls 的 assistant 消息替代这一轮，避免同一条正文出现两次
+    .filter((m) => m.id !== opts.nativeToolExchange?.assistantMessageId)
   const keepCounts = assignKeepImages(windowRows)
   const window = windowRows.map((m, i) =>
     historyMessage(repos, room.id, m, persona, true, keepCounts[i] ?? 0),
@@ -823,6 +856,7 @@ export function buildPersonaContext(
 
   blocks.push({ role: 'system', content: '【最近讨论原文】（真人发言为逐字原话）' })
   blocks.push(...window)
+  blocks.push(...nativeExchangeMessages(opts.nativeToolExchange))
   return blocks
 }
 

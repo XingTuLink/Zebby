@@ -1,4 +1,9 @@
-import type { ModelProvider, NormalizedChatRequest, StreamEvent } from '@zebby/core'
+import type {
+  ChatMessage,
+  ModelProvider,
+  NormalizedChatRequest,
+  StreamEvent,
+} from '@zebby/core'
 import {
   GatewayError,
   isRetriableErrorKey,
@@ -32,6 +37,13 @@ interface OpenAIUsage {
   prompt_tokens?: number
   completion_tokens?: number
   prompt_tokens_details?: { cached_tokens?: number }
+}
+
+/** 流式工具调用分片：index 用于把同一调用的参数增量合并起来 */
+interface OpenAIStreamToolCall {
+  index?: number
+  id?: string
+  function?: { name?: string; arguments?: string }
 }
 
 /**
@@ -69,12 +81,25 @@ export class OpenAICompatibleProvider implements ModelProvider {
     }
     const body = JSON.stringify({
       model: this.opts.modelName,
-      messages: req.messages,
+      messages: req.messages.map(toOpenAIMessage),
       temperature: req.temperature,
       max_tokens: req.maxTokens,
       stream: true,
       // 主流兼容端点（OpenAI/DeepSeek/通义等）支持；不支持的端点会忽略未知字段
       stream_options: { include_usage: true },
+      // 工具声明为空时不写这个字段，保持与未接入原生 FC 前的请求体一致
+      ...(req.tools && req.tools.length > 0
+        ? {
+            tools: req.tools.map((tool) => ({
+              type: 'function',
+              function: {
+                name: tool.name,
+                description: tool.description,
+                parameters: tool.parameters,
+              },
+            })),
+          }
+        : {}),
     })
 
     // 连接建立阶段允许对连接级失败重试；一旦收到响应头即不再重试
@@ -92,6 +117,7 @@ export class OpenAICompatibleProvider implements ModelProvider {
     const hub = createAbortHub(signal)
     let outputText = ''
     let sawUsage = false
+    const pendingToolCalls = new Map<number, { id: string; name: string; args: string }>()
     try {
       hub.armIdle(this.idleTimeoutMs)
       for await (const payload of parseSseEvents(res.body, hub.signal)) {
@@ -103,8 +129,14 @@ export class OpenAICompatibleProvider implements ModelProvider {
           yield { type: 'error', errorKey: mapVendorCode(String(evt.error.code ?? '')) }
           return
         }
-        const deltaObj: { content?: string; reasoning?: string; reasoning_content?: string } | undefined =
-          evt.choices?.[0]?.delta
+        const deltaObj:
+          | {
+              content?: string
+              reasoning?: string
+              reasoning_content?: string
+              tool_calls?: OpenAIStreamToolCall[]
+            }
+          | undefined = evt.choices?.[0]?.delta
         // 推理模型思考增量：DeepSeek 系用 reasoning_content，新规范用 reasoning
         const thought = deltaObj?.reasoning_content ?? deltaObj?.reasoning
         if (thought) {
@@ -114,6 +146,15 @@ export class OpenAICompatibleProvider implements ModelProvider {
         if (delta) {
           outputText += delta
           yield { type: 'chunk', text: delta }
+        }
+        // 原生工具调用：同名调用的 id 与参数会拆成多帧，按 index 累加后再收口
+        for (const item of deltaObj?.tool_calls ?? []) {
+          const index = typeof item.index === 'number' ? item.index : 0
+          const entry = pendingToolCalls.get(index) ?? { id: '', name: '', args: '' }
+          if (item.id) entry.id = item.id
+          if (typeof item.function?.name === 'string') entry.name = item.function.name
+          if (typeof item.function?.arguments === 'string') entry.args += item.function.arguments
+          pendingToolCalls.set(index, entry)
         }
         const usage = evt.usage as OpenAIUsage | undefined
         if (usage && typeof usage.prompt_tokens === 'number') {
@@ -143,6 +184,17 @@ export class OpenAICompatibleProvider implements ModelProvider {
       hub.clear()
     }
 
+    // 工具调用在整轮结束后一次性下发；只给了 name 的半成品不认为是有效调用
+    let sawToolCalls = false
+    for (const [index, call] of pendingToolCalls) {
+      if (!call.name) continue
+      sawToolCalls = true
+      yield {
+        type: 'tool-call',
+        call: { id: call.id || `call_${index}`, name: call.name, arguments: call.args },
+      }
+    }
+
     // 端点未回 usage（include_usage 不被支持）时本地估算兜底
     if (!sawUsage) {
       yield {
@@ -152,7 +204,7 @@ export class OpenAICompatibleProvider implements ModelProvider {
         estimated: true,
       }
     }
-    yield { type: 'done' }
+    yield sawToolCalls ? { type: 'done', finishReason: 'tool-calls' } : { type: 'done' }
   }
 
   /** 连接建立：仅对连接级失败（网络/超时）重试，共 maxRetries+1 次机会 */
@@ -185,6 +237,33 @@ export class OpenAICompatibleProvider implements ModelProvider {
     }
     throw lastError ?? new GatewayError('model.network_error', '网络连接失败')
   }
+}
+
+/**
+ * 内部 ChatMessage → OpenAI messages。
+ * assistant 的工具调用必须用 tool_calls 字段带回，结果用 role:'tool' + tool_call_id 对齐，
+ * 否则端点会判定"tool 消息缺少前置调用"而直接 400。
+ */
+function toOpenAIMessage(message: ChatMessage): Record<string, unknown> {
+  if (message.role === 'assistant' && message.toolCalls?.length) {
+    return {
+      role: 'assistant',
+      content: message.content,
+      tool_calls: message.toolCalls.map((call) => ({
+        id: call.id,
+        type: 'function',
+        function: { name: call.name, arguments: call.arguments },
+      })),
+    }
+  }
+  if (message.role === 'tool') {
+    return {
+      role: 'tool',
+      tool_call_id: message.toolCallId ?? '',
+      content: typeof message.content === 'string' ? message.content : '',
+    }
+  }
+  return { role: message.role, content: message.content }
 }
 
 function parseJsonFrame(payload: string): any {

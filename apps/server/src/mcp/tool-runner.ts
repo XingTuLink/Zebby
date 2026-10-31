@@ -97,7 +97,7 @@ function summarize(text: string): string {
   return flat.length > SUMMARY_MAX ? `${flat.slice(0, SUMMARY_MAX)}…` : flat
 }
 
-function failureText(record: ToolCallRecord): string {
+export function failureText(record: ToolCallRecord): string {
   if (record.status === 'denied') {
     return record.serverId === 'builtin'
       ? '（未获授权：房间已关闭工具能力，未执行）'
@@ -204,7 +204,7 @@ export class ToolRunner implements ToolExecutor {
           (tool.availability !== 'shell' || shellEnabled) &&
           (tool.availability !== 'config' || configAllowed)
         const record: ToolCallRecord = {
-          callId: randomUUID(),
+          callId: request.id ?? randomUUID(),
           serverId: 'builtin',
           serverName: BUILTIN_SERVER_NAME,
           toolName: request.tool,
@@ -226,7 +226,7 @@ export class ToolRunner implements ToolExecutor {
         server.enabled &&
         bindings.has(`${server.id}\u0000${request.tool}`)
       const record: ToolCallRecord = {
-        callId: randomUUID(),
+        callId: request.id ?? randomUUID(),
         serverId: server?.id ?? '',
         serverName: server?.name ?? request.server,
         toolName: request.tool,

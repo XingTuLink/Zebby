@@ -1,4 +1,9 @@
-import type { ModelProvider, NormalizedChatRequest, StreamEvent } from '@zebby/core'
+import type {
+  ChatMessage,
+  ModelProvider,
+  NormalizedChatRequest,
+  StreamEvent,
+} from '@zebby/core'
 import {
   GatewayError,
   isRetriableErrorKey,
@@ -25,9 +30,19 @@ export interface OllamaOptions {
   fetchImpl?: FetchLike
 }
 
+interface OllamaToolCall {
+  /** 原生接口不回 id，由网关按本轮序号生成 */
+  function?: { name?: string; arguments?: unknown }
+}
+
 interface OllamaFrame {
   model?: string
-  message?: { role?: string; content?: string; thinking?: string }
+  message?: {
+    role?: string
+    content?: string
+    thinking?: string
+    tool_calls?: OllamaToolCall[]
+  }
   done?: boolean
   /** 末帧：输入 token（prompt 评估数） */
   prompt_eval_count?: number
@@ -68,9 +83,22 @@ export class OllamaProvider implements ModelProvider {
     if (this.opts.numCtx !== undefined) options.num_ctx = this.opts.numCtx
     const body = JSON.stringify({
       model: this.opts.modelName,
-      messages: req.messages,
+      messages: req.messages.map(toOllamaMessage),
       stream: true,
       ...(Object.keys(options).length > 0 ? { options } : {}),
+      // 工具声明为空时不写这个字段，保持与未接入原生 FC 前的请求体一致
+      ...(req.tools && req.tools.length > 0
+        ? {
+            tools: req.tools.map((tool) => ({
+              type: 'function',
+              function: {
+                name: tool.name,
+                description: tool.description,
+                parameters: tool.parameters,
+              },
+            })),
+          }
+        : {}),
     })
     const headers: Record<string, string> = { 'content-type': 'application/json' }
 
@@ -89,6 +117,7 @@ export class OllamaProvider implements ModelProvider {
     const hub = createAbortHub(signal)
     let outputText = ''
     let sawUsage = false
+    let toolCallCount = 0
     try {
       hub.armIdle(this.idleTimeoutMs)
       for await (const frame of parseNdjson<OllamaFrame>(res.body, hub.signal)) {
@@ -106,6 +135,21 @@ export class OllamaProvider implements ModelProvider {
         if (piece) {
           outputText += piece
           yield { type: 'chunk', text: piece }
+        }
+        // Ollama 的 tool_calls 是完整对象而非分片；arguments 可能是对象，统一序列化
+        for (const call of frame.message?.tool_calls ?? []) {
+          const name = call.function?.name
+          if (typeof name !== 'string' || !name) continue
+          toolCallCount += 1
+          const rawArgs = call.function?.arguments
+          yield {
+            type: 'tool-call',
+            call: {
+              id: `ollama-call-${toolCallCount}`,
+              name,
+              arguments: typeof rawArgs === 'string' ? rawArgs : JSON.stringify(rawArgs ?? {}),
+            },
+          }
         }
         if (frame.done) {
           if (
@@ -147,7 +191,7 @@ export class OllamaProvider implements ModelProvider {
         estimated: true,
       }
     }
-    yield { type: 'done' }
+    yield toolCallCount > 0 ? { type: 'done', finishReason: 'tool-calls' } : { type: 'done' }
   }
 
   private async connect(
@@ -179,4 +223,40 @@ export class OllamaProvider implements ModelProvider {
     }
     throw lastError ?? new GatewayError('model.network_error', '网络连接失败')
   }
+}
+
+/** 工具参数在 Ollama 里必须是对象：解析失败时退回空对象，仍把调用交给宿主 */
+function parseToolArguments(raw: string): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    return parsed !== null && typeof parsed === 'object'
+      ? (parsed as Record<string, unknown>)
+      : {}
+  } catch {
+    return {}
+  }
+}
+
+/**
+ * 内部 ChatMessage → Ollama messages。
+ * assistant 的 tool_calls 用对象参数回填；tool 角色消息用 tool_name 对齐调用。
+ */
+function toOllamaMessage(message: ChatMessage): Record<string, unknown> {
+  if (message.role === 'assistant' && message.toolCalls?.length) {
+    return {
+      role: 'assistant',
+      content: message.content,
+      tool_calls: message.toolCalls.map((call) => ({
+        function: { name: call.name, arguments: parseToolArguments(call.arguments) },
+      })),
+    }
+  }
+  if (message.role === 'tool') {
+    return {
+      role: 'tool',
+      content: typeof message.content === 'string' ? message.content : '',
+      ...(message.toolName ? { tool_name: message.toolName } : {}),
+    }
+  }
+  return { role: message.role, content: message.content }
 }
