@@ -5,9 +5,11 @@ import { BUILTIN_SERVER_NAME, BUILTIN_TOOLS } from '../tools/builtin.js'
 import { getCapabilityLine } from '../tools/capabilities.js'
 
 /** 工具清单的字符预算：每轮都在 prompt 里，过大持续挤占上下文 */
-export const TOOL_CATALOG_BUDGET = 2400
-/** 单次最多列出的工具数 */
+export const TOOL_CATALOG_BUDGET = 2800
+/** 单次最多展开的工具数（含内置工具） */
 export const TOOL_CATALOG_MAX = 20
+/** 溢出工具只列名字的字符上限 */
+const TOOL_NAMES_BUDGET = 600
 /** 工具描述截断长度 */
 const DESCRIPTION_MAX = 120
 /** 参数摘要截断长度 */
@@ -43,11 +45,31 @@ function summarizeSchema(raw: string): string {
 }
 
 /**
+ * 预算或条数耗尽的已绑定工具：只列 server / tool 名字。
+ * 模型仍可直接调用这些工具；只给一句"减少了绑定"会让它以为工具根本不存在。
+ */
+function buildOverflowLine(names: string[]): string | null {
+  if (names.length === 0) return null
+  const head = '（另有已绑定工具本轮只列名字，可直接调用：'
+  const tail = '）'
+  let body = ''
+  let shown = 0
+  for (const name of names) {
+    const next = shown === 0 ? name : `${body}、${name}`
+    if (head.length + next.length + tail.length > TOOL_NAMES_BUDGET) break
+    body = next
+    shown += 1
+  }
+  const hidden = names.length - shown
+  return `${head}${body}${hidden > 0 ? ` 等 ${names.length} 个` : ''}${tail}`
+}
+
+/**
  * 构建本轮可注入的工具清单：
  * - 房间总开关关闭时返回 null（不注入）；
- * - 内置工具（读写房间文件、受限脚本）始终列出，不依赖 MCP 绑定；
+ * - 内置工具（读写房间文件、受限脚本、按需加载技能）始终列出，不依赖 MCP 绑定；
  * - MCP 侧只列未归档且启用的服务器、且缓存里真实存在的已绑定工具；
- * - 超过 20 个或 2400 字符时截断并显式说明还有多少未列出。
+ * - 超过 20 条或 2800 字符时，其余工具只列名字并说明可直接调用。
  */
 export function buildToolsBlock(
   repos: Repositories,
@@ -88,21 +110,18 @@ export function buildToolsBlock(
       .map(({ server, tools }) => [server.id, { server, tools }]),
   )
 
-  let omitted = 0
+  const overflow: string[] = []
   for (const binding of bindings) {
     const entry = available.get(binding.serverId)
     if (!entry || !entry.server.enabled) continue
     const tool = entry.tools.find((item) => item.name === binding.toolName)
     if (!tool) continue
-    if (lines.length >= TOOL_CATALOG_MAX) {
-      omitted += 1
-      continue
-    }
+    const label = `${neutralize(entry.server.name)} / ${neutralize(tool.name)}`
     const schema = summarizeSchema(tool.inputSchemaJson)
     const description = neutralize(tool.description).slice(0, DESCRIPTION_MAX)
-    const line = `- ${neutralize(entry.server.name)} / ${neutralize(tool.name)}：${description}${schema ? `（${schema}）` : ''}`
-    if (used + line.length > TOOL_CATALOG_BUDGET) {
-      omitted += 1
+    const line = `- ${label}：${description}${schema ? `（${schema}）` : ''}`
+    if (lines.length >= TOOL_CATALOG_MAX || used + line.length > TOOL_CATALOG_BUDGET) {
+      overflow.push(label)
       continue
     }
     lines.push(line)
@@ -110,8 +129,7 @@ export function buildToolsBlock(
   }
 
   if (lines.length === 0) return null
-  if (omitted > 0) {
-    lines.push(`（另有 ${omitted} 个已绑定工具未列出，可在设置中减少绑定）`)
-  }
+  const overflowLine = buildOverflowLine(overflow)
+  if (overflowLine) lines.push(overflowLine)
   return buildToolsDirective(lines.join('\n'), settings.toolCallsPerRound ?? 3, shellEnabled)
 }
