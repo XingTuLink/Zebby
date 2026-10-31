@@ -6,6 +6,7 @@ import {
   messageDtoSchema,
   roomCreateSchema,
   roomPatchSchema,
+  roomSettingsSchema,
   serverEventSchema,
   type MessageDto,
 } from '../index.js'
@@ -47,6 +48,30 @@ test('roomPatch 只允许 open→closed，不接受 archived', () => {
   expect(roomPatchSchema.parse({ status: 'closed' }).status).toBe('closed')
   expect(roomPatchSchema.safeParse({ status: 'open' }).success).toBe(false)
   expect(roomPatchSchema.safeParse({ status: 'archived' }).success).toBe(false)
+})
+
+test('房间设置协作四字段：范围校验、未知枚举与旧设置兼容', () => {
+  const ok = roomSettingsSchema.parse({
+    parallelMax: 3,
+    summaryPersonaId: 'p1',
+    meetingStrategy: 'split',
+    maxParallelCallOns: 4,
+  })
+  expect(ok).toMatchObject({
+    parallelMax: 3,
+    summaryPersonaId: 'p1',
+    meetingStrategy: 'split',
+    maxParallelCallOns: 4,
+  })
+  // 清空总结分身 = 关闭汇总
+  expect(roomSettingsSchema.safeParse({ summaryPersonaId: null }).success).toBe(true)
+  // 旧设置（不含新字段）照常解析
+  expect(roomSettingsSchema.parse({ autoReply: 'parallel' }).autoReply).toBe('parallel')
+
+  expect(roomSettingsSchema.safeParse({ parallelMax: 0 }).success).toBe(false)
+  expect(roomSettingsSchema.safeParse({ parallelMax: 11 }).success).toBe(false)
+  expect(roomSettingsSchema.safeParse({ meetingStrategy: 'nope' }).success).toBe(false)
+  expect(roomSettingsSchema.safeParse({ maxParallelCallOns: 6 }).success).toBe(false)
 })
 
 test('invoke 请求按 target 三态判别', () => {

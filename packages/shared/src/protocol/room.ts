@@ -73,6 +73,14 @@ export const roomSettingsSchema = z
      * off=不自动应答，只在被 @ 点到时发言。
      */
     autoReply: z.enum(['round', 'parallel', 'off']).optional(),
+    /** 闲聊并行取人上限：按座次取前 N 个分身；@ 点名不受此限（缺省 3） */
+    parallelMax: z.number().int().min(1).max(10).optional(),
+    /** 闲聊并行收口的总结分身；null/缺省=不汇总，各帖并列 */
+    summaryPersonaId: z.string().min(1).nullable().optional(),
+    /** 会议编排策略：auto=按主持人点名形态决定，debate=只逐个点名，split=只批量并行 */
+    meetingStrategy: z.enum(['auto', 'debate', 'split']).optional(),
+    /** 单轮批量点名的并行人数上限（缺省 3），超出按顺序切批 */
+    maxParallelCallOns: z.number().int().min(1).max(5).optional(),
     /**
      * 工作区自动检索：资料超出注入预算时按当前话题召回相关片段；
      * 关闭后只按上传顺序全量注入（预算内截断）。缺省开启。

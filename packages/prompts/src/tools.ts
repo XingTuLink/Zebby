@@ -15,11 +15,11 @@ export function toolsRules(maxCalls: number, shellEnabled = false): string {
     '- 请求格式：```zebby-tool\n{"server":"服务器名","tool":"工具名","arguments":{}}\n```\n',
     '- 单个工具块尽量控制在 3000 字符以内：块太长会把模型的单次输出额度用光，块会被截断而无法执行。\n',
     '- 说了"现在开始生成/执行"就必须在本次回复末尾带上对应的工具块；只宣布下一步却不调用，视为没做。\n',
-    '- `内置工具` 直接读写本房间工作区：表格用 sheet.list / sheet.read / sheet.write，文档用 doc.write / pdf.write，计算转换用 run_js，抓网页用 web.fetch。\n',
+    '- `内置工具` 直接读写本房间工作区：表格用 sheet.list / sheet.read / sheet.write，文档用 doc.write / pdf.write，计算转换用 run_js。\n',
   ]
   if (shellEnabled) {
     rules.push(
-      '- 有专门内置工具的事（表格/文档/PDF/网页抓取）优先用专门工具；只有它们做不到时才用 shell.run。\n',
+      '- 有专门内置工具的事（表格/文档/PDF）优先用专门工具；只有它们做不到时才用 shell.run。\n',
       '- shell.run 用于外部命令（python3/node/git 等）；fs.read 读文件、fs.write 写文件；路径一律相对房间工作区，命令在该工作区内执行。\n',
       '- 大段脚本（超过约 30 行）一律先用 fs.write 写成 .py/.js 文件（必要时分段 append），再用 shell.run 执行该文件；不要用 heredoc 把整段脚本塞进 shell 命令，那样极易撞上输出长度上限而被截断。\n',
       '- 改代码前先用 fs.read 定位，再小步修改；正式产物写入产物目录，临时文件放工作区 tmp 目录。\n',
@@ -33,6 +33,12 @@ export function toolsRules(maxCalls: number, shellEnabled = false): string {
   return rules.join('')
 }
 
-export function buildToolsDirective(catalog: string, maxCalls = 3, shellEnabled = false): string {
-  return [TOOLS_PREAMBLE, catalog, toolsRules(maxCalls, shellEnabled)].filter(Boolean).join('\n\n')
+export function buildToolsDirective(
+  catalog: string,
+  maxCalls = 3,
+  shellEnabled = false,
+): string {
+  return [TOOLS_PREAMBLE, catalog, toolsRules(maxCalls, shellEnabled)]
+    .filter(Boolean)
+    .join('\n\n')
 }

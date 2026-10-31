@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { createRepositories, openDatabase, type OpenedDatabase } from '@zebby/db'
 import { buildPersonaContext } from '../src/speech/context.js'
+import { recordShellChange } from '../src/tools/shell/changes.js'
 import type { ContentPart } from '@zebby/core'
 
 /** 把 ChatMessage.content union 折叠成纯文本（数组则把所有 text part 拼起来） */
@@ -287,5 +288,48 @@ describe('ContextBuilder 双轨', () => {
       .map((m) => contentText(m.content))
       .join('\n')
     expect(plainCtx).not.toContain('zebby-fac')
+  })
+
+  test('同房 shell 变更集注入下一轮上下文', () => {
+    const { repos, room, persona } = setup('free')
+    const now = Date.now()
+    recordShellChange(room.id, {
+      personaId: persona.id,
+      command: 'pnpm build',
+      at: now,
+      added: ['dist/app.js'],
+      modified: ['src/main.ts'],
+      removed: [],
+    })
+
+    const joined = buildPersonaContext(repos, room, persona, now)
+      .map((m) => contentText(m.content))
+      .join('\n')
+    expect(joined).toContain('【最近工作区变更】')
+    expect(joined).toContain('dist/app.js')
+    expect(joined).toContain('src/main.ts')
+  })
+
+  test('汇总轮只读：不列工具清单，原帖逐字注入', () => {
+    const ctx = setup('free')
+    const { repos, persona, say } = ctx
+    repos.rooms.patch(ctx.room.id, { settingsJson: JSON.stringify({ shell: { enabled: true } }) })
+    // 设置落库后重新取房间，旧快照里读不到新设置
+    const room = repos.rooms.get(ctx.room.id)!
+    say('human', '聊聊')
+
+    const normal = buildPersonaContext(repos, room, persona, Date.now())
+      .map((m) => contentText(m.content))
+      .join('\n')
+    expect(normal).toContain('shell.run')
+
+    const summary = buildPersonaContext(repos, room, persona, Date.now(), {
+      summaryBlock: '【甲】原帖正文',
+    })
+      .map((m) => contentText(m.content))
+      .join('\n')
+    expect(summary).toContain('【待汇总的本批原帖】')
+    expect(summary).toContain('原帖正文')
+    expect(summary).not.toContain('shell.run')
   })
 })

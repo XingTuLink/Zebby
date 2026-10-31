@@ -11,6 +11,7 @@ import type {
   ReactionKind,
   RoomDocDto,
   RoomMemberDto,
+  RoomSettings,
   RoomShellSettings,
   SummaryBody,
   SummaryVersionDto,
@@ -315,6 +316,13 @@ export function RoomPage() {
     )
     return (personasQuery.data ?? []).filter((p) => !seated.has(p.id))
   }, [members, personasQuery.data])
+
+  /** 在席分身档案：配置面板的总结分身选择器只列本房可用的人 */
+  const seatedPersonas = useMemo(() => {
+    return members
+      .flatMap((m) => (m.personaId ? [personaById.get(m.personaId)] : []))
+      .filter((p): p is Persona => p !== undefined)
+  }, [members, personaById])
 
   // REST 详情在首个 snapshot 前兜底；snapshot 后以实时态为准
   useEffect(() => {
@@ -854,6 +862,17 @@ export function RoomPage() {
     if (!roomId || !room) return
     try {
       const detail = await api.patchRoom(roomId, { settings: { autoReply: mode } })
+      setRoom(detail.room)
+    } catch (err) {
+      flashError(err instanceof ApiError ? err.messageKey : 'error.generic')
+    }
+  }
+
+  // 协作编排：并行取人上限、总结分身、会议策略与批量点名上限，逐字段提交
+  async function patchCollaborationSettings(patch: RoomSettings) {
+    if (!roomId || !room) return
+    try {
+      const detail = await api.patchRoom(roomId, { settings: patch })
       setRoom(detail.room)
     } catch (err) {
       flashError(err instanceof ApiError ? err.messageKey : 'error.generic')
@@ -1862,6 +1881,19 @@ export function RoomPage() {
                   chainTypingPersonaId === m.personaId
                 if (emptyPlaceholder) return null
                 const chain = messageChains.get(m.id)
+                // 总结帖折叠条：按 summaryOf 顺序取原帖，缺失时只显示条数
+                const summarySources =
+                  m.payload.type === 'text' && m.payload.summaryOf?.length
+                    ? m.payload.summaryOf.flatMap((id) => {
+                        const source = messageById.get(id)
+                        if (!source) return []
+                        const text =
+                          source.payload.type === 'text' || source.payload.type === 'quote'
+                            ? source.payload.text
+                            : ''
+                        return [{ id, name: resolveName(source, members, personaById), text }]
+                      })
+                    : undefined
                 // 只有分身已完成的发言才挂角标，真人原话保持原样
                 const citedEvidence =
                   m.senderKind === 'persona' && m.status === 'done'
@@ -1903,6 +1935,7 @@ export function RoomPage() {
                         : undefined
                     }
                     onOpenTask={canManageTasks ? () => setRightTab('tasks') : undefined}
+                    summarySources={summarySources}
                   />
                 )
               })}
@@ -2119,6 +2152,23 @@ export function RoomPage() {
                   isClosed={isClosed}
                   replyMode={replyMode}
                   onReplyModeChange={(mode) => void handleReplyModeChange(mode)}
+                  parallelMax={room.settings.parallelMax ?? 3}
+                  onParallelMaxChange={(value) =>
+                    void patchCollaborationSettings({ parallelMax: value })
+                  }
+                  summaryPersonaId={room.settings.summaryPersonaId ?? null}
+                  onSummaryPersonaChange={(personaId) =>
+                    void patchCollaborationSettings({ summaryPersonaId: personaId })
+                  }
+                  meetingStrategy={room.settings.meetingStrategy ?? 'auto'}
+                  onMeetingStrategyChange={(strategy) =>
+                    void patchCollaborationSettings({ meetingStrategy: strategy })
+                  }
+                  maxParallelCallOns={room.settings.maxParallelCallOns ?? 3}
+                  onMaxParallelCallOnsChange={(value) =>
+                    void patchCollaborationSettings({ maxParallelCallOns: value })
+                  }
+                  seatedPersonas={seatedPersonas}
                   autoRetrieval={room.settings.autoRetrieval !== false}
                   onToggleAutoRetrieval={() => void handleAutoRetrievalChange()}
                   toolsEnabled={room.settings.toolsEnabled !== false}

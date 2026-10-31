@@ -16,6 +16,18 @@ export interface RoomConfigPanelProps {
   /** 自由模式的自动应答方式 */
   replyMode: ReplyMode
   onReplyModeChange: (mode: ReplyMode) => void
+  /** 闲聊并行取人上限与收口总结分身 */
+  parallelMax: number
+  onParallelMaxChange: (value: number) => void
+  summaryPersonaId: string | null
+  onSummaryPersonaChange: (personaId: string | null) => void
+  /** 会议编排策略与单轮批量点名上限 */
+  meetingStrategy: 'auto' | 'debate' | 'split'
+  onMeetingStrategyChange: (strategy: 'auto' | 'debate' | 'split') => void
+  maxParallelCallOns: number
+  onMaxParallelCallOnsChange: (value: number) => void
+  /** 在席分身：总结分身选择器只列本房可用的人 */
+  seatedPersonas: Persona[]
   /** 工作区资料检索（缺省开启） */
   autoRetrieval: boolean
   onToggleAutoRetrieval: () => void
@@ -48,6 +60,15 @@ export function RoomConfigPanel({
   isClosed,
   replyMode,
   onReplyModeChange,
+  parallelMax,
+  onParallelMaxChange,
+  summaryPersonaId,
+  onSummaryPersonaChange,
+  meetingStrategy,
+  onMeetingStrategyChange,
+  maxParallelCallOns,
+  onMaxParallelCallOnsChange,
+  seatedPersonas,
   autoRetrieval,
   onToggleAutoRetrieval,
   toolsEnabled,
@@ -72,9 +93,13 @@ export function RoomConfigPanel({
   const { t } = useTranslation()
   const [roundsDraft, setRoundsDraft] = useState(String(toolMaxRounds))
   const [callsDraft, setCallsDraft] = useState(String(toolCallsPerRound))
+  const [parallelDraft, setParallelDraft] = useState(String(parallelMax))
+  const [callOnDraft, setCallOnDraft] = useState(String(maxParallelCallOns))
   const [pickerOpen, setPickerOpen] = useState(false)
   useEffect(() => setRoundsDraft(String(toolMaxRounds)), [toolMaxRounds])
   useEffect(() => setCallsDraft(String(toolCallsPerRound)), [toolCallsPerRound])
+  useEffect(() => setParallelDraft(String(parallelMax)), [parallelMax])
+  useEffect(() => setCallOnDraft(String(maxParallelCallOns)), [maxParallelCallOns])
   const canPickDir = isTauriRuntime()
 
   function commitLimit(kind: 'maxRounds' | 'calls', raw: string, max: number, current: number) {
@@ -83,6 +108,20 @@ export function RoomConfigPanel({
     if (kind === 'maxRounds') setRoundsDraft(String(value))
     else setCallsDraft(String(value))
     if (value !== current) onToolLimitChange({ [kind]: value })
+  }
+
+  /** 并行人数类输入：失焦或回车时收敛到范围内并提交 */
+  function commitCount(
+    raw: string,
+    max: number,
+    current: number,
+    setDraft: (value: string) => void,
+    commit: (value: number) => void,
+  ) {
+    const parsed = Number.parseInt(raw, 10)
+    const value = Number.isFinite(parsed) ? Math.min(max, Math.max(1, parsed)) : current
+    setDraft(String(value))
+    if (value !== current) commit(value)
   }
 
   return (
@@ -109,6 +148,104 @@ export function RoomConfigPanel({
               label={t('rooms.invokeAll')}
               title={t('rooms.invokeHint')}
             />
+          </div>
+          {replyMode === 'parallel' ? (
+            <div className="mt-2 flex flex-col gap-2 border-t border-line pt-2">
+              <label
+                className="flex items-center justify-between gap-2 text-[11px] text-tertiary"
+                title={t('rooms.parallelMaxHint')}
+              >
+                {t('rooms.parallelMax')}
+                <input
+                  type="number"
+                  min={1}
+                  max={10}
+                  value={parallelDraft}
+                  disabled={isClosed}
+                  onChange={(e) => setParallelDraft(e.target.value)}
+                  onBlur={() =>
+                    commitCount(parallelDraft, 10, parallelMax, setParallelDraft, onParallelMaxChange)
+                  }
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
+                  }}
+                  className="h-6 w-14 rounded-button border border-line bg-surface px-1 text-center text-xs text-primary outline-none focus:border-accent disabled:opacity-50"
+                />
+              </label>
+              <label
+                className="flex items-center justify-between gap-2 text-[11px] text-tertiary"
+                title={t('rooms.summaryPersonaHint')}
+              >
+                {t('rooms.summaryPersona')}
+                <select
+                  value={summaryPersonaId ?? ''}
+                  disabled={isClosed}
+                  onChange={(e) => onSummaryPersonaChange(e.target.value || null)}
+                  className="h-7 max-w-[150px] rounded-button border border-line bg-surface px-1.5 text-xs text-primary outline-none focus:border-accent disabled:opacity-50"
+                >
+                  <option value="">{t('rooms.summaryPersonaNone')}</option>
+                  {seatedPersonas.map((persona) => (
+                    <option key={persona.id} value={persona.id}>
+                      {persona.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          ) : null}
+        </section>
+      ) : null}
+
+      {isMeetingRoom ? (
+        <section className="rounded-card border border-line p-2.5">
+          <p className="text-[12px] font-medium text-primary">{t('rooms.meetingOrchestration')}</p>
+          <p className="mt-0.5 text-[11px] text-tertiary">{t('rooms.meetingOrchestrationHint')}</p>
+          <div className="mt-2 flex flex-col gap-2">
+            <label
+              className="flex items-center justify-between gap-2 text-[11px] text-tertiary"
+              title={t('rooms.meetingStrategyHint')}
+            >
+              {t('rooms.meetingStrategy')}
+              <select
+                value={meetingStrategy}
+                disabled={isClosed}
+                onChange={(e) =>
+                  onMeetingStrategyChange(e.target.value as 'auto' | 'debate' | 'split')
+                }
+                className="h-7 rounded-button border border-line bg-surface px-1.5 text-xs text-primary outline-none focus:border-accent disabled:opacity-50"
+              >
+                <option value="auto">{t('rooms.meetingStrategyAuto')}</option>
+                <option value="debate">{t('rooms.meetingStrategyDebate')}</option>
+                <option value="split">{t('rooms.meetingStrategySplit')}</option>
+              </select>
+            </label>
+            <label
+              className="flex items-center justify-between gap-2 text-[11px] text-tertiary"
+              title={t('rooms.maxParallelCallOnsHint')}
+            >
+              {t('rooms.maxParallelCallOns')}
+              <input
+                type="number"
+                min={1}
+                max={5}
+                value={callOnDraft}
+                disabled={isClosed}
+                onChange={(e) => setCallOnDraft(e.target.value)}
+                onBlur={() =>
+                  commitCount(
+                    callOnDraft,
+                    5,
+                    maxParallelCallOns,
+                    setCallOnDraft,
+                    onMaxParallelCallOnsChange,
+                  )
+                }
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
+                }}
+                className="h-6 w-14 rounded-button border border-line bg-surface px-1 text-center text-xs text-primary outline-none focus:border-accent disabled:opacity-50"
+              />
+            </label>
           </div>
         </section>
       ) : null}

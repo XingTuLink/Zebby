@@ -3,8 +3,14 @@ import type { Repositories } from '@zebby/db'
 import { parseRoomSettingsJson } from '../../serializers.js'
 import { buildArtifactRefs, scanArtifacts, isSecretFileName } from '../artifact-scan.js'
 import { builtinError, type BuiltinToolContext, type BuiltinToolResult } from '../common.js'
-import { resolveRoomWorkspace, resolveWorkspacePath, runRoomExclusive } from '../workspace.js'
-import { appendText, readTextFile, writeAtomic } from './backend.js'
+import {
+  WorkspaceQueueError,
+  resolveRoomWorkspace,
+  resolveWorkspacePath,
+  runRoomExclusive,
+  workspaceLockKey,
+} from '../workspace.js'
+import { appendText, readTextFile, writeAtomic, type WriteError } from './backend.js'
 
 const READ_DEFAULT_LINES = 200
 const READ_MAX_LINES = 2000
@@ -115,9 +121,24 @@ export async function fsWrite(
   }
   if (existsAsDir) return builtinError('目标路径是目录，无法写入文件')
 
-  const written = await runRoomExclusive(context.room.id, async () =>
-    mode === 'append' ? appendText(resolved.abs, content) : writeAtomic(resolved.abs, content),
-  )
+  let written: { ok: true } | { ok: false; error: WriteError }
+  try {
+    written = await runRoomExclusive(
+      workspaceLockKey(workspace),
+      async () =>
+        mode === 'append' ? appendText(resolved.abs, content) : writeAtomic(resolved.abs, content),
+      context.signal,
+    )
+  } catch (err) {
+    if (err instanceof WorkspaceQueueError) {
+      return builtinError(
+        err.kind === 'busy'
+          ? '工作区繁忙：同一工作区还有写入在执行，排队超过 30 秒，请稍后重试'
+          : '写入已被中止，未执行',
+      )
+    }
+    throw err
+  }
   if (!written.ok) {
     return builtinError(written.error === 'too_large' ? '写入内容超过 1 MB 上限' : '写入文件失败')
   }

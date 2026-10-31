@@ -38,7 +38,7 @@ interface AppliedAction {
 }
 
 /** 点名动作的收集回调：讨论循环据此决定下一位发言人，不在动作执行时直接发起生成 */
-export type CallOnHandler = (persona: PersonaRow, config: ModelConfigRow) => void
+export type CallOnHandler = (persona: PersonaRow, config: ModelConfigRow, task?: string) => void
 
 /** 主持人向真人提问的决策题：讨论循环据此暂停等真人选择 */
 export interface AskUserQuestion {
@@ -288,9 +288,13 @@ export class MeetingActionService {
         if (speaking.includes(target.member.personaId!) || target.member.personaId === seat.personaId) {
           return { type: 'call_on', applied: false, detail: 'already_speaking' }
         }
-        log('facilitator_call_on', { target: action.target, personaId: target.member.personaId })
-        // 只收集目标：由讨论循环串行编排，等上一位说完再开口
-        opts.onCallOn?.(target.persona, target.config)
+        log('facilitator_call_on', {
+          target: action.target,
+          personaId: target.member.personaId,
+          task: action.task ?? null,
+        })
+        // 只收集目标：由讨论循环编排，等上一位说完或按批次并行
+        opts.onCallOn?.(target.persona, target.config, action.task)
         return { type: 'call_on', applied: true, detail: action.target }
       }
       case 'queue_order':

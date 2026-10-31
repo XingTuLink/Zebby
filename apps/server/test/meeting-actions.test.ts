@@ -73,9 +73,9 @@ function setup() {
   const drafter = addSeat('起草席', 'draftsperson')
   const plain = addSeat('普通分身', null)
 
-  const calls: Array<{ persona: PersonaRow; config: ModelConfigRow }> = []
-  const callOn: CallOnHandler = (persona, config) => {
-    calls.push({ persona, config })
+  const calls: Array<{ persona: PersonaRow; config: ModelConfigRow; task?: string }> = []
+  const callOn: CallOnHandler = (persona, config, task) => {
+    calls.push({ persona, config, ...(task !== undefined ? { task } : {}) })
   }
   const inner = new MeetingActionService(repos, hub)
   // 点名现在只收集、不直接发起生成，测试里统一注入收集回调
@@ -193,6 +193,36 @@ describe('主持人动作白名单', () => {
       fence('zebby-fac', { actions: [{ type: 'call_on', target: '路人甲' }, { type: 'call_on', target: '主持席' }] }),
     )
     expect(ctx.calls).toHaveLength(0)
+  })
+
+  test('call_on：task 透传给编排方并落事件日志；超长 task 整块拒绝', async () => {
+    const ctx = setup()
+    await ctx.svc.apply(
+      ctx.room,
+      'msg-1',
+      { personaId: ctx.fac.persona.id, seatRole: 'facilitator' },
+      fence('zebby-fac', {
+        actions: [{ type: 'call_on', target: '普通分身', task: '先核对鉴权边界再给结论' }],
+      }),
+    )
+    expect(ctx.calls).toHaveLength(1)
+    expect(ctx.calls[0]!.task).toBe('先核对鉴权边界再给结论')
+    const log = events(ctx.repos, ctx.room).find((e) => e.kind === 'facilitator_call_on')
+    expect(log!.payload.task).toBe('先核对鉴权边界再给结论')
+
+    // 201 字的 task 超出上限：整条动作块校验失败，不执行也不留痕
+    const before = events(ctx.repos, ctx.room).length
+    ctx.calls.length = 0
+    await ctx.svc.apply(
+      ctx.room,
+      'msg-2',
+      { personaId: ctx.fac.persona.id, seatRole: 'facilitator' },
+      fence('zebby-fac', {
+        actions: [{ type: 'call_on', target: '普通分身', task: 'x'.repeat(201) }],
+      }),
+    )
+    expect(ctx.calls).toHaveLength(0)
+    expect(events(ctx.repos, ctx.room)).toHaveLength(before)
   })
 
   test('议程类动作落事件流；客观条件不满足时收尾提议被拒', async () => {

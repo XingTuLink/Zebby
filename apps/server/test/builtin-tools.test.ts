@@ -16,6 +16,13 @@ import {
 import { DEFAULT_WORKSPACE_ID } from '../src/domain.js'
 import { readXlsx } from '../src/domain/xlsx.js'
 import { resolveShell } from '../src/tools/shell/platform.js'
+import { recentShellChanges } from '../src/tools/shell/changes.js'
+import {
+  WorkspaceQueueError,
+  resolveRoomWorkspace,
+  runRoomExclusive,
+  workspaceLockKey,
+} from '../src/tools/workspace.js'
 import { BuiltinTools, type BuiltinToolContext } from '../src/tools/builtin.js'
 import { ToolRunner } from '../src/mcp/tool-runner.js'
 
@@ -482,6 +489,171 @@ describe('shell 与 fs 工具', () => {
       expect(write.isError).toBe(false)
       expect(existsSync(join(projectDir, '.zebby', '产物', 'linked.md'))).toBe(true)
       expect(repos.roomDocs.listByRoom(roomId).some((item) => item.title === 'linked')).toBe(true)
+    } finally {
+      try {
+        rmSync(projectDir, { recursive: true, force: true })
+      } catch {
+        // Windows 句柄延迟：忽略
+      }
+    }
+  })
+
+  test('shell.run 记录变更集并写 shell_change 事件（带 personaId）', async () => {
+    const repos = setup()
+    enableShell(repos)
+    const tools = new BuiltinTools(repos, filesDir)
+    const spec = resolveShell()
+    const command = spec.kind === 'cmd' ? 'echo changed> track.txt' : "printf 'changed' > track.txt"
+    const result = await tools.run('shell.run', { command }, contextOf(repos))
+    expect(result.isError).toBe(false)
+
+    const list = recentShellChanges(roomId)
+    expect(list).toHaveLength(1)
+    expect(list[0]!.added.some((path) => path.endsWith('track.txt'))).toBe(true)
+    expect(list[0]!.personaId).toBe('persona-1')
+
+    const log = repos.eventLogs.listByRoom(roomId).find((e) => e.kind === 'shell_change')
+    expect(log).toBeTruthy()
+    expect(JSON.parse(log!.payloadJson).personaId).toBe('persona-1')
+  })
+})
+
+describe('工作区互斥队列', () => {
+  function deferred() {
+    let resolve!: () => void
+    const promise = new Promise<void>((r) => {
+      resolve = r
+    })
+    return { promise, resolve }
+  }
+
+  test('同一锁键串行：后到者等前一位退出临界区才执行', async () => {
+    const order: string[] = []
+    const block = deferred()
+    const entered = deferred()
+    const key = `lock-${randomUUID()}`
+    const first = runRoomExclusive(key, async () => {
+      order.push('first-in')
+      entered.resolve()
+      await block.promise
+      order.push('first-out')
+    })
+    await entered.promise
+    const second = runRoomExclusive(key, async () => {
+      order.push('second-in')
+    })
+    await new Promise((r) => setTimeout(r, 30))
+    expect(order).toEqual(['first-in'])
+    block.resolve()
+    await Promise.all([first, second])
+    expect(order).toEqual(['first-in', 'first-out', 'second-in'])
+  })
+
+  test('入队前已中止直接拒绝，回调不执行', async () => {
+    const controller = new AbortController()
+    controller.abort()
+    let ran = false
+    let error: unknown
+    try {
+      await runRoomExclusive(
+        `lock-${randomUUID()}`,
+        async () => {
+          ran = true
+        },
+        controller.signal,
+      )
+    } catch (err) {
+      error = err
+    }
+    expect(ran).toBe(false)
+    expect(error).toBeInstanceOf(WorkspaceQueueError)
+    expect((error as WorkspaceQueueError).kind).toBe('aborted')
+  })
+
+  test('排队超过上限返回「工作区繁忙」，回调不执行', async () => {
+    const block = deferred()
+    const entered = deferred()
+    const key = `lock-${randomUUID()}`
+    const first = runRoomExclusive(key, async () => {
+      entered.resolve()
+      await block.promise
+    })
+    await entered.promise
+    let ran = false
+    let error: unknown
+    try {
+      await runRoomExclusive(
+        key,
+        async () => {
+          ran = true
+        },
+        undefined,
+        20,
+      )
+    } catch (err) {
+      error = err
+    }
+    expect(ran).toBe(false)
+    expect(error).toBeInstanceOf(WorkspaceQueueError)
+    expect((error as WorkspaceQueueError).kind).toBe('busy')
+    block.resolve()
+    await first
+  })
+
+  test('排队期间被中止：轮到时不执行', async () => {
+    const block = deferred()
+    const entered = deferred()
+    const key = `lock-${randomUUID()}`
+    const controller = new AbortController()
+    const first = runRoomExclusive(key, async () => {
+      entered.resolve()
+      await block.promise
+    })
+    await entered.promise
+    let ran = false
+    const second = runRoomExclusive(
+      key,
+      async () => {
+        ran = true
+      },
+      controller.signal,
+    )
+    await new Promise((r) => setTimeout(r, 20))
+    controller.abort()
+    block.resolve()
+    let error: unknown
+    try {
+      await second
+    } catch (err) {
+      error = err
+    }
+    expect(ran).toBe(false)
+    expect((error as WorkspaceQueueError).kind).toBe('aborted')
+    await first
+  })
+
+  test('两个房间绑定同一目录时共用同一把锁键', async () => {
+    const repos = setup()
+    const projectDir = join(tmpdir(), `zebby-shared-${randomUUID()}`)
+    mkdirSync(projectDir, { recursive: true })
+    try {
+      const settingsJson = JSON.stringify({ shell: { enabled: true, workspacePath: projectDir } })
+      repos.rooms.patch(roomId, { settingsJson })
+      const otherId = `room-${randomUUID().slice(0, 8)}`
+      repos.rooms.create({
+        id: otherId,
+        workspaceId: DEFAULT_WORKSPACE_ID,
+        title: '另一房',
+        mode: 'free',
+        createdBy: 'host',
+      })
+      repos.rooms.patch(otherId, { settingsJson })
+
+      const a = resolveRoomWorkspace(filesDir, repos.rooms.get(roomId)!)
+      const b = resolveRoomWorkspace(filesDir, repos.rooms.get(otherId)!)
+      expect(a.ok && b.ok).toBe(true)
+      if (!a.ok || !b.ok) return
+      expect(workspaceLockKey(a.workspace)).toBe(workspaceLockKey(b.workspace))
     } finally {
       try {
         rmSync(projectDir, { recursive: true, force: true })

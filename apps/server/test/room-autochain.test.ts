@@ -22,6 +22,7 @@ import {
   isChainSilence,
   sanitizePersonaOutput,
 } from '../src/speech/invoke.js'
+import type { ToolExecutor } from '../src/mcp/tool-runner.js'
 import { asAuthedApp, seedAccountSession, sessionCookieHeader } from './helpers/auth.js'
 
 /* ------------------------------- 模型端 mock ------------------------------ */
@@ -33,6 +34,8 @@ interface MockOptions {
   chunked?: Record<string, string[]>
   /** 这些模型首次调用挂起（模拟长时间思考），之后按 replies 正常回复 */
   slowFirst?: string[]
+  /** 这些模型一律返回 HTTP 500，用于模拟汇总失败 */
+  failModels?: string[]
   capturedBodies?: Array<{ model: string; raw: string }>
 }
 
@@ -44,6 +47,14 @@ function mockFetch(opts: MockOptions = {}): FetchLike {
     opts.capturedBodies?.push({ model, raw: String(init?.body ?? '') })
     const calls = (callCounts.get(model) ?? 0) + 1
     callCounts.set(model, calls)
+    if (opts.failModels?.includes(model)) {
+      return Promise.resolve(
+        new Response('{"error":{"message":"mock failure"}}', {
+          status: 500,
+          headers: { 'content-type': 'application/json' },
+        }),
+      )
+    }
     const encoder = new TextEncoder()
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
@@ -88,6 +99,7 @@ async function setup(
   replies?: Record<string, string>,
   chunked?: Record<string, string[]>,
   slowFirst?: string[],
+  options: { failModels?: string[]; toolExecutor?: ToolExecutor } = {},
 ): Promise<Harness> {
   dbPath = join(tmpdir(), `zebby-autochain-${randomUUID()}.db`)
   const opened = openDatabase({ path: dbPath })
@@ -99,9 +111,15 @@ async function setup(
     repos,
     cipher,
     hub,
-    mockFetch({ replies, chunked, slowFirst, capturedBodies: captured }),
+    mockFetch({ replies, chunked, slowFirst, failModels: options.failModels, capturedBodies: captured }),
+    undefined,
+    undefined,
+    undefined,
+    options.toolExecutor,
   )
   const app = createApp({ repos, cipher, avatarsDir: tmpdir(), manager: hub.manager, invoker })
+  // 生产环境由 index.ts 注入；测试里也要接上，decision.submit 才能唤醒讨论循环
+  hub.setInvoker(invoker)
   ensureDefaults(repos)
   wsToken = seedAccountSession(repos)
 
@@ -205,6 +223,22 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 function modelCallCount(captured: Array<{ model: string }>, model: string): number {
   return captured.filter((b) => b.model === model).length
+}
+
+/** 主持人批量点名动作块：每人一条 task */
+function batchCallOnFence(tasks: Array<[string, string]>): string {
+  return (
+    '```zebby-fac\n' +
+    JSON.stringify({
+      actions: tasks.map(([target, task]) => ({ type: 'call_on', target, task })),
+    }) +
+    '\n```'
+  )
+}
+
+function payloadOf(repos: Repositories, messageId: string): any {
+  const row = repos.messages.get(messageId)
+  return row ? JSON.parse(row.payloadJson) : null
 }
 
 function watchEvents(roomId: string, port: number) {
@@ -469,6 +503,71 @@ describe('自由模式自动接龙', () => {
     // 主持人开场 + 兜底请一位未发言者，随后无人可点即收场
     expect(modelCallCount(h.captured, 'fac')).toBe(1)
     expect(modelCallCount(h.captured, 'other')).toBe(1)
+  })
+
+  test('主持人把决策题写成正文却漏掉 ask_user：补发自由输入决策卡并暂停', async () => {
+    const h = await setup({ fac: '方案有 A/B 两条路，你更倾向哪一条？' })
+    const fac = await makePersona(h.app, 'fac', '主持人')
+    const roomId = await openRoom(h.app, [fac.personaId], {
+      mode: 'meeting',
+      maxRounds: 1,
+      seatRoles: { facilitator: fac.personaId },
+    })
+    const watcher = watchEvents(roomId, h.port)
+    await watcher.hello()
+    await waitFor(() => watcher.events.some((e) => e.event === 'snapshot'))
+
+    await postHuman(h.app, roomId, '今天评审登录方案')
+    await waitFor(() => watcher.events.some((e) => e.event === 'discussion.paused'))
+
+    const paused = watcher.events.find((e) => e.event === 'discussion.paused')
+    // 主持人没给选项时补一张只有自由输入框的卡：题目取正文里的问句
+    expect(paused.payload.question).toContain('A/B')
+    expect(paused.payload.options).toEqual([])
+    expect(paused.payload.askedBy).toBe('主持人')
+
+    watcher.ws.send(
+      JSON.stringify({
+        op: 'decision.submit',
+        question: paused.payload.question,
+        selected: ['选 A'],
+      }),
+    )
+    await waitFor(() => watcher.events.some((e) => e.event === 'discussion.resumed'))
+    watcher.ws.close()
+  })
+
+  test('主持人正文里给了 A/B 备选：兜底决策卡把备项提为可点选项', async () => {
+    const h = await setup({
+      fac: 'A（独立对标）和 B（帮客户完成立项）之间你选哪个？请只给一条理由。',
+    })
+    const fac = await makePersona(h.app, 'fac', '主持人')
+    const roomId = await openRoom(h.app, [fac.personaId], {
+      mode: 'meeting',
+      maxRounds: 1,
+      seatRoles: { facilitator: fac.personaId },
+    })
+    const watcher = watchEvents(roomId, h.port)
+    await watcher.hello()
+    await waitFor(() => watcher.events.some((e) => e.event === 'snapshot'))
+
+    await postHuman(h.app, roomId, '今天评审立项方案')
+    await waitFor(() => watcher.events.some((e) => e.event === 'discussion.paused'))
+
+    const paused = watcher.events.find((e) => e.event === 'discussion.paused')
+    // 正文里的「A（…）」「B（…）」要变成可点选项，而不是只剩自由输入框
+    expect(paused.payload.options).toEqual(['A 独立对标', 'B 帮客户完成立项'])
+    expect(paused.payload.multi).toBe(false)
+
+    watcher.ws.send(
+      JSON.stringify({
+        op: 'decision.submit',
+        question: paused.payload.question,
+        selected: ['A 独立对标'],
+      }),
+    )
+    await waitFor(() => watcher.events.some((e) => e.event === 'discussion.resumed'))
+    watcher.ws.close()
   })
 
   test('主持人动作块点名秘书时，秘书被自动请出发言', async () => {
@@ -939,5 +1038,329 @@ describe('自由模式自动接龙', () => {
     expect(modelCallCount(h.captured, 'm2')).toBe(0)
     const ms = await listMessages(h.app, roomId)
     expect(ms.filter((m) => m.personaId === p2.personaId)).toHaveLength(0)
+  })
+
+  test('闲聊并行按 parallelMax 取人：4 人房默认只 3 人答，未配置总结时不汇总', async () => {
+    const h = await setup({ m1: '甲并行', m2: '乙并行', m3: '丙并行', m4: '丁不该答' })
+    const p1 = await makePersona(h.app, 'm1')
+    const p2 = await makePersona(h.app, 'm2')
+    const p3 = await makePersona(h.app, 'm3')
+    const p4 = await makePersona(h.app, 'm4')
+    const roomId = await openRoom(h.app, [p1.personaId, p2.personaId, p3.personaId, p4.personaId], {
+      settings: { autoReply: 'parallel' },
+    })
+
+    await postHuman(h.app, roomId, '大家一起聊聊')
+    await waitFor(async () => {
+      const ms = await listMessages(h.app, roomId)
+      return ms.filter((m) => m.senderKind === 'persona' && m.status === 'done').length === 3
+    })
+    await sleep(300)
+
+    expect(modelCallCount(h.captured, 'm4')).toBe(0)
+    const rows = h.repos.messages.listLatest(roomId, 100)
+    const posts = rows.filter((m) => m.senderKind === 'persona' && m.type === 'text')
+    expect(posts.map((m) => m.personaId)).toEqual([p1.personaId, p2.personaId, p3.personaId])
+    // 未配置 summaryPersonaId：不产生任何总结帖
+    expect(posts.every((m) => !payloadOf(h.repos, m.id).summaryOf)).toBe(true)
+  })
+
+  test('闲聊并行人数可调：parallelMax=2 时只取前两位', async () => {
+    const h = await setup({ m1: '甲并行', m2: '乙并行', m3: '丙不该答' })
+    const p1 = await makePersona(h.app, 'm1')
+    const p2 = await makePersona(h.app, 'm2')
+    const p3 = await makePersona(h.app, 'm3')
+    const roomId = await openRoom(h.app, [p1.personaId, p2.personaId, p3.personaId], {
+      settings: { autoReply: 'parallel', parallelMax: 2 },
+    })
+
+    await postHuman(h.app, roomId, '一起聊聊')
+    await waitFor(async () => {
+      const ms = await listMessages(h.app, roomId)
+      return ms.filter((m) => m.senderKind === 'persona' && m.status === 'done').length === 2
+    })
+    await sleep(250)
+    expect(modelCallCount(h.captured, 'm3')).toBe(0)
+  })
+
+  test('@ 点名不受 parallelMax 限制：并行上限 1 时仍两人齐答', async () => {
+    const h = await setup({ m1: '甲被点名', m2: '乙被点名' })
+    const p1 = await makePersona(h.app, 'm1')
+    const p2 = await makePersona(h.app, 'm2')
+    const roomId = await openRoom(h.app, [p1.personaId, p2.personaId], {
+      settings: { autoReply: 'off', parallelMax: 1 },
+    })
+
+    await postHuman(h.app, roomId, '@两位 请回答', [p1.personaId, p2.personaId])
+    await waitFor(async () => {
+      const ms = await listMessages(h.app, roomId)
+      return ms.filter((m) => m.senderKind === 'persona' && m.status === 'done').length === 2
+    })
+    expect(modelCallCount(h.captured, 'm1')).toBe(1)
+    expect(modelCallCount(h.captured, 'm2')).toBe(1)
+  })
+
+  test('配置 summaryPersonaId：批次结束后只发一条总结帖，载荷带 summaryOf', async () => {
+    const h = await setup({
+      m1: '甲并行内容XYZ',
+      m2: '乙并行内容ABC',
+      sum: '总结：甲乙各有侧重。',
+    })
+    const p1 = await makePersona(h.app, 'm1')
+    const p2 = await makePersona(h.app, 'm2')
+    const sum = await makePersona(h.app, 'sum')
+    const roomId = await openRoom(h.app, [p1.personaId, p2.personaId, sum.personaId], {
+      settings: { autoReply: 'parallel', parallelMax: 2, summaryPersonaId: sum.personaId },
+    })
+
+    await postHuman(h.app, roomId, '一起聊聊')
+    await waitFor(async () => {
+      const ms = await listMessages(h.app, roomId)
+      return ms.filter((m) => m.senderKind === 'persona' && m.status === 'done').length === 3
+    })
+    await sleep(200)
+
+    const rows = h.repos.messages.listLatest(roomId, 100).filter((m) => m.type === 'text')
+    const summaryRows = rows.filter((m) => payloadOf(h.repos, m.id).summaryOf)
+    expect(summaryRows).toHaveLength(1)
+    expect(summaryRows[0]!.personaId).toBe(sum.personaId)
+    const postIds = rows
+      .filter((m) => m.personaId !== sum.personaId && m.senderKind === 'persona')
+      .map((m) => m.id)
+    expect(payloadOf(h.repos, summaryRows[0]!.id).summaryOf).toEqual(postIds)
+    // 汇总上下文里逐字注入了两位原帖正文
+    const sumBody = h.captured.find((b) => b.model === 'sum')!.raw
+    expect(sumBody).toContain('甲并行内容XYZ')
+    expect(sumBody).toContain('乙并行内容ABC')
+  })
+
+  test('汇总失败：原帖完整保留，无总结帖上墙，只留审计痕迹', async () => {
+    const h = await setup(
+      { m1: '甲并行内容XYZ', m2: '乙并行内容ABC', sum: '不该被看到' },
+      undefined,
+      undefined,
+      { failModels: ['sum'] },
+    )
+    const p1 = await makePersona(h.app, 'm1')
+    const p2 = await makePersona(h.app, 'm2')
+    const sum = await makePersona(h.app, 'sum')
+    const roomId = await openRoom(h.app, [p1.personaId, p2.personaId, sum.personaId], {
+      settings: { autoReply: 'parallel', parallelMax: 2, summaryPersonaId: sum.personaId },
+    })
+
+    await postHuman(h.app, roomId, '一起聊聊')
+    await waitFor(async () => {
+      const ms = await listMessages(h.app, roomId)
+      return ms.filter((m) => m.senderKind === 'persona' && m.status === 'done').length === 2
+    })
+    await sleep(500)
+
+    // 失败不重试：只调用一轮（网关重试不计入模型调用数以外）
+    const ms = await listMessages(h.app, roomId)
+    expect(ms.filter((m) => m.personaId === sum.personaId)).toHaveLength(0)
+    expect(ms.filter((m) => m.senderKind === 'persona' && m.status === 'done')).toHaveLength(2)
+    expect(h.repos.eventLogs.listByRoom(roomId).some((e) => e.kind === 'parallel_summary_failed')).toBe(
+      true,
+    )
+  })
+
+  test('会议批量点名：并行分工、互相看不到对方、task 各自注入，纯调度不留空白气泡', async () => {
+    const h = await setup({
+      fac: batchCallOnFence([
+        ['甲', '核对鉴权边界'],
+        ['乙', '核对性能瓶颈'],
+      ]),
+      w1: '甲结论XYZ',
+      w2: '乙结论ABC',
+    })
+    const fac = await makePersona(h.app, 'fac', '主持')
+    const w1 = await makePersona(h.app, 'w1', '甲')
+    const w2 = await makePersona(h.app, 'w2', '乙')
+    const roomId = await openRoom(h.app, [fac.personaId, w1.personaId, w2.personaId], {
+      mode: 'meeting',
+      seatRoles: { facilitator: fac.personaId },
+    })
+
+    await postHuman(h.app, roomId, '开始评审')
+    await waitFor(async () => {
+      const ms = await listMessages(h.app, roomId)
+      return (
+        ms.some((m) => m.personaId === w1.personaId && m.status === 'done') &&
+        ms.some((m) => m.personaId === w2.personaId && m.status === 'done')
+      )
+    })
+    await sleep(250)
+
+    // 同批固定 triggerTs：后者上下文里没有前者的产出
+    expect(h.captured.find((b) => b.model === 'w2')!.raw).not.toContain('甲结论XYZ')
+    // task 各自注入：每人只看自己的分工
+    const w1Body = h.captured.find((b) => b.model === 'w1')!.raw
+    const w2Body = h.captured.find((b) => b.model === 'w2')!.raw
+    expect(w1Body).toContain('核对鉴权边界')
+    expect(w1Body).not.toContain('核对性能瓶颈')
+    expect(w2Body).toContain('核对性能瓶颈')
+    expect(w2Body).not.toContain('核对鉴权边界')
+
+    // 纯调度回合：载荷标记 facilitation，文案是点名名单，不是空白气泡
+    const facRows = h.repos.messages
+      .listLatest(roomId, 100)
+      .filter((m) => m.personaId === fac.personaId && m.type === 'text')
+    expect(facRows.length).toBeGreaterThan(0)
+    for (const row of facRows) {
+      const payload = payloadOf(h.repos, row.id)
+      expect(payload.kind).toBe('facilitation')
+      expect(payload.text).toBe('甲、乙')
+    }
+    // 动作日志记录了分工说明（两轮重复点名各记一遍）
+    const callOnTasks = h.repos.eventLogs
+      .listByRoom(roomId)
+      .filter((e) => e.kind === 'facilitator_call_on')
+      .map((e) => JSON.parse(e.payloadJson).task)
+    expect(callOnTasks).toContain('核对鉴权边界')
+    expect(callOnTasks).toContain('核对性能瓶颈')
+  })
+
+  test('maxParallelCallOns 切批：上限 1 时逐个执行，后者能看到前者', async () => {
+    const h = await setup({
+      fac: batchCallOnFence([
+        ['甲', '核对鉴权边界'],
+        ['乙', '核对性能瓶颈'],
+      ]),
+      w1: '甲结论XYZ',
+      w2: '乙结论ABC',
+    })
+    const fac = await makePersona(h.app, 'fac', '主持')
+    const w1 = await makePersona(h.app, 'w1', '甲')
+    const w2 = await makePersona(h.app, 'w2', '乙')
+    const roomId = await openRoom(h.app, [fac.personaId, w1.personaId, w2.personaId], {
+      mode: 'meeting',
+      seatRoles: { facilitator: fac.personaId },
+      settings: { maxParallelCallOns: 1 },
+    })
+
+    await postHuman(h.app, roomId, '开始评审')
+    await waitFor(async () => {
+      const ms = await listMessages(h.app, roomId)
+      return (
+        ms.some((m) => m.personaId === w1.personaId && m.status === 'done') &&
+        ms.some((m) => m.personaId === w2.personaId && m.status === 'done')
+      )
+    })
+    expect(h.captured.find((b) => b.model === 'w2')!.raw).toContain('甲结论XYZ')
+  })
+
+  test('meetingStrategy=debate：批量点名也强制逐个，后者可见前者', async () => {
+    const h = await setup({
+      fac: batchCallOnFence([
+        ['甲', '核对鉴权边界'],
+        ['乙', '核对性能瓶颈'],
+      ]),
+      w1: '甲结论XYZ',
+      w2: '乙结论ABC',
+    })
+    const fac = await makePersona(h.app, 'fac', '主持')
+    const w1 = await makePersona(h.app, 'w1', '甲')
+    const w2 = await makePersona(h.app, 'w2', '乙')
+    const roomId = await openRoom(h.app, [fac.personaId, w1.personaId, w2.personaId], {
+      mode: 'meeting',
+      seatRoles: { facilitator: fac.personaId },
+      settings: { meetingStrategy: 'debate' },
+    })
+
+    await postHuman(h.app, roomId, '开始评审')
+    await waitFor(async () => {
+      const ms = await listMessages(h.app, roomId)
+      return (
+        ms.some((m) => m.personaId === w1.personaId && m.status === 'done') &&
+        ms.some((m) => m.personaId === w2.personaId && m.status === 'done')
+      )
+    })
+    expect(h.captured.find((b) => b.model === 'w2')!.raw).toContain('甲结论XYZ')
+  })
+
+  test('meetingStrategy=split：批量点名并行执行，互相不可见', async () => {
+    const h = await setup({
+      fac: batchCallOnFence([
+        ['甲', '核对鉴权边界'],
+        ['乙', '核对性能瓶颈'],
+      ]),
+      w1: '甲结论XYZ',
+      w2: '乙结论ABC',
+    })
+    const fac = await makePersona(h.app, 'fac', '主持')
+    const w1 = await makePersona(h.app, 'w1', '甲')
+    const w2 = await makePersona(h.app, 'w2', '乙')
+    const roomId = await openRoom(h.app, [fac.personaId, w1.personaId, w2.personaId], {
+      mode: 'meeting',
+      seatRoles: { facilitator: fac.personaId },
+      settings: { meetingStrategy: 'split' },
+    })
+
+    await postHuman(h.app, roomId, '开始评审')
+    await waitFor(async () => {
+      const ms = await listMessages(h.app, roomId)
+      return (
+        ms.some((m) => m.personaId === w1.personaId && m.status === 'done') &&
+        ms.some((m) => m.personaId === w2.personaId && m.status === 'done')
+      )
+    })
+    expect(h.captured.find((b) => b.model === 'w2')!.raw).not.toContain('甲结论XYZ')
+  })
+
+  test('无主持人时 split 同样降级为轮流发言', async () => {
+    const h = await setup()
+    const p1 = await makePersona(h.app, 'm1')
+    const roomId = await openRoom(h.app, [p1.personaId], {
+      mode: 'meeting',
+      settings: { meetingStrategy: 'split' },
+    })
+
+    await postHuman(h.app, roomId, '开场')
+    await waitFor(async () => {
+      const ms = await listMessages(h.app, roomId)
+      return ms.some((m) => m.personaId === p1.personaId && m.status === 'done')
+    })
+    expect(modelCallCount(h.captured, 'm1')).toBe(1)
+    expect(h.repos.eventLogs.listByRoom(roomId).some((e) => e.kind === 'discussion_degraded')).toBe(
+      true,
+    )
+  })
+
+  test('汇总轮只读：模型输出工具块也不会执行任何工具', async () => {
+    let prepared = 0
+    const toolExecutor: ToolExecutor = {
+      prepare: () => {
+        prepared += 1
+        return []
+      },
+      execute: async () => ({ records: [], injection: null }),
+    }
+    const h = await setup(
+      {
+        m1: '甲并行内容XYZ',
+        m2: '乙并行内容ABC',
+        sum: '```zebby-tool\n{"server":"builtin","tool":"shell.run","arguments":{"command":"echo hi"}}\n```',
+      },
+      undefined,
+      undefined,
+      { toolExecutor },
+    )
+    const p1 = await makePersona(h.app, 'm1')
+    const p2 = await makePersona(h.app, 'm2')
+    const sum = await makePersona(h.app, 'sum')
+    const roomId = await openRoom(h.app, [p1.personaId, p2.personaId, sum.personaId], {
+      settings: { autoReply: 'parallel', parallelMax: 2, summaryPersonaId: sum.personaId },
+    })
+
+    await postHuman(h.app, roomId, '一起聊聊')
+    await waitFor(async () => {
+      const ms = await listMessages(h.app, roomId)
+      return ms.filter((m) => m.senderKind === 'persona' && m.status === 'done').length === 2
+    })
+    await sleep(500)
+
+    expect(prepared).toBe(0)
+    const ms = await listMessages(h.app, roomId)
+    expect(ms.filter((m) => m.personaId === sum.personaId)).toHaveLength(0)
   })
 })

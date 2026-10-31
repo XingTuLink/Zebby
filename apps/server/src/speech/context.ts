@@ -37,6 +37,7 @@ import {
   runtimeLine,
 } from '../tools/capabilities.js'
 import { resolveRoomWorkspace, type RoomWorkspace } from '../tools/workspace.js'
+import { recentShellChanges } from '../tools/shell/changes.js'
 import { buildToolsBlock } from '../mcp/tool-catalog.js'
 import {
   parseRoomSettingsJson,
@@ -189,6 +190,7 @@ const RICH_CONTENT_RULES = [
   '  只允许 title、xAxis、yAxis、series、legend、tooltip（只能是 true/false）、grid、color；',
   '  series 的 type 只能是 bar、line、pie、scatter；数据点用数字/字符串/{"name","value"}，',
   '  轴可带 max/min 固定刻度，系列 label 可写 show 与 position（top/right/inside 等），',
+  '  双轴图把 yAxis 写成两项并让系列用 yAxisIndex（0/1）标明所属轴，',
   '  不要写函数、回调、formatter 或其它未知字段，颜色只写 #rgb/#rrggbb 或语义 token。',
   '- 数学公式用 $...$（行内）或 $$...$$（块级）。',
   '- 完整网页或交互页面用 ```html 围栏，客户端会直接在气泡里内嵌预览。',
@@ -355,6 +357,12 @@ export interface BuildContextOptions {
   filesDir?: string
   /** 定时任务触发：注入任务说明与产出要求，替代闲聊历史 */
   taskContext?: TaskContextOptions
+  /** 并行分工：本轮只做这一份子任务（会议批量点名时由主持人给出） */
+  callOnTask?: string | null
+  /** 汇总轮：带作者标注的本批原帖全文，避免滑出窗口后汇总者看不到 */
+  summaryBlock?: string | null
+  /** 自由模式并行批次：同批同时在答的分身数量（含自己），用于注入分工提示 */
+  parallelPeers?: number
 }
 
 /** @ 点名硬指令：任何模式下被点到都必须正面回应真人 */
@@ -362,6 +370,43 @@ const MENTION_DIRECTIVE =
   '# 点名规则\n' +
   '真人刚刚在消息里用 @ 点了你的名，这条消息是直接对你说的：你必须正面回应，' +
   '严禁输出静默标记，严禁假装没看见或安排别人代答。直接回答真人的问题或接住他的话题。'
+
+/** 主持人纯调度：点名本身即可构成一回合，不必写寒暄正文 */
+const FACILITATOR_BREVITY_DIRECTIVE =
+  '# 调度回合\n' +
+  '点名、调整议程、收尾这类调度动作可以只输出动作块，不写寒暄、不复述上一轮内容，' +
+  '也不要为了凑正文而说空话；需要解释或总结时再正常发言。'
+
+/** 并行批次分工提示：同批分身看不到彼此，谁都不要从头把问题讲一遍 */
+const PARALLEL_PEERS_DIRECTIVE = (peers: number): string =>
+  '# 并行作答\n' +
+  `同一条消息还有另外 ${peers - 1} 位分身正在同时作答，你们彼此看不到对方的回答。` +
+  '只讲你自己最独特、最有价值的角度，不要复述问题背景，不要面面俱到，' +
+  '也不要假设别人已经讲过或没讲过什么。\n' +
+  '同批可能有人正在改动工作区，动手前先校验现状；写操作会排队执行，' +
+  '不要假设你看到的文件在写回时仍然没变。'
+
+/**
+ * 最近工作区变更：把同房分身刚用 shell 产生的改动摘要交给后来者，
+ * 串行锁只保证执行顺序，无法让下一位自动知道前一位改了什么。
+ */
+function buildShellChangesBlock(roomId: string, now: number): string {
+  const list = recentShellChanges(roomId, now)
+  if (list.length === 0) return ''
+  const showList = (items: string[]): string =>
+    items.length > 6 ? `${items.slice(0, 6).join('、')} 等 ${items.length} 项` : items.join('、')
+  const lines = list.map((item) => {
+    const detail: string[] = []
+    if (item.added.length > 0) detail.push(`新增 ${showList(item.added)}`)
+    if (item.modified.length > 0) detail.push(`修改 ${showList(item.modified)}`)
+    if (item.removed.length > 0) detail.push(`删除 ${showList(item.removed)}`)
+    return `- \`${item.command}\`：${detail.join('；')}`
+  })
+  return (
+    '【最近工作区变更】（同房分身刚用 shell 改过这些文件，动手前先核实现状，别重复劳动）\n' +
+    lines.join('\n')
+  )
+}
 
 /** 工具额度用尽：强制收口成正面回答，避免只宣布"再查一次"却没有下文 */
 const TOOLS_EXHAUSTED_DIRECTIVE =
@@ -414,7 +459,18 @@ export function buildPersonaContext(
     opts.filesDir,
   )
   /** 房间关掉总开关时为空；管理员发言触发时额外列出全局配置工具 */
-  const toolsBlock = buildToolsBlock(repos, room, persona, { configAccess: opts.configAccess })
+  // 汇总轮只读：不列任何工具，模型不会尝试边汇总边改工作区
+  const toolsBlock = opts.summaryBlock
+    ? null
+    : buildToolsBlock(repos, room, persona, { configAccess: opts.configAccess })
+  // 同房 shell 改动：让后来者知道工作区已经不是自己记忆里的样子
+  const shellChangesBlock = buildShellChangesBlock(room.id, triggerTs)
+  // 汇总轮：原帖可能已滑出窗口，逐字补进上下文，只读不引入同批以外的内容
+  const summaryPromptBlock = opts.summaryBlock
+    ? '【待汇总的本批原帖】（以下是本轮并行回答的完整内容，逐字引用；' +
+      '只提炼结论与分歧，不要复述过程，也不要编造其中没有的观点）\n' +
+      opts.summaryBlock
+    : ''
   // 在席说话人名集合：用于把"整段只抄了一个名字"的无效发言挡在历史之外
   const speakerNames = roomSpeakerNames(repos, room.id)
 
@@ -438,6 +494,9 @@ export function buildPersonaContext(
     if (opts.autoChain) systemParts.push(AUTO_CHAIN_DIRECTIVE)
     if (opts.mentioned) systemParts.push(MENTION_DIRECTIVE)
     if (opts.toolsExhausted) systemParts.push(TOOLS_EXHAUSTED_DIRECTIVE)
+    if (opts.parallelPeers && opts.parallelPeers > 1) {
+      systemParts.push(PARALLEL_PEERS_DIRECTIVE(opts.parallelPeers))
+    }
     const filteredHistory = repos.messages
       .listLatest(room.id, HISTORY_WINDOW)
       .filter(
@@ -455,6 +514,8 @@ export function buildPersonaContext(
       systemParts.filter(Boolean).join('\n'),
       signalsBlock,
       workspaceBlock,
+      shellChangesBlock,
+      summaryPromptBlock,
       opts.toolResultsBlock ?? '',
     ]
       .filter(Boolean)
@@ -485,7 +546,11 @@ export function buildPersonaContext(
     HUMAN_VERBATIM_RULE,
     ...(opts.mentioned ? [MENTION_DIRECTIVE] : []),
     ...(opts.toolsExhausted ? [TOOLS_EXHAUSTED_DIRECTIVE] : []),
+    ...(opts.parallelPeers && opts.parallelPeers > 1
+      ? [PARALLEL_PEERS_DIRECTIVE(opts.parallelPeers)]
+      : []),
     ...(functionPrompt ? ['# 你的会议职能\n' + functionPrompt] : []),
+    ...(seatRole === 'facilitator' ? [FACILITATOR_BREVITY_DIRECTIVE] : []),
     signalsBlock,
   ]
     .filter(Boolean)
@@ -494,10 +559,25 @@ export function buildPersonaContext(
 
   // 工作区背景独立成块：预算固定，不被下方聊天历史挤占
   if (workspaceBlock) blocks.push({ role: 'system', content: workspaceBlock })
+  if (shellChangesBlock) blocks.push({ role: 'system', content: shellChangesBlock })
   if (opts.toolResultsBlock) blocks.push({ role: 'system', content: opts.toolResultsBlock })
 
   const situation = buildSituationBlock(repos, room, opts.currentSpeakOrder ?? [])
   if (situation) blocks.push({ role: 'system', content: situation })
+
+  // 批量点名并行：每人只拿到自己的子任务，看不到同批其他人的 task
+  if (opts.callOnTask) {
+    blocks.push({
+      role: 'system',
+      content:
+        '【本轮的独立任务】主持人把本轮拆成了多份并行任务，你只负责下面这一份；' +
+        '不要复述别人的任务，也不要假装已经了解他们的结论。\n' +
+        opts.callOnTask,
+    })
+  }
+
+  // 汇总轮原帖区块与自由轨共用同一段文案
+  if (summaryPromptBlock) blocks.push({ role: 'system', content: summaryPromptBlock })
 
   // 当前生效摘要：房主编辑立即在此生效（新版本原子切指针）
   let summaryBlock: string | null = null

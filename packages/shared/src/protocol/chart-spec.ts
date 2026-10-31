@@ -86,6 +86,9 @@ const chartSeriesSchema = z
     name: chartString.optional(),
     type: chartSeriesTypeSchema,
     data: z.array(chartDatumSchema).max(CHART_POINTS_MAX),
+    /** 双轴图里系列绑定到第几条坐标轴（0/1）；缺省 0 */
+    xAxisIndex: z.number().int().min(0).max(1).optional(),
+    yAxisIndex: z.number().int().min(0).max(1).optional(),
     /** 堆叠组名：同一组名的系列叠放 */
     stack: chartString.optional(),
     smooth: z.boolean().optional(),

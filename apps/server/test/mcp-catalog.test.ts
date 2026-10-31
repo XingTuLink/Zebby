@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { createRepositories, openDatabase, type OpenedDatabase, type Repositories } from '@zebby/db'
 import { DEFAULT_WORKSPACE_ID } from '../src/domain.js'
 import { TOOL_CATALOG_MAX, buildToolsBlock } from '../src/mcp/tool-catalog.js'
+import { ToolRunner } from '../src/mcp/tool-runner.js'
 
 let opened: OpenedDatabase | null = null
 let dbPath = ''
@@ -36,11 +37,15 @@ function setup() {
   return { repos, persona, room }
 }
 
-function addServer(repos: Repositories, tools: Array<{ name: string; description: string }>) {
+function addServer(
+  repos: Repositories,
+  tools: Array<{ name: string; description: string }>,
+  name = '搜索服务器',
+) {
   const server = repos.mcpServers.create({
     workspaceId: DEFAULT_WORKSPACE_ID,
-    name: '搜索服务器',
-    nameKey: '搜索服务器',
+    name,
+    nameKey: name,
     transport: 'stdio',
     command: 'bun',
     argsJson: '[]',
@@ -98,6 +103,7 @@ describe('MCP 工具清单注入', () => {
     const empty = buildToolsBlock(repos, room, persona)!
     expect(empty).toContain('内置工具 / sheet.read')
     expect(empty).toContain('内置工具 / run_js')
+    expect(empty).not.toContain('web.fetch')
     const server = addServer(repos, [{ name: 'search', description: '联网搜索' }])
     repos.mcpServers.setBindings(persona.id, [{ serverId: server.id, toolName: 'missing' }])
     const block = buildToolsBlock(repos, room, persona)!
@@ -145,11 +151,11 @@ describe('MCP 工具清单注入', () => {
       tools.map((tool) => ({ serverId: server.id, toolName: tool.name })),
     )
     const block = buildToolsBlock(repos, room, persona)!
-    // 内置工具先占 7 个名额，MCP 只列前 13 个
+    // 内置工具先占 6 个名额，MCP 只列前 14 个
     expect(block).toContain('tool_00')
-    expect(block).toContain('tool_12')
-    expect(block).not.toContain('tool_13')
-    expect(block).toContain('另有 10 个已绑定工具未列出')
+    expect(block).toContain('tool_13')
+    expect(block).not.toContain('tool_14')
+    expect(block).toContain('另有 9 个已绑定工具未列出')
   })
 
   test('shell 未开启时不列 shell/fs 工具，开启后列出', () => {
@@ -179,5 +185,65 @@ describe('MCP 工具清单注入', () => {
     expect(block).toContain('已绑定工具未列出')
     // 清单预算 2400 + 前后固定提示语（含内置工具说明）
     expect(block.length).toBeLessThan(3400)
+  })
+})
+
+describe('MCP 工具授权解析', () => {
+  const runner = (repos: Repositories) => new ToolRunner(repos, {} as never)
+
+  test('模型省略服务器名末尾的版本括注：仍命中启用中的服务器', () => {
+    const { repos, persona } = setup()
+    const server = addServer(
+      repos,
+      [{ name: 'web_search', description: '联网搜索' }],
+      'z-search（0.3.1）',
+    )
+    repos.mcpServers.setBindings(persona.id, [{ serverId: server.id, toolName: 'web_search' }])
+    const [prepared] = runner(repos).prepare(persona, [
+      { server: 'z-search', tool: 'web_search', arguments: {} },
+    ])
+    expect(prepared!.record.status).toBe('running')
+  })
+
+  test('同名启用服务器多于一台：不猜测，仍按未授权拒绝', () => {
+    const { repos, persona } = setup()
+    const first = addServer(
+      repos,
+      [{ name: 'web_search', description: '联网搜索' }],
+      'z-search（0.3.1）',
+    )
+    const second = addServer(
+      repos,
+      [{ name: 'web_search', description: '联网搜索' }],
+      'z-search（0.3.2）',
+    )
+    repos.mcpServers.setBindings(persona.id, [
+      { serverId: first.id, toolName: 'web_search' },
+      { serverId: second.id, toolName: 'web_search' },
+    ])
+    const [prepared] = runner(repos).prepare(persona, [
+      { server: 'z-search', tool: 'web_search', arguments: {} },
+    ])
+    expect(prepared!.record.status).toBe('denied')
+  })
+
+  test('模型写的是停用服务器的完整名字：仍拒绝，不回退到同名启用服务器', () => {
+    const { repos, persona } = setup()
+    const active = addServer(
+      repos,
+      [{ name: 'web_search', description: '联网搜索' }],
+      'z-search（0.3.1）',
+    )
+    const disabled = addServer(
+      repos,
+      [{ name: 'web_search', description: '联网搜索' }],
+      'z-search（0.2.9）',
+    )
+    repos.mcpServers.update(disabled.id, { enabled: false })
+    repos.mcpServers.setBindings(persona.id, [{ serverId: active.id, toolName: 'web_search' }])
+    const [prepared] = runner(repos).prepare(persona, [
+      { server: 'z-search（0.2.9）', tool: 'web_search', arguments: {} },
+    ])
+    expect(prepared!.record.status).toBe('denied')
   })
 })

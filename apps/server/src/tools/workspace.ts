@@ -233,17 +233,58 @@ export function resolveWorkspacePath(
 
 /* ------------------------------ 房间级互斥 ------------------------------ */
 
-const roomQueues = new Map<string, Promise<unknown>>()
+/** 排队超过该时长直接判定工作区繁忙，避免一条慢命令拖住整场讨论 */
+const QUEUE_TIMEOUT_MS = 30_000
 
-/** 同房间的 shell.run / fs.write / 产物扫描串行化，避免多分身互相覆盖 */
-export async function runRoomExclusive<T>(roomId: string, fn: () => Promise<T>): Promise<T> {
-  const previous = roomQueues.get(roomId) ?? Promise.resolve()
-  const current = previous.then(fn, fn)
-  const tail = current.catch(() => undefined)
-  roomQueues.set(roomId, tail)
+const workspaceQueues = new Map<string, Promise<unknown>>()
+
+/** 互斥键：绑定同一目录的多个房间共用一把锁，读写仍然串行 */
+export function workspaceLockKey(workspace: RoomWorkspace): string {
+  return normalizeForCompare(workspace.root)
+}
+
+/** 互斥排队失败：kind=busy 超时，kind=aborted 入队前已被中止 */
+export class WorkspaceQueueError extends Error {
+  constructor(readonly kind: 'busy' | 'aborted') {
+    super(`workspace queue ${kind}`)
+    this.name = 'WorkspaceQueueError'
+  }
+}
+
+/**
+ * 同一工作区的 shell.run / fs.write / 产物扫描串行化，避免多分身互相覆盖。
+ * 入队前与真正执行前都检查中止状态，被中止的命令不会 spawn。
+ */
+export async function runRoomExclusive<T>(
+  key: string,
+  fn: () => Promise<T>,
+  signal?: AbortSignal,
+  timeoutMs: number = QUEUE_TIMEOUT_MS,
+): Promise<T> {
+  if (signal?.aborted) throw new WorkspaceQueueError('aborted')
+
+  const previous = workspaceQueues.get(key) ?? Promise.resolve()
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  // 先同步占位，后到者一定排在本次之后，不会同时进入临界区
+  const tail = previous.catch(() => undefined).then(() => gate)
+  workspaceQueues.set(key, tail)
+
   try {
-    return await current
+    const ready = await Promise.race([
+      previous.catch(() => undefined).then(() => true),
+      new Promise<boolean>((resolve) => {
+        const timer = setTimeout(() => resolve(false), timeoutMs)
+        timer.unref?.()
+      }),
+    ])
+    if (!ready) throw new WorkspaceQueueError('busy')
+    if (signal?.aborted) throw new WorkspaceQueueError('aborted')
+    return await fn()
   } finally {
-    if (roomQueues.get(roomId) === tail) roomQueues.delete(roomId)
+    release()
+    if (workspaceQueues.get(key) === tail) workspaceQueues.delete(key)
   }
 }

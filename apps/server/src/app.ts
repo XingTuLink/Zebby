@@ -3405,16 +3405,22 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
           const targets = resolveInvokeTargets(room, mentionIds)
           invoker.start(room, targets, 'human', { mentioned: true, configAccess })
         } else if (room.mode === 'free') {
-          const mode = parseRoomSettingsJson(room.settingsJson).autoReply ?? 'round'
+          const settings = parseRoomSettingsJson(room.settingsJson)
+          const mode = settings.autoReply ?? 'round'
           const targets = invoker.eligibleTargets(room)
           if (targets.length > 0) {
-            if (mode === 'parallel') invoker.start(room, targets, 'human', { configAccess })
-            else if (mode === 'round') invoker.startChain(room, targets, { configAccess })
+            if (mode === 'parallel') {
+              // 并行取人上限：@ 点名走上面的分支，不受此限
+              const picked = targets.slice(0, settings.parallelMax ?? 3)
+              if (picked.length > 0) {
+                invoker.start(room, picked, 'human', { configAccess, parallel: picked.length >= 2 })
+              }
+            } else if (mode === 'round') invoker.startChain(room, targets, { configAccess })
           }
         } else {
           // 会议模式＝自主讨论：主持人开场并逐轮点名，发言完自动回到主持人；
           // 主持人席位空缺/归档/模型停用时降级为按座次轮流发言，不会静默吞掉真人发言
-          invoker.startDiscussion(room)
+          invoker.startDiscussion(room, { configAccess })
         }
       }
       return c.json(toMessageDto(row), 201)

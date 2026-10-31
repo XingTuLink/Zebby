@@ -138,6 +138,10 @@ export const messagePayloadSchema = z.discriminatedUnion('type', [
       attachments: z.array(mediaAttachmentSchema).max(MESSAGE_ATTACHMENTS_MAX).optional(),
       /** 本轮生成的产物（最多 ARTIFACT_REFS_MAX 个），气泡内渲染为产物卡 */
       artifacts: artifactRefsSchema.optional(),
+      /** 本条是并行批次的总结帖：指向被汇总的原帖 id，前端据此折叠展示 */
+      summaryOf: z.array(z.string().min(1)).max(10).optional(),
+      /** presentation 标记：facilitation=纯调度记录，前端渲染为单行动作条 */
+      kind: z.literal('facilitation').optional(),
     })
     .strict(),
   z

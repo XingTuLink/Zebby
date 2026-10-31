@@ -4,7 +4,6 @@ import { builtinError, type BuiltinToolContext, type BuiltinToolResult } from '.
 import { parseTaskDraft, taskCreate, taskList, taskRunNow, taskUpdate } from './task.js'
 import { sheetList, sheetRead, sheetWrite } from './sheet.js'
 import { runJs } from './run-js.js'
-import { webFetch } from './web-fetch.js'
 import { docWrite } from './doc-write.js'
 import { pdfWrite } from './pdf-write.js'
 import { shellRun } from './shell/run.js'
@@ -89,21 +88,6 @@ export const BUILTIN_TOOLS: readonly BuiltinToolDef[] = [
         timeoutMs: { type: 'number', description: '执行超时毫秒，缺省 3000，上限 10000' },
       },
       required: ['code'],
-    },
-  },
-  {
-    name: 'web.fetch',
-    description: '抓取网页正文并转为 Markdown；拒绝内网与 localhost',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        url: { type: 'string', description: '要读取的网页地址，必须是 http 或 https' },
-        maxBytes: {
-          type: 'number',
-          description: '响应体读取上限字节数，缺省 5MB，上限 5MB（可按需调小以节省 token）',
-        },
-      },
-      required: ['url'],
     },
   },
   {
@@ -357,8 +341,6 @@ export class BuiltinTools {
           return await sheetWrite(this.repos, this.filesDir, context, args, artifact)
         case 'run_js':
           return await runJs(this.repos, this.filesDir, context, args, artifact)
-        case 'web.fetch':
-          return await webFetch(this.repos, this.filesDir, context, args)
         case 'doc.write':
           return await docWrite(this.repos, this.filesDir, context, args, artifact)
         case 'pdf.write':

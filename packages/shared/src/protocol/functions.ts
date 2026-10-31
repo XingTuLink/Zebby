@@ -19,6 +19,8 @@ export const facActionSchema = z.discriminatedUnion('type', [
       type: z.literal('call_on'),
       target: nameField,
       reason: reasonField,
+      /** 并行分工：给被点名者的子问题/视角，批量点名时每人一条 */
+      task: z.string().trim().max(200).optional(),
     })
     .strict(),
   z

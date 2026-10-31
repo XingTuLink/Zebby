@@ -5,8 +5,15 @@ import type { Repositories } from '@zebby/db'
 import { parseRoomSettingsJson } from '../../serializers.js'
 import { buildArtifactRefs, scanArtifacts } from '../artifact-scan.js'
 import { builtinError, type BuiltinToolContext, type BuiltinToolResult } from '../common.js'
-import { resolveRoomWorkspace, resolveWorkspacePath, runRoomExclusive } from '../workspace.js'
+import {
+  WorkspaceQueueError,
+  resolveRoomWorkspace,
+  resolveWorkspacePath,
+  runRoomExclusive,
+  workspaceLockKey,
+} from '../workspace.js'
 import { checkCommand } from './denylist.js'
+import { diffSnapshot, recordShellChange, snapshotWorkspace, type Snapshot } from './changes.js'
 import { buildChildEnv } from './env.js'
 import { resolveShell, shellArgs } from './platform.js'
 
@@ -225,17 +232,40 @@ export async function shellRun(
     args.env && typeof args.env === 'object' ? (args.env as Record<string, unknown>) : undefined
 
   const shell = resolveShell()
-  const outcome = await runRoomExclusive(context.room.id, () =>
-    executeCommand(
-      shell.path,
-      shellArgs(shell, command),
-      cwd,
-      buildChildEnv(envExtra),
-      timeoutMs,
+  // 执行前后各取一次文件指纹：串行锁只保证顺序，后一位分身需要知道前一位改了什么
+  let beforeSnapshot: Snapshot = new Map()
+  let afterSnapshot: Snapshot = new Map()
+  let outcome: RunResult
+  try {
+    outcome = await runRoomExclusive(
+      workspaceLockKey(workspace),
+      async () => {
+        beforeSnapshot = snapshotWorkspace(workspace.root)
+        const result = await executeCommand(
+          shell.path,
+          shellArgs(shell, command),
+          cwd,
+          buildChildEnv(envExtra),
+          timeoutMs,
+          context.signal,
+          context.onOutput,
+        )
+        afterSnapshot = snapshotWorkspace(workspace.root)
+        return result
+      },
       context.signal,
-      context.onOutput,
-    ),
-  )
+    )
+  } catch (err) {
+    if (err instanceof WorkspaceQueueError) {
+      return builtinError(
+        err.kind === 'busy'
+          ? '工作区繁忙：同一工作区还有命令在执行，排队超过 30 秒，请稍后重试'
+          : '命令已被中止，未启动执行',
+      )
+    }
+    throw err
+  }
+  recordWorkspaceChange(repos, context, command, beforeSnapshot, afterSnapshot, outcome)
 
   if (outcome.spawnError) {
     return builtinError(`无法启动 ${shell.label}：${outcome.spawnError}`)
@@ -269,6 +299,46 @@ export async function shellRun(
     isError: false,
     artifacts: buildArtifactRefs(workspace, scan.registered),
   }
+}
+
+/** 变更集展示上限：一条 npm install 可能产生成千上万项，上下文只留摘要 */
+const CHANGE_LIST_MAX = 20
+
+/** 比对执行前后的工作区指纹，记录变更集供同房下一轮发言参考 */
+function recordWorkspaceChange(
+  repos: Repositories,
+  context: BuiltinToolContext,
+  command: string,
+  before: Snapshot,
+  after: Snapshot,
+  outcome: RunResult,
+): void {
+  // 中止的命令进程树被打断，文件状态不可信，不记变更
+  if (outcome.aborted || outcome.spawnError) return
+  const diff = diffSnapshot(before, after)
+  if (diff.added.length + diff.modified.length + diff.removed.length === 0) return
+  const shown = command.replace(/\s+/g, ' ').trim().slice(0, 160)
+  const clamp = (list: string[]): string[] =>
+    list.length > CHANGE_LIST_MAX
+      ? [...list.slice(0, CHANGE_LIST_MAX), `…共 ${list.length} 项`]
+      : list
+  const summary = {
+    added: clamp(diff.added),
+    modified: clamp(diff.modified),
+    removed: clamp(diff.removed),
+  }
+  recordShellChange(context.room.id, {
+    personaId: context.personaId,
+    command: shown,
+    at: Date.now(),
+    ...summary,
+  })
+  repos.eventLogs.append({
+    roomId: context.room.id,
+    kind: 'shell_change',
+    at: new Date(),
+    payload: { personaId: context.personaId, command: shown, ...summary },
+  })
 }
 
 function formatOutcome(

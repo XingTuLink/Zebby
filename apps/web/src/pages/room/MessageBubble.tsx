@@ -6,8 +6,10 @@ import {
   Check,
   ChevronDown,
   Copy,
+  Layers,
   Loader2,
   Maximize2,
+  Megaphone,
   MessagesSquare,
   Pin,
   Quote as QuoteIcon,
@@ -53,6 +55,13 @@ function ArtifactList({ roomId, artifacts }: { roomId: string; artifacts?: Artif
   )
 }
 
+/** 总结帖折叠条里的一条原始回答 */
+export interface SummarySource {
+  id: string
+  name: string
+  text: string
+}
+
 export interface MessageBubbleProps {
   message: MessageDto
   displayName: string
@@ -85,6 +94,8 @@ export interface MessageBubbleProps {
   chainParts?: MessageDto[]
   /** 任务卡跳转任务面板；无权查看面板时缺省 */
   onOpenTask?: () => void
+  /** 总结帖汇总的原帖（按 summaryOf 顺序解析，默认收起） */
+  summarySources?: SummarySource[]
 }
 
 export function MessageBubble({
@@ -111,6 +122,7 @@ export function MessageBubble({
   onCite,
   chainParts,
   onOpenTask,
+  summarySources,
 }: MessageBubbleProps) {
   const { t } = useTranslation()
   const isPersona = message.senderKind === 'persona'
@@ -325,6 +337,21 @@ export function MessageBubble({
         <div className="rounded-card bg-surface px-3 py-2 text-[13px] text-tertiary shadow-card">
           {fallbackText ?? t('richText.unsupportedMessage')}
         </div>
+      </div>
+    )
+  }
+
+  // 纯调度回合：主持人只点名、不发正文，压成一行动作条，不撑高时间线
+  if (message.payload.type === 'text' && message.payload.kind === 'facilitation') {
+    return (
+      <div id={`msg-${message.id}`} className="flex justify-center">
+        <span className="flex max-w-full items-center gap-1.5 rounded-pill bg-muted px-3 py-1 text-[11px] text-tertiary">
+          <Megaphone size={11} strokeWidth={1.7} className="shrink-0 text-accent" />
+          <span className="shrink-0">{t('rooms.facilitationTag', { name: displayName })}</span>
+          {message.payload.text.trim() ? (
+            <span className="truncate text-secondary">{message.payload.text}</span>
+          ) : null}
+        </span>
       </div>
     )
   }
@@ -557,6 +584,13 @@ export function MessageBubble({
               highlightId={cardHighlightId}
             />
           ) : null}
+          {message.payload.type === 'text' && message.payload.summaryOf?.length ? (
+            <SummarySources
+              sources={summarySources ?? []}
+              count={message.payload.summaryOf.length}
+              onJump={onJumpRef}
+            />
+          ) : null}
           {message.payload.type === 'text' && message.payload.artifacts?.length ? (
             <div className="mt-2">
               <ArtifactList roomId={message.roomId} artifacts={message.payload.artifacts} />
@@ -698,6 +732,54 @@ interface ActionItem {
   label: string
   icon: ReactNode
   onClick: () => void
+}
+
+/** 并行批次的总结帖：默认收起，展开后可逐条跳回被汇总的原帖 */
+function SummarySources({
+  sources,
+  count,
+  onJump,
+}: {
+  sources: SummarySource[]
+  count: number
+  onJump: (id: string) => void
+}) {
+  const { t } = useTranslation()
+  const [open, setOpen] = useState(false)
+
+  return (
+    <div className="mt-1.5 min-w-0 rounded-tag border border-line bg-muted/60">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-[11px] text-tertiary transition-colors hover:text-content"
+      >
+        <Layers size={11} strokeWidth={1.7} className="shrink-0" />
+        <span className="flex-1 truncate text-left">{t('rooms.summarySources', { count })}</span>
+        <ChevronDown
+          size={11}
+          strokeWidth={1.8}
+          className={cn('shrink-0 transition-transform duration-[180ms]', open && 'rotate-180')}
+        />
+      </button>
+      {open && sources.length > 0 ? (
+        <div className="flex flex-col gap-1 px-2.5 pb-2">
+          {sources.map((source) => (
+            <button
+              key={source.id}
+              type="button"
+              onClick={() => onJump(source.id)}
+              className="min-w-0 rounded-tag bg-surface px-2 py-1.5 text-left transition-colors hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              <span className="block text-[11px] font-medium text-secondary">{source.name}</span>
+              <span className="line-clamp-2 text-[12px] text-tertiary">{source.text}</span>
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  )
 }
 
 /** 气泡右键菜单：长消息时在光标位置就近给出 引用/钉住/回复/复制 */

@@ -42,6 +42,30 @@ test('轴 max/min、label.position、label 颜色与圆角通过校验', () => {
   ).toBe(false)
 })
 
+test('双轴柱线图：系列 yAxisIndex 被接受（模型真实输出回归）', () => {
+  const dualAxis = {
+    title: { text: '示例数据：一周任务量与平均耗时（虚构）' },
+    tooltip: true,
+    legend: {},
+    grid: {},
+    color: ['#4c8bf5', '#f5954c'],
+    xAxis: { type: 'category', data: ['周一', '周二', '周三', '周四', '周五', '周六', '周日'] },
+    yAxis: [
+      { type: 'value', name: '任务数' },
+      { type: 'value', name: '耗时(h)' },
+    ],
+    series: [
+      { name: '完成任务', type: 'bar', data: [12, 18, 15, 22, 20, 9, 6] },
+      { name: '平均耗时', type: 'line', yAxisIndex: 1, data: [2.1, 2.8, 2.4, 3.2, 3.0, 1.5, 1.1] },
+    ],
+  }
+  expect(parseChartSpecJson(JSON.stringify(dualAxis)).ok).toBe(true)
+  // 轴索引只允许 0/1，越界仍拒绝
+  expect(
+    chartSpecSchema.safeParse({ series: [{ type: 'bar', data: [1], yAxisIndex: 3 }] }).success,
+  ).toBe(false)
+})
+
 test('未知顶层键被拒（白名单）', () => {
   expect(chartSpecSchema.safeParse({ ...barSpec, dataset: {} }).success).toBe(false)
   expect(chartSpecSchema.safeParse({ ...barSpec, animation: true }).success).toBe(false)

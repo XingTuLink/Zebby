@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { ARTIFACT_REFS_MAX, type ArtifactRef, type ToolCallRecord } from '@zebby/shared'
-import type { PersonaRow, Repositories, RoomRow } from '@zebby/db'
+import type { McpServerRow, PersonaRow, Repositories, RoomRow } from '@zebby/db'
 import { parseRoomSettingsJson } from '../serializers.js'
 import {
   BUILTIN_SERVER_NAME,
@@ -71,6 +71,18 @@ export interface ToolExecutor {
     onUpdate?: (records: ToolCallRecord[]) => void,
     context?: ToolRunContext,
   ): Promise<ToolRunOutcome>
+}
+
+/**
+ * 服务器名归一：去掉首尾空白与末尾成对的括注（版本号、备注）。
+ * 模型常把「z-search（0.3.1）」简写成「z-search」，归一后仍能命中同一台服务器。
+ */
+function normalizeServerName(name: string): string {
+  return name
+    .trim()
+    .replace(/\s*[（(][^（）()]*[）)]\s*$/u, '')
+    .trim()
+    .toLowerCase()
 }
 
 /** 工具结果里不允许出现围栏与工具标记，避免回流成动作块 */
@@ -158,6 +170,15 @@ export class ToolRunner implements ToolExecutor {
   ): PreparedToolCall[] {
     const servers = this.repos.mcpServers.listByWorkspace(persona.workspaceId)
     const byName = new Map(servers.map((server) => [server.name.trim(), server]))
+    // 归一名字只收录启用中的服务器：模型省略括注时不会误命中已停用的旧版本
+    const byNormalizedName = new Map<string, McpServerRow[]>()
+    for (const server of servers) {
+      if (server.archivedAt !== null || !server.enabled) continue
+      const key = normalizeServerName(server.name)
+      const list = byNormalizedName.get(key) ?? []
+      list.push(server)
+      byNormalizedName.set(key, list)
+    }
     const bindings = new Set(
       this.repos.mcpServers
         .listBindings(persona.id)
@@ -195,7 +216,10 @@ export class ToolRunner implements ToolExecutor {
         return { record, rawArguments, builtin: true }
       }
 
-      const server = byName.get(request.server.trim())
+      const exact = byName.get(request.server.trim())
+      // 精确名没命中时按归一名字兜底；同名的启用服务器多于一台就不猜，仍按拒绝处理
+      const normalized = byNormalizedName.get(normalizeServerName(request.server)) ?? []
+      const server = exact ?? (normalized.length === 1 ? normalized[0] : undefined)
       const allowed =
         server !== undefined &&
         server.archivedAt === null &&
