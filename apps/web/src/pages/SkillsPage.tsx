@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Check, ChevronDown, Lightbulb, Pencil, Plus, Trash2, Upload } from 'lucide-react'
+import { Archive, Check, ChevronDown, Lightbulb, Pencil, Plus, RotateCcw, Trash2, Upload } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { SkillDto } from '@zebby/shared'
 import {
@@ -45,7 +45,11 @@ export function SkillsPage() {
   const { t } = useTranslation()
   const tt = t as (key: string, options?: Record<string, unknown>) => string
   const queryClient = useQueryClient()
-  const skillsQuery = useQuery({ queryKey: ['skills'], queryFn: api.listSkills })
+  const [showArchived, setShowArchived] = useState(false)
+  const skillsQuery = useQuery({
+    queryKey: ['skills', showArchived],
+    queryFn: () => api.listSkills(showArchived),
+  })
 
   const [editing, setEditing] = useState<SkillDto | null>(null)
   const [creating, setCreating] = useState(false)
@@ -56,6 +60,8 @@ export function SkillsPage() {
 
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ['skills'] })
   const archive = useMutation({ mutationFn: api.archiveSkill })
+  const restore = useMutation({ mutationFn: api.restoreSkill })
+  const removePermanently = useMutation({ mutationFn: api.deleteSkillPermanently })
   const importSkill = useMutation({
     mutationFn: async (file: File) =>
       file.name.toLowerCase().endsWith('.zip')
@@ -123,7 +129,118 @@ export function SkillsPage() {
     }
   }
 
+  async function handleRestore(s: SkillDto) {
+    try {
+      await restore.mutateAsync(s.id)
+      await invalidate()
+    } catch (e) {
+      window.alert(tt(errKeyOf(e)))
+    }
+  }
+
+  async function handlePermanentDelete(s: SkillDto) {
+    if (!window.confirm(tt('skills.permanentDeleteConfirm', { name: s.name }))) return
+    try {
+      await removePermanently.mutateAsync(s.id)
+      await invalidate()
+    } catch (e) {
+      window.alert(tt(errKeyOf(e)))
+    }
+  }
+
   const skills = skillsQuery.data?.skills ?? []
+  const activeSkills = skills.filter((s) => !s.archivedAt)
+  const archivedSkills = skills.filter((s) => s.archivedAt)
+
+  const renderSkillCard = (s: SkillDto) => (
+    <Card key={s.id} className="p-4">
+      <div className="flex items-start gap-4">
+        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-card bg-accent-soft text-accent">
+          <Lightbulb size={18} strokeWidth={1.5} />
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="truncate font-medium">{s.name}</span>
+            {s.alwaysInject ? <Badge tone="accent">{t('skills.alwaysInject')}</Badge> : null}
+            {s.builtin ? <Badge tone="accent">{t('skills.builtin')}</Badge> : null}
+            {s.packageMeta ? (
+              <Badge tone="accent">
+                {s.packageMeta.files > 1 ? t('skills.packageWithScripts') : t('skills.package')}
+              </Badge>
+            ) : null}
+            {s.archivedAt ? <Badge tone="muted">{t('skills.archived')}</Badge> : null}
+            {!s.enabled ? <Badge tone="muted">{t('common.disabled')}</Badge> : null}
+          </div>
+          {s.description ? (
+            <div className="mt-0.5 truncate text-xs text-tertiary">{s.description}</div>
+          ) : null}
+          {s.packageMeta ? (
+            <div className="mt-0.5 text-xs text-tertiary">
+              {tt('skills.packageInfo', {
+                files: s.packageMeta.files,
+                size: Math.max(1, Math.round(s.packageMeta.bytes / 1024)),
+              })}
+            </div>
+          ) : null}
+          <p className="mt-1 line-clamp-2 whitespace-pre-line text-xs text-secondary">{s.body}</p>
+          {s.requires.length > 0 ? (
+            <div className="mt-1 truncate text-xs text-tertiary">
+              {t('skills.requiresLabel')}
+              {s.requires.join(' · ')}
+            </div>
+          ) : null}
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {s.archivedAt ? (
+            <>
+              <Button
+                variant="ghost"
+                className="px-2"
+                onClick={() => void handleRestore(s)}
+                aria-label={t('skills.restore')}
+                title={t('skills.restore')}
+              >
+                <RotateCcw size={15} strokeWidth={1.5} />
+              </Button>
+              <Button
+                variant="ghost"
+                className="px-2 text-danger hover:text-danger"
+                onClick={() => void handlePermanentDelete(s)}
+                aria-label={t('skills.permanentDelete')}
+                title={t('skills.permanentDelete')}
+              >
+                <Trash2 size={15} strokeWidth={1.5} />
+              </Button>
+            </>
+          ) : s.builtin ? null : (
+            <>
+              <Toggle
+                checked={s.enabled}
+                onChange={(next) => toggle.mutate({ id: s.id, enabled: next })}
+                label={t('skills.enabled')}
+              />
+              <Button
+                variant="ghost"
+                className="px-2"
+                onClick={() => setEditing(s)}
+                aria-label={t('common.edit')}
+              >
+                <Pencil size={15} strokeWidth={1.5} />
+              </Button>
+              <Button
+                variant="ghost"
+                className="px-2 text-danger hover:text-danger"
+                onClick={() => void handleArchive(s)}
+                aria-label={t('common.delete')}
+              >
+                <Trash2 size={15} strokeWidth={1.5} />
+              </Button>
+            </>
+          )}
+        </div>
+      </div>
+    </Card>
+  )
 
   return (
     <>
@@ -132,6 +249,14 @@ export function SkillsPage() {
         subtitle={t('skills.subtitle')}
         action={
           <div className="flex items-center gap-2">
+            <Button
+              variant="ghost"
+              aria-pressed={showArchived}
+              onClick={() => setShowArchived((open) => !open)}
+            >
+              <Archive size={15} strokeWidth={1.5} />
+              {showArchived ? t('skills.hideArchived') : t('skills.showArchived')}
+            </Button>
             <Button
               variant="secondary"
               onClick={() => fileRef.current?.click()}
@@ -201,91 +326,28 @@ export function SkillsPage() {
             <Spinner />
           </div>
         ) : skills.length > 0 ? (
-        <div className="flex flex-col gap-3">
-          {skills.map((s) => (
-            <Card key={s.id} className="p-4">
-              <div className="flex items-start gap-4">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-card bg-accent-soft text-accent">
-                  <Lightbulb size={18} strokeWidth={1.5} />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="truncate font-medium">{s.name}</span>
-                    {s.alwaysInject ? <Badge tone="accent">{t('skills.alwaysInject')}</Badge> : null}
-                    {s.builtin ? <Badge tone="accent">{t('skills.builtin')}</Badge> : null}
-                    {s.packageMeta ? (
-                      <Badge tone="accent">
-                        {s.packageMeta.files > 1
-                          ? t('skills.packageWithScripts')
-                          : t('skills.package')}
-                      </Badge>
-                    ) : null}
-                    {!s.enabled ? <Badge tone="muted">{t('common.disabled')}</Badge> : null}
-                  </div>
-                  {s.description ? (
-                    <div className="mt-0.5 truncate text-xs text-tertiary">{s.description}</div>
-                  ) : null}
-                  {s.packageMeta ? (
-                    <div className="mt-0.5 text-xs text-tertiary">
-                      {tt('skills.packageInfo', {
-                        files: s.packageMeta.files,
-                        size: Math.max(1, Math.round(s.packageMeta.bytes / 1024)),
-                      })}
-                    </div>
-                  ) : null}
-                  <p className="mt-1 line-clamp-2 whitespace-pre-line text-xs text-secondary">
-                    {s.body}
-                  </p>
-                  {s.requires.length > 0 ? (
-                    <div className="mt-1 truncate text-xs text-tertiary">
-                      {t('skills.requiresLabel')}
-                      {s.requires.join(' · ')}
-                    </div>
-                  ) : null}
-                </div>
-                <div className="flex shrink-0 items-center gap-1.5">
-                  {s.builtin ? null : (
-                    <>
-                      <Toggle
-                        checked={s.enabled}
-                        onChange={(next) => toggle.mutate({ id: s.id, enabled: next })}
-                        label={t('skills.enabled')}
-                      />
-                      <Button
-                        variant="ghost"
-                        className="px-2"
-                        onClick={() => setEditing(s)}
-                        aria-label={t('common.edit')}
-                      >
-                        <Pencil size={15} strokeWidth={1.5} />
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        className="px-2 text-danger hover:text-danger"
-                        onClick={() => void handleArchive(s)}
-                        aria-label={t('common.delete')}
-                      >
-                        <Trash2 size={15} strokeWidth={1.5} />
-                      </Button>
-                    </>
-                  )}
-                </div>
+          <div className="flex flex-col gap-3">
+            {activeSkills.map(renderSkillCard)}
+            {archivedSkills.length > 0 ? (
+              <div className="mt-3 flex items-center gap-2 border-t border-line pt-3 text-xs text-tertiary">
+                <Archive size={13} strokeWidth={1.5} />
+                {tt('skills.archivedCount', { count: archivedSkills.length })}
               </div>
-            </Card>
-          ))}
-        </div>
-      ) : (
-        <EmptyState
-          icon={<Lightbulb size={28} strokeWidth={1.5} />}
-          text={t('skills.empty')}
-          action={
-            <Button onClick={() => setCreating(true)}>
-              <Plus size={15} strokeWidth={1.5} />
-              {t('skills.add')}
-            </Button>
-          }
-        />
-      )}
+            ) : null}
+            {archivedSkills.map(renderSkillCard)}
+          </div>
+        ) : (
+          <EmptyState
+            icon={<Lightbulb size={28} strokeWidth={1.5} />}
+            text={t('skills.empty')}
+            action={
+              <Button onClick={() => setCreating(true)}>
+                <Plus size={15} strokeWidth={1.5} />
+                {t('skills.add')}
+              </Button>
+            }
+          />
+        )}
       </div>
 
       {creating ? (

@@ -202,6 +202,15 @@ export const enUS: TranslationDict = {
     package: 'Skill package',
     packageWithScripts: 'With scripts',
     packageInfo: '{{files}} files · {{size}} KB',
+    showArchived: 'Show archived',
+    hideArchived: 'Hide archived',
+    archived: 'Archived',
+    archivedCount: '{{count}} archived',
+    archivedEmpty: 'No archived skills yet. Deleted skills will appear here.',
+    restore: 'Restore',
+    permanentDelete: 'Delete permanently',
+    permanentDeleteConfirm:
+      'Permanently delete skill “{{name}}”? Every persona binding will be removed and this cannot be undone.',
   },
   mcp: {
     title: 'Tools',
@@ -1056,6 +1065,7 @@ export const enUS: TranslationDict = {
     'workspace.writeConfirm': 'Write to workspace',
     'workspace.writeCancel': 'Cancel',
     'skill.unavailable': 'The selected skill no longer exists or has been archived. Refresh and retry.',
+    'skill.notArchived': 'Archive the skill before deleting it permanently.',
     'skill.builtinReadonly':
       'Built-in skills cannot be edited or deleted. Unbind it from the persona to disable it.',
     'skill.importEmpty':

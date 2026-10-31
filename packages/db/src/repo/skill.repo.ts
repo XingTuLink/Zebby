@@ -85,6 +85,25 @@ export class SkillRepository {
     )
   }
 
+  /** 从归档恢复：绑定关系原本就保留，恢复后立即重新生效 */
+  restore(id: string, at = new Date()): SkillRow | null {
+    return (
+      this.db
+        .update(skills)
+        .set({ archivedAt: null, updatedAt: at })
+        .where(eq(skills.id, id))
+        .returning()
+        .get() ?? null
+    )
+  }
+
+  /** 永久删除：persona_skills 走外键级联，分身绑定一并清除 */
+  remove(id: string): SkillRow | null {
+    return (
+      this.db.delete(skills).where(eq(skills.id, id)).returning().get() ?? null
+    )
+  }
+
   /** 分身实际生效的技能：未归档且已启用 */
   listForPersona(personaId: string): SkillRow[] {
     return this.db

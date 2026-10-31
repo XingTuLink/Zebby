@@ -994,13 +994,15 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     })
   }
 
-  app.get('/api/skills', (c) =>
-    c.json(
+  app.get('/api/skills', (c) => {
+    // 默认只列未归档；归档区由前端显式请求
+    const includeArchived = c.req.query('includeArchived') === '1'
+    return c.json(
       skillListResponseSchema.parse({
-        skills: repos.skills.list(DEFAULT_WORKSPACE_ID).map(toSkillDto),
+        skills: repos.skills.list(DEFAULT_WORKSPACE_ID, { includeArchived }).map(toSkillDto),
       }),
-    ),
-  )
+    )
+  })
 
   app.post('/api/skills', async (c) => {
     const parsed = skillCreateSchema.safeParse(await readJson(c))
@@ -1119,6 +1121,34 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
       return errorEnvelope(c, 403, 'builtin_skill', 'skill.builtinReadonly')
     }
     if (!row.archivedAt) repos.skills.archive(row.id)
+    return c.body(null, 204)
+  })
+
+  // 从归档恢复：绑定关系在归档时就保留着，恢复后立即重新生效
+  app.post('/api/skills/:id/restore', (c) => {
+    const row = repos.skills.get(c.req.param('id'))
+    if (!row) return errorEnvelope(c, 404, 'not_found', 'error.notFound')
+    if (row.builtin) {
+      return errorEnvelope(c, 403, 'builtin_skill', 'skill.builtinReadonly')
+    }
+    return c.json(toSkillDto(repos.skills.restore(row.id)!))
+  })
+
+  // 永久删除只对已归档技能开放，避免误删仍在使用的技能
+  app.delete('/api/skills/:id/permanent', (c) => {
+    const row = repos.skills.get(c.req.param('id'))
+    if (!row) return errorEnvelope(c, 404, 'not_found', 'error.notFound')
+    if (row.builtin) {
+      return errorEnvelope(c, 403, 'builtin_skill', 'skill.builtinReadonly')
+    }
+    if (!row.archivedAt) {
+      return errorEnvelope(c, 400, 'skill_not_archived', 'skill.notArchived')
+    }
+    repos.skills.remove(row.id)
+    // 技能包解包目录一并清理；只删自己数据根下的路径
+    if (row.packagePath && row.packagePath.startsWith(skillsRoot)) {
+      rmSync(row.packagePath, { recursive: true, force: true })
+    }
     return c.body(null, 204)
   })
 

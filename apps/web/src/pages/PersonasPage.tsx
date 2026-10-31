@@ -197,7 +197,7 @@ function PersonaFormModal({
   const tt = t as (key: string) => string
   const modelsQuery = useQuery({ queryKey: ['models'], queryFn: api.listModels })
   const personasQuery = useQuery({ queryKey: ['personas'], queryFn: api.listPersonas })
-  const skillsQuery = useQuery({ queryKey: ['skills'], queryFn: api.listSkills })
+  const skillsQuery = useQuery({ queryKey: ['skills'], queryFn: () => api.listSkills() })
   const mcpQuery = useQuery({ queryKey: ['mcp-servers'], queryFn: api.listMcpServers })
   // 编辑已有分身时取回已绑定技能与工具，用于回显勾选态
   const boundQuery = useQuery({

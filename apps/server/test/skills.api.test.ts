@@ -217,6 +217,64 @@ describe('技能库 · CRUD', () => {
     ).toBe(404)
   })
 
+  test('归档区：includeArchived 可见、恢复后重新生效、永久删除清理绑定', async () => {
+    const { app, repos } = setup()
+    seedUser(repos, 'host')
+    const cookie = accountCookie(repos, 'host')
+    const personaId = seedPersona(repos)
+    const skill = repos.skills.create({
+      workspaceId: DEFAULT_WORKSPACE_ID,
+      name: '临时技能',
+      body: '正文',
+    })
+    repos.skills.setForPersona(personaId, [skill.id])
+
+    // 未归档的技能不允许永久删除
+    const early = await app.request(`/api/skills/${skill.id}/permanent`, {
+      method: 'DELETE',
+      headers: { cookie },
+    })
+    expect(early.status).toBe(400)
+    expect(((await early.json()) as any).error.messageKey).toBe('skill.notArchived')
+
+    expect(
+      (await app.request(`/api/skills/${skill.id}`, { method: 'DELETE', headers: { cookie } })).status,
+    ).toBe(204)
+    // 默认列表看不到归档项，显式请求才返回
+    const normal: any = await (await app.request('/api/skills', { headers: { cookie } })).json()
+    expect(normal.skills).toHaveLength(0)
+    const withArchived: any = await (
+      await app.request('/api/skills?includeArchived=1', { headers: { cookie } })
+    ).json()
+    expect(withArchived.skills).toHaveLength(1)
+    expect(withArchived.skills[0].archivedAt).toBeNumber()
+    // 归档期间绑定关系仍在
+    expect(repos.skills.listIdsForPersona(personaId)).toEqual([skill.id])
+
+    const restored = await app.request(`/api/skills/${skill.id}/restore`, {
+      method: 'POST',
+      headers: { cookie },
+    })
+    expect(restored.status).toBe(200)
+    expect(((await restored.json()) as any).archivedAt).toBeNull()
+    expect(repos.skills.listIdsForPersona(personaId)).toEqual([skill.id])
+
+    // 再归档后永久删除：绑定随外键级联清除
+    expect(
+      (await app.request(`/api/skills/${skill.id}`, { method: 'DELETE', headers: { cookie } })).status,
+    ).toBe(204)
+    expect(
+      (
+        await app.request(`/api/skills/${skill.id}/permanent`, {
+          method: 'DELETE',
+          headers: { cookie },
+        })
+      ).status,
+    ).toBe(204)
+    expect(repos.skills.get(skill.id)).toBeNull()
+    expect(repos.skills.listIdsForPersona(personaId)).toEqual([])
+  })
+
   test('入参越界：空名、超长正文、未知字段一律 400', async () => {
     const { app, repos } = setup()
     seedUser(repos, 'host')

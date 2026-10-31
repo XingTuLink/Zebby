@@ -237,7 +237,8 @@ export const api = {
   revokePersonaTag: (id: string, tagId: string) =>
     request<PersonaSignalsResponse>(`/api/personas/${id}/tags/${tagId}`, { method: 'DELETE' }),
 
-  listSkills: () => request<SkillListResponse>('/api/skills'),
+  listSkills: (includeArchived = false) =>
+    request<SkillListResponse>(`/api/skills${includeArchived ? '?includeArchived=1' : ''}`),
   createSkill: (input: SkillCreate) =>
     request<SkillDto>('/api/skills', { method: 'POST', body: JSON.stringify(input) }),
   /** 按 SKILL.md 习惯解析 frontmatter 后落库 */
@@ -252,6 +253,11 @@ export const api = {
   patchSkill: (id: string, patch: SkillPatchInput) =>
     request<SkillDto>(`/api/skills/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),
   archiveSkill: (id: string) => request<void>(`/api/skills/${id}`, { method: 'DELETE' }),
+  restoreSkill: (id: string) =>
+    request<SkillDto>(`/api/skills/${id}/restore`, { method: 'POST' }),
+  /** 永久删除：仅归档技能可调用，绑定关系由服务端级联清除 */
+  deleteSkillPermanently: (id: string) =>
+    request<void>(`/api/skills/${id}/permanent`, { method: 'DELETE' }),
 
   listPersonaSkills: (id: string) =>
     request<SkillListResponse>(`/api/personas/${id}/skills`),
