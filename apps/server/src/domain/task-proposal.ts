@@ -7,13 +7,22 @@ import type { TaskDraft, TaskProposalDto } from '@zebby/shared'
  */
 export class TaskProposalStore {
   private readonly proposals = new Map<string, TaskProposalDto>()
-  /** 消息 → 提案 id：同一轮多次调用只保留一条草案，避免重复弹窗 */
-  private readonly byMessage = new Map<string, string>()
+  /**
+   * 去重键 → 提案 id：同一轮人工发言（turnId）或同一条消息只保留一条草案。
+   * 闲聊接龙里多个分身都调 task.create 时，只弹一次确认框，避免建出重复任务。
+   */
+  private readonly byKey = new Map<string, string>()
+  /** 已处理（确认/取消）过的键：同轮后续分身再提议不再打扰真人 */
+  private readonly handled = new Set<string>()
+  /** 提案 → 它占用的去重键，移除时把键标记为已处理 */
+  private readonly keysById = new Map<string, string[]>()
 
-  /** 登记一条草案；同一消息再次登记时直接复用已有提案 */
-  add(draft: TaskDraft, messageId?: string): TaskProposalDto {
-    if (messageId) {
-      const existingId = this.byMessage.get(messageId)
+  /** 登记一条草案；同轮或同消息再次登记时复用已有提案，已处理则返回 null */
+  add(draft: TaskDraft, messageId?: string, turnId?: string): TaskProposalDto | null {
+    const key = turnId ? `turn:${turnId}` : messageId ? `msg:${messageId}` : null
+    if (key) {
+      if (this.handled.has(key)) return null
+      const existingId = this.byKey.get(key)
       const existing = existingId ? this.proposals.get(existingId) : undefined
       if (existing) return existing
     }
@@ -24,7 +33,10 @@ export class TaskProposalStore {
       draft,
     }
     this.proposals.set(proposal.id, proposal)
-    if (messageId) this.byMessage.set(messageId, proposal.id)
+    if (key) {
+      this.byKey.set(key, proposal.id)
+      this.keysById.set(proposal.id, [key])
+    }
     return proposal
   }
 
@@ -40,9 +52,11 @@ export class TaskProposalStore {
     const proposal = this.proposals.get(id) ?? null
     if (!proposal) return null
     this.proposals.delete(id)
-    for (const [messageId, proposalId] of this.byMessage) {
-      if (proposalId === id) this.byMessage.delete(messageId)
+    for (const key of this.keysById.get(id) ?? []) {
+      this.byKey.delete(key)
+      this.handled.add(key)
     }
+    this.keysById.delete(id)
     return proposal
   }
 }

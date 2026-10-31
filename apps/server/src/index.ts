@@ -198,10 +198,11 @@ async function main() {
   }, (room, proposal) => {
     // 配置提案只登记不生效：把审批卡实时推给房间
     hub.sinkFor(room.id).emit('config.proposed', { proposal })
-  }, (room, draft, messageId) => {
+  }, (room, draft, messageId, turnId) => {
     // 任务草案只登记不落库：把确认弹窗实时推给房间
-    const proposal = taskProposals.add(draft, messageId)
-    hub.sinkFor(room.id).emit('task.proposed', { proposal })
+    // 同一轮人工发言里多个分身都提议时，只保留第一条（或已处理过的轮次不再弹）
+    const proposal = taskProposals.add(draft, messageId, turnId)
+    if (proposal) hub.sinkFor(room.id).emit('task.proposed', { proposal })
   })
   // CLI 执行能力探测：后台跑一次，结果注入提示词；ZEBBY_SHELL=0 时跳过
   void probeCapabilities()

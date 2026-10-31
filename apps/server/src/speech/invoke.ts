@@ -92,6 +92,8 @@ interface InvokeRunState {
   lastVisibleMessageId: string | null
   /** 上一轮原生工具交换：下一轮按协议回填，消费一次即清空 */
   nativeExchange: NativeToolExchange | null
+  /** 触发本次受理的真人消息 id：任务草案按轮去重 */
+  turnId?: string
 }
 
 /** 触发来源：人工批次计轮；主持人点名产生的批次不计轮 */
@@ -406,6 +408,8 @@ export class InvokeService {
     options: {
       mentioned?: boolean
       configAccess?: boolean
+      /** 触发本次受理的真人消息 id：任务草案按轮去重，避免多个分身重复弹窗 */
+      turnId?: string
       /** 自由模式并行批次：注入分工提示，并在批次归集后收口 */
       parallel?: boolean
     } = {},
@@ -462,7 +466,7 @@ export class InvokeService {
         triggerTs,
         false,
         { mentioned: options.mentioned, configAccess: options.configAccess, parallelPeers: options.parallel ? targets.length : undefined },
-        this.newRunState(room, invokeId, messageIds),
+        this.newRunState(room, invokeId, messageIds, options.turnId),
       )
         .finally(() => {
           session.unregisterInvoke(invokeId)
@@ -685,7 +689,7 @@ export class InvokeService {
   startChain(
     room: RoomRow,
     targets: InvokeTarget[],
-    options: { configAccess?: boolean } = {},
+    options: { configAccess?: boolean; turnId?: string } = {},
   ): number {
     if (room.mode !== 'free') return 0
     const session = this.hub.manager.getOrCreate(room.id)
@@ -715,7 +719,7 @@ export class InvokeService {
     room: RoomRow,
     targets: InvokeTarget[],
     isStopped: () => boolean,
-    options: { configAccess?: boolean } = {},
+    options: { configAccess?: boolean; turnId?: string } = {},
   ): Promise<void> {
     for (const target of targets) {
       if (isStopped()) return
@@ -758,7 +762,7 @@ export class InvokeService {
         triggerTs,
         true,
         { configAccess: options.configAccess },
-        this.newRunState(room, invokeId, messageIds),
+        this.newRunState(room, invokeId, messageIds, options.turnId),
       ).finally(() => session.unregisterInvoke(invokeId))
 
       if (outcome === 'aborted' || isStopped()) return
@@ -1212,11 +1216,17 @@ export class InvokeService {
   }
 
   /** 一次受理的工具额度：房间设置优先，未配置时用缺省上限 */
-  private newRunState(room: RoomRow, invokeId: string, messageIds: string[]): InvokeRunState {
+  private newRunState(
+    room: RoomRow,
+    invokeId: string,
+    messageIds: string[],
+    turnId?: string,
+  ): InvokeRunState {
     const settings = parseRoomSettingsJson(room.settingsJson)
     return {
       invokeId,
       messageIds,
+      turnId,
       toolRound: 0,
       maxToolRounds: settings.toolMaxRounds ?? MAX_TOOL_ROUNDS,
       maxToolCalls: settings.toolCallsPerRound ?? TOOL_REQUESTS_PER_ROUND,
@@ -1826,6 +1836,7 @@ export class InvokeService {
       room,
       personaId: target.persona.id,
       messageId: parentMessageId,
+      turnId: runState.turnId,
       configAccess: invokeOptions.configAccess,
     }
     const prepared = this.toolRunner.prepare(target.persona, requests, 'running', toolContext)

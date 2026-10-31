@@ -53,6 +53,8 @@ export interface ToolRunContext {
   personaId: string
   /** 触发本轮工具调用的消息 id；配置提案按消息去重与留档 */
   messageId?: string
+  /** 触发本轮发言的真人消息 id：任务草案按轮去重 */
+  turnId?: string
   /** 管理员发言触发时放行全局配置工具 */
   configAccess?: boolean
 }
@@ -285,6 +287,7 @@ export class ToolRunner implements ToolExecutor {
             room: context.room,
             personaId: context.personaId,
             messageId: context.messageId,
+            turnId: context.turnId,
             configAccess: context.configAccess,
             signal,
             onOutput: (_stream, text) => {

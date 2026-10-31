@@ -3433,7 +3433,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
         const mentionIds = dedupe(d.mentionPersonaIds ?? [])
         if (mentionIds.length > 0) {
           const targets = resolveInvokeTargets(room, mentionIds)
-          invoker.start(room, targets, 'human', { mentioned: true, configAccess })
+          invoker.start(room, targets, 'human', { mentioned: true, configAccess, turnId: row.id })
         } else if (room.mode === 'free') {
           const settings = parseRoomSettingsJson(room.settingsJson)
           const mode = settings.autoReply ?? 'round'
@@ -3443,9 +3443,9 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
               // 并行取人上限：@ 点名走上面的分支，不受此限
               const picked = targets.slice(0, settings.parallelMax ?? 3)
               if (picked.length > 0) {
-                invoker.start(room, picked, 'human', { configAccess, parallel: picked.length >= 2 })
+                invoker.start(room, picked, 'human', { configAccess, parallel: picked.length >= 2, turnId: row.id })
               }
-            } else if (mode === 'round') invoker.startChain(room, targets, { configAccess })
+            } else if (mode === 'round') invoker.startChain(room, targets, { configAccess, turnId: row.id })
           }
         } else {
           // 会议模式＝自主讨论：主持人开场并逐轮点名，发言完自动回到主持人；

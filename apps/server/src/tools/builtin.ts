@@ -355,6 +355,7 @@ export class BuiltinTools {
       room: RoomRow,
       draft: TaskDraft,
       messageId?: string,
+      turnId?: string,
     ) => void,
   ) {}
 
@@ -368,7 +369,7 @@ export class BuiltinTools {
     if (result.isError || !this.onTaskProposed) return
     const draft = parseTaskDraft(result.text)
     if (draft && draft.roomId === context.room.id) {
-      this.onTaskProposed(context.room, draft, context.messageId)
+      this.onTaskProposed(context.room, draft, context.messageId, context.turnId)
     }
   }
 

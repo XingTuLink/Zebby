@@ -17,6 +17,8 @@ export interface BuiltinToolContext {
   personaId: string
   /** 触发本次工具调用的消息 id；配置提案按消息去重与留档 */
   messageId?: string
+  /** 触发本轮发言的真人消息 id：同一轮多个分身只保留一条任务草案 */
+  turnId?: string
   /** 管理员发言触发时放行全局配置工具；其他来源一律拒绝 */
   configAccess?: boolean
   /** 发言中止信号：shell.run 命中后整组杀掉子进程 */
