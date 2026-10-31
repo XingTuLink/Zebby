@@ -36,6 +36,7 @@ import { MAX_TOOL_ROUNDS, type ToolExecutor } from '../mcp/tool-runner.js'
 import {
   TOOL_REQUESTS_PER_ROUND,
   extractToolRequests,
+  type ToolBlockExtraction,
   type ToolRequest,
 } from '../mcp/tool-block.js'
 
@@ -1500,16 +1501,16 @@ export class InvokeService {
     // 终态：先从正文末尾剥离工具请求，再处理会议职能动作块与引用块，顺序互不影响
     const toolExtraction = extractToolRequests(text, runState.maxToolCalls)
     let finalizedText = toolExtraction.text
-    // 工具块被输出上限截断（没有闭合围栏）且没有正文时，给出可见说明：
-    // 否则整条消息会被静默收口，界面表现为"调完工具就没下文、文件也没生成"
-    if (
-      toolExtraction.truncated > 0 &&
-      toolExtraction.requests.length === 0 &&
-      finalizedText.trim().length === 0
-    ) {
-      finalizedText =
-        '（这次的工具调用块超过了模型的单次输出上限，被截断，命令没有执行。' +
-        '请让我拆成更小的步骤重试。）'
+    // 工具块没有执行时必须给出可见说明：被输出上限截断、写在正文中间、
+    // JSON 不合规、超过单轮上限都会让请求静默失效。以前只剥块不留话，
+    // 界面表现为"它说了要做，然后没有然后"
+    // 汇总轮与审阅轮本来就不受理工具，这里不再补说明，避免把记录混进汇总正文
+    if (!silent && !invokeOptions.summaryBlock && toolExtraction.requests.length === 0) {
+      const note = describeUnexecutedToolBlocks(toolExtraction)
+      if (note) {
+        finalizedText =
+          finalizedText.trim().length > 0 ? `${finalizedText}\n\n${note}` : note
+      }
     }
     // 会议房间按席位执行职能动作；自由房间只受理写作提案，其他职能块仍只剥离不执行。
     // 静默调用（审阅）不执行任何职能动作，只保留清洗后的文本。
@@ -2107,6 +2108,17 @@ export function stripRepeatedSpeakerPrefix(raw: string, personaName: string): st
     out = out.replace(new RegExp(`^\\s*${escaped}\\s*[：:]\\s*`, 'u'), '')
   }
   return out
+}
+
+/** 一个都没执行的工具块 → 一句可见说明；没有失败原因时返回 null 保持静默 */
+function describeUnexecutedToolBlocks(ext: ToolBlockExtraction): string | null {
+  const reasons: string[] = []
+  if (ext.invalid > 0) reasons.push(`${ext.invalid} 个请求的参数或 JSON 不合规`)
+  if (ext.stray > 0) reasons.push(`${ext.stray} 个请求块没有放在正文结尾`)
+  if (ext.dropped > 0) reasons.push(`${ext.dropped} 个请求超过单轮上限`)
+  if (ext.truncated > 0) reasons.push('1 个请求被单次输出上限截断')
+  if (reasons.length === 0) return null
+  return `（这次的工具调用没有被受理：${reasons.join('，')}，所以没有执行。请让我拆成更小的步骤重试。）`
 }
 
 /** 从消息载荷取纯正文（text/quote），坏载荷返回空串 */

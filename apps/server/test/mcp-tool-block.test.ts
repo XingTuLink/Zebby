@@ -52,6 +52,18 @@ describe('zebby-tool 块解析', () => {
     expect(result.requests).toHaveLength(0)
   })
 
+  test('块后换行跟一句短收尾：请求仍被采纳，收尾保留在正文', () => {
+    const result = extractToolRequests(
+      '我先查一下。\n' +
+        block('{"server":"s","tool":"t","arguments":{"query":"x"}}') +
+        '\n（正在执行）',
+    )
+    expect(result.requests).toHaveLength(1)
+    expect(result.stray).toBe(0)
+    expect(result.text).toContain('我先查一下。')
+    expect(result.text).toContain('（正在执行）')
+  })
+
   test('超长请求块判为非法', () => {
     const huge = block(
       JSON.stringify({ server: 's', tool: 't', arguments: { blob: 'x'.repeat(13000) } }),

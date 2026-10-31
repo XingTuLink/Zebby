@@ -2173,7 +2173,7 @@ export function RoomPage() {
                   onToggleAutoRetrieval={() => void handleAutoRetrievalChange()}
                   toolsEnabled={room.settings.toolsEnabled !== false}
                   onToggleTools={() => void handleToolsEnabledChange()}
-                  toolMaxRounds={room.settings.toolMaxRounds ?? 2}
+                  toolMaxRounds={room.settings.toolMaxRounds ?? 4}
                   toolCallsPerRound={room.settings.toolCallsPerRound ?? 3}
                   onToolLimitChange={(patch) => void handleToolLimitChange(patch)}
                   shellEnabled={room.settings.shell?.enabled === true}

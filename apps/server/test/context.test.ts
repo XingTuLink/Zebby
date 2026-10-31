@@ -115,6 +115,52 @@ describe('ContextBuilder 双轨', () => {
     expect(joined).not.toContain('真人发言是逐字证据')
   })
 
+  test('自由模式：本分身近期工具记录压成记账块，其他分身的记录不进入', () => {
+    const { repos, room, persona, ws, cfg } = setup('free')
+    const other = repos.personas.create({
+      workspaceId: ws.id,
+      modelConfigId: cfg.id,
+      name: '旁观者',
+    })
+    const toolRow = (owner: string, toolName: string, summary: string) =>
+      repos.messages.create({
+        roomId: room.id,
+        senderKind: 'system',
+        senderId: null,
+        personaId: owner,
+        type: 'tool',
+        status: 'done',
+        payloadJson: JSON.stringify({
+          type: 'tool',
+          round: 1,
+          invokeId: 'inv-1',
+          parentMessageId: 'm-1',
+          calls: [
+            {
+              callId: 'c-1',
+              serverId: 'builtin',
+              serverName: '内置工具',
+              toolName,
+              arguments: {},
+              status: 'ok',
+              resultSummary: summary,
+            },
+          ],
+          artifacts: [{ name: '报告.md', path: '报告.md', mime: 'text/markdown', size: 12 }],
+        }),
+        searchText: null,
+      })
+    toolRow(persona.id, 'doc.write', '已写入 12 行')
+    toolRow(other.id, 'sheet.write', '别人的调用')
+
+    const msgs = buildPersonaContext(repos, room, persona, Date.now() + 10)
+    const joined = msgs.map((m) => contentText(m.content)).join('\n')
+    expect(joined).toContain('【你最近的工具执行记录】')
+    expect(joined).toContain('doc.write → 成功：已写入 12 行')
+    expect(joined).toContain('产出 报告.md')
+    expect(joined).not.toContain('别人的调用')
+  })
+
   test('会议模式：看板入情境区块；钉住原文独立区块且不与窗口重复', () => {
     const { repos, room, persona, say } = setup('meeting')
     // 造 35 条把首条挤出 30 条窗口

@@ -316,6 +316,24 @@ describe('工具调用多轮链路', () => {
     expect(h.captured[0]).not.toContain('外部工具结果')
   }, 10000)
 
+  test('工具块写在正文中间：请求作废，但正文末尾给出可见说明', async () => {
+    const h = await setup(['我先查一下。' + TOOL_BLOCK + '就这些。'])
+    await postHuman(h.app, h.roomId, h.personaId)
+
+    const timeline = await waitFor<TimelineMessage[]>(async () => {
+      const messages = await listMessages(h.app, h.roomId)
+      const personaDone = messages.filter(
+        (m) => m.senderKind === 'persona' && m.status === 'done',
+      )
+      return personaDone.length >= 1 ? messages : null
+    })
+    const persona = timeline.find((m) => m.senderKind === 'persona')!
+    expect(persona.payload.text).toContain('我先查一下。')
+    // 块被剥离后请求数为 0，必须留下可见说明，而不是"说了要做然后没下文"
+    expect(persona.payload.text).toContain('没有被受理')
+    expect(h.captured).toHaveLength(1)
+  })
+
   test('房间关闭外部工具：模型回显动作块也不触达工具', async () => {
     const h = await setup(['让我查一下。' + TOOL_BLOCK, '不应出现的续答'])
     h.repos.rooms.patch(h.roomId, { settingsJson: JSON.stringify({ toolsEnabled: false }) })
@@ -426,6 +444,13 @@ describe('工具调用多轮链路', () => {
       {},
       'free',
     )
+    // 额度用尽行为按房间设置固定为 2 轮，不受默认值调整影响
+    const patch = await h.app.request(`/api/rooms/${h.roomId}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ settings: { toolMaxRounds: 2 } }),
+    })
+    expect(patch.status).toBe(200)
     await postHuman(h.app, h.roomId, h.personaId)
 
     const timeline = await waitFor<TimelineMessage[]>(async () => {

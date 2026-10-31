@@ -12,8 +12,8 @@ import { McpRuntimeError, type McpClientManager } from './client-manager.js'
 import { redactArguments } from './secrets.js'
 import type { ToolRequest } from './tool-block.js'
 
-/** 单条发言最多执行的工具轮数 */
-export const MAX_TOOL_ROUNDS = 2
+/** 单条发言最多执行的工具轮数：读→写→回读验证这类三级任务需要不止两轮 */
+export const MAX_TOOL_ROUNDS = 4
 /** 注入下一轮上下文的单条结果上限 */
 const RESULT_INJECT_MAX = 6000
 /** 注入下一轮上下文的单轮总上限 */

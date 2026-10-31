@@ -4,6 +4,8 @@ import { z } from 'zod'
 export const TOOL_REQUESTS_PER_ROUND = 3
 /** 单个请求块的正文上限（大脚本命令靠 fs.write 落盘，这里留出余量） */
 const REQUEST_BODY_MAX = 12000
+/** 块后单独一行收尾语的字数上限：模型常写"（正在执行）"这类收尾，不该把请求作废 */
+const TAIL_SLACK = 40
 
 /** 短横容忍字符类：模型常把连字符打成 en/em dash、减号或全角横线 */
 const DASH = '[-\\u2010-\\u2015\\u2212\\uFF0D]?'
@@ -38,35 +40,54 @@ export interface ToolBlockExtraction {
   truncated: number
 }
 
+/** 块后是否还能算有效调用：空尾，或换行之后只有一句短收尾（同行紧接正文则不算） */
+function tailAllowsRequest(after: string): boolean {
+  if (after.trim().length === 0) return true
+  return /^\r?\n/.test(after) && after.trim().length <= TAIL_SLACK
+}
+
 /**
  * 从模型输出中提取工具请求：
- * 1. 先从尾部连续剥离工具围栏块；
- * 2. 再把正文中间残留的工具围栏整块剥掉（内容丢弃），避免原始 JSON 上墙；
+ * 1. 从尾部往前识别可执行的连续围栏块：块之间只允许空白，最后一块之后允许
+ *    空行 + 一句短收尾（模型常写"（正在执行）"，以前会让整次调用作废）；
+ * 2. 其余围栏块（正文中间、或块后同行紧接正文）整块剥掉、计为 stray，
+ *    避免原始 JSON 上墙，也不执行可能被引用的示例；
  * 3. 逐块做 schema 校验，非法块只计数、不影响正文。
  */
 export function extractToolRequests(
   raw: string,
   maxCalls: number = TOOL_REQUESTS_PER_ROUND,
 ): ToolBlockExtraction {
-  const trailing = new RegExp(
-    '```(' + TAG_PATTERN + ')[ \\t]*\\r?\\n((?:(?!```)[\\s\\S])*)```[ \\t]*$',
-    'i',
-  )
   let text = raw.trimEnd()
-  const bodies: string[] = []
-  for (;;) {
-    const match = trailing.exec(text)
-    if (!match) break
-    bodies.unshift(match[2]!.trim())
-    text = text.slice(0, match.index).trimEnd()
+  const blockRe = new RegExp(
+    '```(' + TAG_PATTERN + ')[ \\t]*\\r?\\n((?:(?!```)[\\s\\S])*)```',
+    'gi',
+  )
+  const blocks: Array<{ start: number; end: number; body: string }> = []
+  for (const match of text.matchAll(blockRe)) {
+    const index = match.index ?? 0
+    blocks.push({ start: index, end: index + match[0].length, body: (match[2] ?? '').trim() })
   }
 
-  const strayRe = new RegExp('```\\s*' + TAG_PATTERN + '[ \\t]*\\r?\\n[\\s\\S]*?```', 'gi')
+  const accepted: boolean[] = new Array(blocks.length).fill(false)
   let stray = 0
-  text = text.replace(strayRe, () => {
-    stray += 1
-    return ''
-  })
+  for (let i = blocks.length - 1; i >= 0; i--) {
+    const block = blocks[i]!
+    accepted[i] =
+      i === blocks.length - 1
+        ? tailAllowsRequest(text.slice(block.end))
+        : accepted[i + 1] === true &&
+          text.slice(block.end, blocks[i + 1]!.start).trim().length === 0
+    if (!accepted[i]) stray += 1
+  }
+
+  // 从后往前删除，保证前面的索引仍然有效；被采纳块按出现顺序收集
+  const bodies: string[] = []
+  for (let i = blocks.length - 1; i >= 0; i--) {
+    const block = blocks[i]!
+    if (accepted[i]) bodies.unshift(block.body)
+    text = text.slice(0, block.start) + text.slice(block.end)
+  }
   text = text.trim()
 
   // 没有闭合围栏的残块：模型输出被长度上限截断时常见，从正文剥离并单独计数，
