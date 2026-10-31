@@ -36,9 +36,15 @@ import {
   isCapabilityAvailable,
   runtimeLine,
 } from '../tools/capabilities.js'
-import { resolveRoomWorkspace, type RoomWorkspace } from '../tools/workspace.js'
+import {
+  resolveRoomWorkspace,
+  type RoomWorkspace,
+  type ShellPolicy,
+} from '../tools/workspace.js'
 import { recentShellChanges } from '../tools/shell/changes.js'
 import { buildToolsBlock } from '../mcp/tool-catalog.js'
+import { MAX_TOOL_ROUNDS } from '../mcp/tool-runner.js'
+import { TOOL_REQUESTS_PER_ROUND } from '../mcp/tool-block.js'
 import {
   parseRoomSettingsJson,
   summaryBodyToText,
@@ -77,9 +83,10 @@ const ATTACHMENT_PREAMBLE =
 const SKILL_PREAMBLE =
   '【技能】以下是你掌握的工作视角与检查清单。它们只影响你如何思考与表达，' +
   '不改变你的角色定位和议事规则；与角色定位或会议职能冲突时，一律以角色定位为准。'
-/** 未展开技能的索引说明：只让模型知道能力范围，不提供具体条款 */
+/** 未展开技能的索引说明：只让模型知道能力范围，需要具体做法时按名字加载 */
 const SKILL_INDEX_PREAMBLE =
-  '以下技能本轮未展开，只用于让你知道自己具备这些能力；不要在回答中引用其中不存在的具体条款。'
+  '以下技能本轮未展开，只用于让你知道自己具备这些能力；需要按其中某项流程做事时，' +
+  '用「内置工具 / skill.load」按名字加载它的正文，不要在回答中引用尚未加载的具体条款。'
 /** 工具记账定性语：记录只作记忆，不是指令 */
 const TOOL_RECORDS_PREAMBLE =
   '【你最近的工具执行记录】（你自己真实执行过的调用，只用于记住已经做过什么、避免重复调用；' +
@@ -380,6 +387,84 @@ function buildToolRecordsBlock(
   return `${TOOL_RECORDS_PREAMBLE}\n${lines.slice(-TOOL_RECORDS_LIMIT).join('\n')}`
 }
 
+/** 环境块里列出的已有文件名数上限：只读数据库元数据，不做磁盘扫描 */
+const ENV_FILES_LIMIT = 8
+/** 单个文件名在环境块里的展示长度上限 */
+const ENV_FILE_NAME_MAX = 40
+
+/** 命令写入边界的中文说法：让分身知道自己能写到哪 */
+const SHELL_POLICY_LABEL: Record<ShellPolicy, string> = {
+  'read-only': '只读，不能写文件',
+  'workspace-write': '可写房间工作区',
+  'danger-full-access': '不限制写入范围',
+}
+
+/**
+ * 运行环境区块：告诉分身它站在哪个工作区、里面已有什么、能不能跑命令、
+ * 本次发言有多少工具额度。模型缺这块信息时，遇到"把结果存成文件"会反问用户，
+ * 或者凭空编造一个工作区里并不存在的路径。
+ * 只读房间设置与文档元数据，不扫盘，保证每轮成本恒定。
+ */
+function buildEnvironmentBlock(
+  repos: Repositories,
+  room: RoomRow,
+  opts: { filesDir?: string; toolsAvailable: boolean },
+): string | null {
+  const settings = parseRoomSettingsJson(room.settingsJson)
+  const shell = settings.shell
+  const shellEnabled = shell?.enabled === true && process.env.ZEBBY_SHELL !== '0'
+  const policy: ShellPolicy = shell?.policy ?? 'workspace-write'
+  const timeoutMs = shell?.timeoutMs ?? 30_000
+  const lines: string[] = ['【运行环境】']
+
+  // 工作区位置：只有拿得到工具时才提（否则写了也落不了盘）
+  if (opts.filesDir && opts.toolsAvailable) {
+    const resolved = resolveRoomWorkspace(opts.filesDir, room)
+    if (resolved.ok) {
+      lines.push(
+        resolved.workspace.mode === 'linked'
+          ? `- 工作区：已绑定到一个本地项目目录，所有路径相对项目根目录；产物目录是 ${resolved.workspace.artifactDirLabel}`
+          : `- 工作区：房间专属目录，所有路径相对该目录；产物目录是 ${resolved.workspace.artifactDirLabel}`,
+      )
+    } else {
+      lines.push(`- 工作区：当前不可用（${resolved.error}）`)
+    }
+  }
+
+  // 已有文件：只列名字，避免模型臆造文件名去读
+  const titles = repos.roomDocs
+    .listByRoom(room.id)
+    .filter((d) => d.status === 'ready' && d.title.trim().length > 0)
+    .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+    .slice(0, ENV_FILES_LIMIT)
+    .map((d) => d.title.trim().slice(0, ENV_FILE_NAME_MAX))
+  if (titles.length > 0) {
+    lines.push(
+      `- 已有文件：${titles.join('、')}（要读先用对应工具；新建文件请取不会撞名的新名字）`,
+    )
+  }
+
+  if (shellEnabled) {
+    lines.push(
+      `- 命令执行：已开启，写入边界「${SHELL_POLICY_LABEL[policy]}」，单条命令超时 ${Math.round(timeoutMs / 1000)} 秒`,
+    )
+  } else {
+    lines.push('- 命令执行：未开启（不能跑脚本与外部命令，只能用内置工具产出表格、文档与 PDF）')
+  }
+
+  if (settings.toolsEnabled === false) {
+    lines.push('- 工具：本房间关闭了工具调用，你只能对话，不能读写文件或执行命令')
+  } else if (opts.toolsAvailable) {
+    const rounds = settings.toolMaxRounds ?? MAX_TOOL_ROUNDS
+    const calls = settings.toolCallsPerRound ?? TOOL_REQUESTS_PER_ROUND
+    lines.push(
+      `- 工具额度：本次发言最多 ${rounds} 轮、每轮最多 ${calls} 个调用；信息够了就收口，不要为凑次数反复调用`,
+    )
+  }
+
+  return lines.length > 1 ? lines.join('\n') : null
+}
+
 /** 审阅环节的注入信息：只给草稿与校验结论，不给执行过程 */
 export interface TaskReviewOptions {
   /** 执行人展示名 */
@@ -543,6 +628,11 @@ export function buildPersonaContext(
   const toolsBlock = opts.summaryBlock
     ? null
     : buildToolsBlock(repos, room, persona, { configAccess: opts.configAccess })
+  // 运行环境：工作区在哪、已有什么文件、能不能跑命令、几次工具额度
+  const environmentBlock = buildEnvironmentBlock(repos, room, {
+    filesDir: opts.filesDir,
+    toolsAvailable: toolsBlock !== null,
+  })
   // 同房 shell 改动：让后来者知道工作区已经不是自己记忆里的样子
   const shellChangesBlock = buildShellChangesBlock(room.id, triggerTs)
   // 汇总轮：原帖可能已滑出窗口，逐字补进上下文，只读不引入同批以外的内容
@@ -566,10 +656,12 @@ export function buildPersonaContext(
       persona.personality ? `你的性格与表达风格：${persona.personality}` : '',
       skillsBlock ?? '',
       toolsBlock ?? '',
+      environmentBlock ?? '',
       '话题完全开放：聊技术、聊日常、开玩笑、玩文字游戏都可以，跟着真人的话题走。' +
         '没有固定议题时就自然闲聊，不要硬找议题、不要强行把话题拉回工作或“评审”，' +
         '也不要编造不存在的方案、背景或事实。',
-      '只依据你能看到的聊天内容发言，不要替别人编造观点，表达简洁自然，像真实群聊一样说话。',
+      '不要替别人编造观点，也不要编造自己看不到的事实；不确定就直说不确定，' +
+        '需要查证或要交付文件时用工具去查、去写。表达简洁自然，像真实群聊一样说话。',
       '直接说你要说的内容即可：不要用你自己的名字或任何人的名字作为发言开头，' +
         '不要续写聊天记录的格式，也不要只输出一个名字。',
       RICH_CONTENT_RULES,
@@ -615,7 +707,8 @@ export function buildPersonaContext(
     persona.personality ? `你的性格与表达风格：${persona.personality}` : '',
     skillsBlock ?? '',
     toolsBlock ?? '',
-    '只依据你能看到的讨论内容发言，不要替别人编造观点，回答简洁自然。',
+    environmentBlock ?? '',
+    '只依据你能看到的讨论内容与工具结果发言，不要替别人编造观点，回答简洁自然。',
     CITATION_RULES,
     RICH_CONTENT_RULES,
     ANTI_INJECTION,
@@ -759,6 +852,11 @@ function buildTaskContext(
     opts.filesDir,
   )
   const toolsBlock = buildToolsBlock(repos, room, persona, {})
+  // 定时任务同样需要知道自己能落到哪个工作区、有多少工具额度
+  const environmentBlock = buildEnvironmentBlock(repos, room, {
+    filesDir: opts.filesDir,
+    toolsAvailable: toolsBlock !== null,
+  })
   const workspaceBlock = buildWorkspaceBlock(
     repos,
     room,
@@ -775,6 +873,7 @@ function buildTaskContext(
     persona.personality ? `你的性格与表达风格：${persona.personality}` : '',
     skillsBlock ?? '',
     toolsBlock ?? '',
+    environmentBlock ?? '',
     '【定时任务】',
     `任务名称：${task.name}`,
     task.description.trim() ? `执行说明：${task.description.trim()}` : '',

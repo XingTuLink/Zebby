@@ -1,5 +1,5 @@
 import { describe, expect, test, afterEach } from 'bun:test'
-import { rmSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -377,5 +377,59 @@ describe('ContextBuilder 双轨', () => {
     expect(summary).toContain('【待汇总的本批原帖】')
     expect(summary).toContain('原帖正文')
     expect(summary).not.toContain('shell.run')
+    // 汇总轮只读：环境块也不再提工具额度
+    expect(summary).not.toContain('工具额度')
+  })
+
+  test('运行环境块：工作区、已有文件与命令执行状态可见', () => {
+    const ctx = setup('free')
+    const { repos, persona, say } = ctx
+    const filesDir = mkdtempSync(join(tmpdir(), 'zebby-files-'))
+    try {
+      repos.rooms.patch(ctx.room.id, {
+        settingsJson: JSON.stringify({
+          shell: { enabled: true, policy: 'workspace-write', timeoutMs: 30_000 },
+        }),
+      })
+      const room = repos.rooms.get(ctx.room.id)!
+      repos.roomDocs.create({
+        roomId: room.id,
+        title: '季度数据.md',
+        mime: 'text/markdown',
+        text: '# 数据',
+        uploaderId: 'local',
+      })
+      say('human', '把季度数据做成表格')
+
+      const joined = buildPersonaContext(repos, room, persona, Date.now(), { filesDir })
+        .map((m) => contentText(m.content))
+        .join('\n')
+      expect(joined).toContain('【运行环境】')
+      expect(joined).toContain('工作区：房间专属目录')
+      expect(joined).toContain('已有文件：季度数据.md')
+      expect(joined).toContain('命令执行：已开启')
+      expect(joined).toContain('可写房间工作区')
+      expect(joined).toContain('工具额度：本次发言最多 4 轮')
+    } finally {
+      rmSync(filesDir, { recursive: true, force: true })
+    }
+  })
+
+  test('工具总开关关闭时，环境块明说不能读写文件', () => {
+    const ctx = setup('free')
+    const { repos, persona, say } = ctx
+    repos.rooms.patch(ctx.room.id, {
+      settingsJson: JSON.stringify({ toolsEnabled: false }),
+    })
+    const room = repos.rooms.get(ctx.room.id)!
+    say('human', '帮我建个文件')
+
+    const joined = buildPersonaContext(repos, room, persona, Date.now())
+      .map((m) => contentText(m.content))
+      .join('\n')
+    expect(joined).toContain('【运行环境】')
+    expect(joined).toContain('命令执行：未开启')
+    expect(joined).toContain('关闭了工具调用')
+    expect(joined).not.toContain('工具额度')
   })
 })

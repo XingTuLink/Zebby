@@ -127,6 +127,16 @@ export const BUILTIN_TOOLS: readonly BuiltinToolDef[] = [
     },
   },
   {
+    name: 'skill.load',
+    description:
+      '按名字加载本分身已绑定的技能全文（技能索引里未展开的那些），返回技能正文；需要按某项专门流程做事时调用',
+    inputSchema: {
+      type: 'object',
+      properties: { name: { type: 'string', description: '技能名，取自技能索引' } },
+      required: ['name'],
+    },
+  },
+  {
     name: 'config.get',
     availability: 'config',
     description:
@@ -291,6 +301,43 @@ export function findBuiltinTool(name: string): BuiltinToolDef | null {
   return BUILTIN_TOOLS.find((tool) => tool.name === normalized) ?? null
 }
 
+/** 单次加载的技能正文上限：技能全文也不该把本轮上下文吃满 */
+const SKILL_LOAD_BODY_MAX = 20_000
+
+/**
+ * 按名字加载本分身已绑定的技能全文。
+ * 上下文里只给未展开技能的名称与描述，模型需要具体做法时按索引名字来取；
+ * 只认已绑定给本分身的技能，避免越权读别人或库里的技能。
+ */
+function skillLoad(
+  repos: Repositories,
+  context: BuiltinToolContext,
+  args: Record<string, unknown>,
+): BuiltinToolResult {
+  const raw = typeof args.name === 'string' ? args.name.trim() : ''
+  if (!raw) return builtinError('必须给出技能名 name')
+  const rows = repos.skills.listForPersona(context.personaId)
+  const normalize = (value: string) => value.trim().toLowerCase()
+  const hit =
+    rows.find((row) => row.name === raw) ??
+    rows.find((row) => normalize(row.name) === normalize(raw))
+  if (!hit) {
+    const available = rows.map((row) => row.name).join('、')
+    return builtinError(
+      available
+        ? `没有绑定名为「${raw}」的技能；可加载的技能：${available}`
+        : `没有绑定名为「${raw}」的技能；你当前没有可加载的技能`,
+    )
+  }
+  const body = hit.body.trim()
+  if (!body) return builtinError(`技能「${hit.name}」没有正文，无法加载`)
+  const text =
+    body.length > SKILL_LOAD_BODY_MAX
+      ? `${body.slice(0, SKILL_LOAD_BODY_MAX)}\n（技能正文超出加载上限，后续内容已省略）`
+      : body
+  return { text: `【技能：${hit.name}】\n${text}`, isError: false }
+}
+
 /** 内置工具调度器：工作表读写与受限脚本执行 */
 export class BuiltinTools {
   /** 手动运行定时任务的入口；执行服务就绪后由 index.ts 注入 */
@@ -345,6 +392,8 @@ export class BuiltinTools {
           return await docWrite(this.repos, this.filesDir, context, args, artifact)
         case 'pdf.write':
           return await pdfWrite(this.repos, this.filesDir, context, args, artifact)
+        case 'skill.load':
+          return skillLoad(this.repos, context, args)
         case 'shell.run':
           return await shellRun(this.repos, this.filesDir, context, args, artifact)
         case 'fs.read':

@@ -151,11 +151,11 @@ describe('MCP 工具清单注入', () => {
       tools.map((tool) => ({ serverId: server.id, toolName: tool.name })),
     )
     const block = buildToolsBlock(repos, room, persona)!
-    // 内置工具先占 6 个名额，MCP 只列前 14 个
+    // 内置工具先占 7 个名额，MCP 只列前 13 个
     expect(block).toContain('tool_00')
-    expect(block).toContain('tool_13')
-    expect(block).not.toContain('tool_14')
-    expect(block).toContain('另有 9 个已绑定工具未列出')
+    expect(block).toContain('tool_12')
+    expect(block).not.toContain('tool_13')
+    expect(block).toContain('另有 10 个已绑定工具未列出')
   })
 
   test('shell 未开启时不列 shell/fs 工具，开启后列出', () => {

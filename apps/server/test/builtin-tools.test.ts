@@ -369,6 +369,49 @@ describe('内置工具身份', () => {
   })
 })
 
+describe('skill.load', () => {
+  test('只加载已绑定给本分身的技能，未绑定的拒绝并给出可加载名单', async () => {
+    const repos = setup()
+    const cfg = repos.modelConfigs.create({
+      workspaceId: DEFAULT_WORKSPACE_ID,
+      name: 'cfg',
+      protocol: 'ollama',
+      baseUrl: 'http://127.0.0.1:11434',
+      modelName: 'm',
+    })
+    const persona = repos.personas.create({
+      workspaceId: DEFAULT_WORKSPACE_ID,
+      modelConfigId: cfg.id,
+      name: '测试分身',
+    })
+    const bound = repos.skills.create({
+      workspaceId: DEFAULT_WORKSPACE_ID,
+      name: '代码评审清单',
+      description: '评审前先看',
+      body: '## 第一步\n先读 diff',
+    })
+    const other = repos.skills.create({
+      workspaceId: DEFAULT_WORKSPACE_ID,
+      name: '别人的技能',
+      body: '秘密正文',
+    })
+    repos.skills.bind(persona.id, bound.id)
+    const tools = new BuiltinTools(repos, filesDir)
+    const room = repos.rooms.get(roomId) as RoomRow
+    const context: BuiltinToolContext = { room, personaId: persona.id }
+
+    const ok = await tools.run('skill.load', { name: '代码评审清单' }, context)
+    expect(ok.isError).toBe(false)
+    expect(ok.text).toContain('【技能：代码评审清单】')
+    expect(ok.text).toContain('先读 diff')
+
+    const missed = await tools.run('skill.load', { name: '别人的技能' }, context)
+    expect(missed.isError).toBe(true)
+    expect(missed.text).not.toContain('秘密正文')
+    expect(missed.text).toContain('代码评审清单')
+  })
+})
+
 describe('shell 与 fs 工具', () => {
   function enableShell(repos: Repositories, extra: Record<string, unknown> = {}): void {
     repos.rooms.patch(roomId, {
