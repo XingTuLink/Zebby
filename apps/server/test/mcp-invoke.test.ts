@@ -570,4 +570,26 @@ describe('工具调用多轮链路', () => {
     // 同一轮正文不会因为回填出现两次
     expect((nativeCaptured[1] ?? '').match(/我查一下。/g) ?? []).toHaveLength(1)
   }, 10000)
+
+  test('关闭原生工具调用：请求体不带 tools，文本围栏照常执行', async () => {
+    const h = await setup(['让我查一下。' + TOOL_BLOCK, '查到了，Zebby 是一个多模型讨论室。'])
+    h.repos.rooms.patch(h.roomId, {
+      settingsJson: JSON.stringify({ nativeToolsEnabled: false }),
+    })
+    await postHuman(h.app, h.roomId, h.personaId)
+
+    const timeline = await waitFor<TimelineMessage[]>(async () => {
+      const messages = await listMessages(h.app, h.roomId)
+      const personaMessages = messages.filter((m) => m.type !== 'tool' && m.senderKind === 'persona')
+      return personaMessages.length >= 2 && messages.every((m) => m.status !== 'streaming')
+        ? messages
+        : null
+    })
+
+    expect(h.executor.executeCalls).toBe(1)
+    expect(timeline.map((m) => m.type)).toEqual(['text', 'text', 'tool', 'text'])
+    // 降级后不回退到原生声明，仍按文本围栏协议完成闭环
+    expect(h.captured[0]).not.toContain('"tools"')
+    expect(h.captured[1]).toContain('外部工具结果')
+  }, 10000)
 })

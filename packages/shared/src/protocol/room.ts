@@ -91,6 +91,11 @@ export const roomSettingsSchema = z
      * 缺省开启，由服务器可用性与分身绑定决定实际可调用范围。
      */
     toolsEnabled: z.boolean().optional(),
+    /**
+     * 原生 function calling 开关：关闭后不再向模型声明 tools，
+     * 退回文本围栏协议。缺省开启，仅端点/模型不支持 tool_calls 时关闭。
+     */
+    nativeToolsEnabled: z.boolean().optional(),
     /** 单条发言最多执行的工具轮数（缺省 2，上限 200） */
     toolMaxRounds: z.number().int().min(1).max(200).optional(),
     /** 每轮最多发起的工具调用数（缺省 3，上限 200） */

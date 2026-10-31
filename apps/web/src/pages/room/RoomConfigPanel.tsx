@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { MessagesSquare, Search, Terminal, UserPlus, Wrench } from 'lucide-react'
+import { Cpu, MessagesSquare, Search, Terminal, UserPlus, Wrench } from 'lucide-react'
 import type { Persona, RoomShellSettings } from '@zebby/shared'
 import { Avatar } from '../../components/Avatar.js'
 import { DirectoryPicker } from '../../components/DirectoryPicker.js'
@@ -34,6 +34,9 @@ export interface RoomConfigPanelProps {
   /** 外部工具总开关与单条发言额度 */
   toolsEnabled: boolean
   onToggleTools: () => void
+  /** 原生 function calling 开关：关闭后退回文本围栏协议 */
+  nativeToolsEnabled: boolean
+  onToggleNativeTools: () => void
   toolMaxRounds: number
   toolCallsPerRound: number
   onToolLimitChange: (patch: { maxRounds?: number; calls?: number }) => void
@@ -73,6 +76,8 @@ export function RoomConfigPanel({
   onToggleAutoRetrieval,
   toolsEnabled,
   onToggleTools,
+  nativeToolsEnabled,
+  onToggleNativeTools,
   toolMaxRounds,
   toolCallsPerRound,
   onToolLimitChange,
@@ -271,40 +276,52 @@ export function RoomConfigPanel({
           onToggle={onToggleTools}
         />
         {toolsEnabled ? (
-          <div className="mt-2 flex items-center gap-3 border-t border-line pt-2 text-[11px] text-tertiary">
-            <label className="flex items-center gap-1.5" title={t('rooms.toolRoundsHint')}>
-              {t('rooms.toolRounds')}
-              <input
-                type="number"
-                min={1}
-                max={200}
-                value={roundsDraft}
+          <>
+            <div className="mt-2 flex items-center gap-3 border-t border-line pt-2 text-[11px] text-tertiary">
+              <label className="flex items-center gap-1.5" title={t('rooms.toolRoundsHint')}>
+                {t('rooms.toolRounds')}
+                <input
+                  type="number"
+                  min={1}
+                  max={200}
+                  value={roundsDraft}
+                  disabled={isClosed}
+                  onChange={(e) => setRoundsDraft(e.target.value)}
+                  onBlur={() => commitLimit('maxRounds', roundsDraft, 200, toolMaxRounds)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
+                  }}
+                  className="h-6 w-14 rounded-button border border-line bg-surface px-1 text-center text-xs text-primary outline-none focus:border-accent disabled:opacity-50"
+                />
+              </label>
+              <label className="flex items-center gap-1.5" title={t('rooms.toolCallsHint')}>
+                {t('rooms.toolCalls')}
+                <input
+                  type="number"
+                  min={1}
+                  max={200}
+                  value={callsDraft}
+                  disabled={isClosed}
+                  onChange={(e) => setCallsDraft(e.target.value)}
+                  onBlur={() => commitLimit('calls', callsDraft, 200, toolCallsPerRound)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
+                  }}
+                  className="h-6 w-14 rounded-button border border-line bg-surface px-1 text-center text-xs text-primary outline-none focus:border-accent disabled:opacity-50"
+                />
+              </label>
+            </div>
+            <div className="mt-2 border-t border-line pt-2">
+              <SwitchRow
+                icon={<Cpu size={15} strokeWidth={1.5} />}
+                label={t('rooms.nativeToolsEnabled')}
+                hint={t('rooms.nativeToolsEnabledHint')}
+                active={nativeToolsEnabled}
                 disabled={isClosed}
-                onChange={(e) => setRoundsDraft(e.target.value)}
-                onBlur={() => commitLimit('maxRounds', roundsDraft, 200, toolMaxRounds)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
-                }}
-                className="h-6 w-14 rounded-button border border-line bg-surface px-1 text-center text-xs text-primary outline-none focus:border-accent disabled:opacity-50"
+                onToggle={onToggleNativeTools}
               />
-            </label>
-            <label className="flex items-center gap-1.5" title={t('rooms.toolCallsHint')}>
-              {t('rooms.toolCalls')}
-              <input
-                type="number"
-                min={1}
-                max={200}
-                value={callsDraft}
-                disabled={isClosed}
-                onChange={(e) => setCallsDraft(e.target.value)}
-                onBlur={() => commitLimit('calls', callsDraft, 200, toolCallsPerRound)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
-                }}
-                className="h-6 w-14 rounded-button border border-line bg-surface px-1 text-center text-xs text-primary outline-none focus:border-accent disabled:opacity-50"
-              />
-            </label>
-          </div>
+            </div>
+          </>
         ) : null}
       </section>
 

@@ -85,6 +85,12 @@ describe('原生工具声明', () => {
     expect(buildNativeTools(repos, repos.rooms.get(room.id)!, persona)).toBeNull()
   })
 
+  test('关闭原生工具调用时退回文本围栏：不声明任何 tools', () => {
+    const { repos, persona, room } = setup()
+    repos.rooms.patch(room.id, { settingsJson: JSON.stringify({ nativeToolsEnabled: false }) })
+    expect(buildNativeTools(repos, repos.rooms.get(room.id)!, persona)).toBeNull()
+  })
+
   test('内置工具：函数名为 ASCII，参数保留完整 JSON Schema', () => {
     const { repos, persona, room } = setup()
     const set = buildNativeTools(repos, room, persona)!

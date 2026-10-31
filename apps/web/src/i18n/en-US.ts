@@ -369,6 +369,9 @@ export const enUS: TranslationDict = {
     toolsEnabled: 'External tools',
     toolsEnabledHint:
       'When off, no tool catalog is injected and no external call is made in this conversation',
+    nativeToolsEnabled: 'Native tool calls',
+    nativeToolsEnabledHint:
+      'Use the endpoint native tool_calls protocol; turn off for models/endpoints that do not support it and fall back to the text fence protocol',
     toolRounds: 'Rounds',
     toolRoundsHint: 'Max tool rounds per message (1-200, default 2)',
     toolCalls: 'Calls/round',

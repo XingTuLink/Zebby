@@ -65,6 +65,8 @@ export function buildNativeTools(
 ): NativeToolSet | null {
   const settings = parseRoomSettingsJson(room.settingsJson)
   if (settings.toolsEnabled === false) return null
+  // 降级开关：模型/端点不支持原生 tool_calls 时只走文本围栏
+  if (settings.nativeToolsEnabled === false) return null
 
   const shellEnabled = settings.shell?.enabled === true && process.env.ZEBBY_SHELL !== '0'
   const definitions: ToolDefinitionSpec[] = []
