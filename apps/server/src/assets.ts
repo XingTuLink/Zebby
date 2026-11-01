@@ -88,6 +88,62 @@ export function sniffAudio(bytes: Uint8Array): AudioKind | null {
   return null
 }
 
+/* -------------------------------- 视频媒体 -------------------------------- */
+
+/**
+ * 视频上传限制：模型只看少量关键帧/片段，超大文件没有必要；
+ * 64MB 足够覆盖手机短视频与常见演示片段。
+ */
+export const VIDEO_MAX_BYTES = 64 * 1024 * 1024
+
+type VideoKind = { ext: 'mp4' | 'webm' | 'mov'; mime: string }
+
+/** 在字节流里找 ASCII 标记，返回首次出现的下标 */
+function indexOfAscii(bytes: Uint8Array, text: string, from = 0): number {
+  const needle = [...text].map((ch) => ch.charCodeAt(0))
+  for (let i = from; i <= bytes.length - needle.length; i++) {
+    let hit = true
+    for (let j = 0; j < needle.length; j++) {
+      if (bytes[i + j] !== needle[j]) {
+        hit = false
+        break
+      }
+    }
+    if (hit) return i
+  }
+  return -1
+}
+
+/**
+ * 按容器结构判定视频，避免把「语音上传」里的 m4a/webm 误判成视频：
+ * - MP4/MOV：扫 hdlr box，handler_type 为 vide 才算视频（soun 是纯音频）；
+ * - WebM/Matroska：出现视频编解码器 ID（V_VP8/V_VP9/V_AV1/V_MPEG4）才算视频。
+ */
+export function sniffVideo(bytes: Uint8Array): VideoKind | null {
+  const b = bytes
+  // MP4 家族：ftyp 在偏移 4
+  if (b.length >= 12 && b[4] === 0x66 && b[5] === 0x74 && b[6] === 0x79 && b[7] === 0x70) {
+    // hdlr box：4 字节长度 + 'hdlr' + 4 版本/标志 + 4 pre_defined + 4 handler_type
+    for (let i = indexOfAscii(b, 'hdlr'); i >= 0; i = indexOfAscii(b, 'hdlr', i + 1)) {
+      if (i + 16 > b.length) continue
+      if (indexOfAscii(b, 'vide', i + 12) === i + 12) {
+        // brand qt  → .mov；其余按 .mp4
+        const brand = String.fromCharCode(...b.slice(8, 12))
+        return brand === 'qt  ' ? { ext: 'mov', mime: 'video/quicktime' } : { ext: 'mp4', mime: 'video/mp4' }
+      }
+    }
+    return null
+  }
+  // WebM / Matroska
+  if (b.length >= 4 && b[0] === 0x1a && b[1] === 0x45 && b[2] === 0xdf && b[3] === 0xa3) {
+    const codecs = ['V_VP8', 'V_VP9', 'V_AV1', 'V_MPEG4']
+    return codecs.some((codec) => indexOfAscii(b, codec) >= 0)
+      ? { ext: 'webm', mime: 'video/webm' }
+      : null
+  }
+  return null
+}
+
 /** 落盘语音：按房间分目录，文件名由服务端生成，原始文件名只进库 */
 export function saveMediaFile(
   filesDir: string,

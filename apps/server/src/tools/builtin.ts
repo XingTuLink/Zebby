@@ -1,4 +1,5 @@
 import type { Repositories, RoomRow, RoomTaskRow } from '@zebby/db'
+import type { SecretCipher } from '@zebby/model-gateway'
 import { TASK_NAME_MAX, type ConfigProposalDto, type TaskDraft } from '@zebby/shared'
 import { builtinError, type BuiltinToolContext, type BuiltinToolResult } from './common.js'
 import { parseTaskDraft, taskCreate, taskList, taskRunNow, taskUpdate } from './task.js'
@@ -9,6 +10,7 @@ import { pdfWrite } from './pdf-write.js'
 import { shellRun } from './shell/run.js'
 import { fsRead, fsWrite } from './fs/tools.js'
 import { configApply, configGet } from './config.js'
+import { mediaGenerate } from './media.js'
 
 export { ARTIFACT_DIR, builtinError } from './common.js'
 export type { BuiltinToolContext, BuiltinToolResult } from './common.js'
@@ -26,8 +28,12 @@ const BUILTIN_SERVER_ALIASES = new Set([
 export interface BuiltinToolDef {
   name: string
   description: string
-  /** always=始终列出；shell=房间开启 shell 后才列出；config=管理员发言触发时才列出 */
-  availability?: 'always' | 'shell' | 'config'
+  /**
+   * always=始终列出；shell=房间开启 shell 后才列出；config=管理员发言触发时才列出；
+   * image/video=工作区配置了对应能力的默认模型后才列出；
+   * shell-disabled=房间未开启 shell 时才列出（用于主动请求开启）。
+   */
+  availability?: 'always' | 'shell' | 'config' | 'image' | 'video' | 'shell-disabled'
   inputSchema: {
     type: 'object'
     properties: Record<string, { type: string; description?: string }>
@@ -138,9 +144,9 @@ export const BUILTIN_TOOLS: readonly BuiltinToolDef[] = [
   },
   {
     name: 'config.get',
-    availability: 'config',
+    availability: 'always',
     description:
-      '读取 Zebby 配置（模型、向量化、系统、成员/部门/角色、分身、房间、技能、外部工具）；section 可省略，缺省返回全量快照与可提议动作清单；仅在管理员发言触发的回合可用',
+      '读取 Zebby 配置（模型、向量化、系统、成员/部门/角色、分身、房间、技能、外部工具）；section 可省略。非管理员回合只能读到模型与分身区段（models / personas）。新增模型前先用它核对已有模型与动作清单；要补一个具备某种能力的分身时先查 personas 区段',
     inputSchema: {
       type: 'object',
       properties: {
@@ -158,20 +164,58 @@ export const BUILTIN_TOOLS: readonly BuiltinToolDef[] = [
   },
   {
     name: 'config.requestApproval',
-    availability: 'config',
+    availability: 'always',
     description:
-      '生成并弹出配置审批卡（分身、房间、技能、外部工具与全局配置）：调用成功即代表卡片已推送到房间，管理员确认后才写入。想让分身改配置就直接调用本工具并传 action + args；不要只口头说"已发审批卡"。禁止提交 env/headers/口令等凭据，删除均为归档',
+      '生成配置审批卡并推送到房间：任何回合都可以提议 model.create / model.patch / model.delete（替用户配模型）、persona.create（新建分身）、room.addPersona（拉分身入席）；其余动作（房间设置、技能、外部工具、系统、成员）仅管理员回合可用。调用成功即代表卡片已推送，持配置权限的真人确认后才写入；不要只说"已发审批卡"。用户给出的地址、模型名、密钥等信息不齐时必须先向用户追问，不要臆造；密钥在审批卡里只会显示 ***',
     inputSchema: {
       type: 'object',
       properties: {
         action: {
           type: 'string',
-          description: '动作 id，如 persona.create / room.addPersona / skill.bind / mcpServer.create / system.set',
+          description: '动作 id，如 model.create / model.patch / persona.create / room.addPersona / skill.bind / mcpServer.create / system.set',
         },
         args: { type: 'object', description: '动作参数对象，字段见 config.get 的动作清单' },
       },
       required: ['action', 'args'],
     },
+  },
+  {
+    name: 'image.generate',
+    availability: 'image',
+    description:
+      '按提示词生成图片（使用默认生图模型），保存到房间工作区并挂产物卡；提示词要具体（主体、风格、构图、光线）',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        prompt: { type: 'string', description: '画面描述，尽量具体' },
+        size: { type: 'string', description: '尺寸，如 1024x1024，缺省由模型决定' },
+        name: { type: 'string', description: '可选文件名（不含扩展名）' },
+      },
+      required: ['prompt'],
+    },
+  },
+  {
+    name: 'video.generate',
+    availability: 'video',
+    description:
+      '按提示词生成短视频（使用默认生视频模型，异步任务需等待），保存到房间工作区并挂产物卡',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        prompt: { type: 'string', description: '画面与镜头描述' },
+        size: { type: 'string', description: '分辨率/画幅，如 1280x720，缺省由模型决定' },
+        seconds: { type: 'number', description: '期望时长（秒），上游按自身档位取整' },
+        name: { type: 'string', description: '可选文件名（不含扩展名）' },
+      },
+      required: ['prompt'],
+    },
+  },
+  {
+    name: 'shell.requestEnable',
+    availability: 'shell-disabled',
+    description:
+      '房间还没开启命令执行时，用它向真人推送「开启命令执行」确认弹窗。说明用途后调用；管理员确认前不要声称已经跑过命令，也不要改用别的工具绕开',
+    inputSchema: { type: 'object', properties: {} },
   },
   {
     name: 'shell.run',
@@ -357,6 +401,8 @@ export class BuiltinTools {
       messageId?: string,
       turnId?: string,
     ) => void,
+    /** 配置提案里附带的密钥需要加密落库；未注入时拒绝接收密钥 */
+    private readonly cipher?: SecretCipher,
   ) {}
 
   /** 注入手动运行入口：避免构造顺序上先建工具、后建执行服务的循环依赖 */
@@ -401,15 +447,38 @@ export class BuiltinTools {
           return fsRead(this.filesDir, context, args)
         case 'fs.write':
           return await fsWrite(this.repos, this.filesDir, context, args, artifact)
+        case 'image.generate':
+          return await mediaGenerate(this.repos, this.filesDir, this.cipher, context, 'image', args, artifact)
+        case 'video.generate':
+          return await mediaGenerate(this.repos, this.filesDir, this.cipher, context, 'video', args, artifact)
+        case 'shell.requestEnable': {
+          if (!context.messageId) return builtinError('缺少触发消息，无法生成确认弹窗')
+          const result = configApply(
+            this.repos,
+            context.room,
+            context.personaId,
+            context.messageId,
+            { action: 'room.shell', args: { enabled: true } },
+            this.onConfigProposed,
+            this.cipher,
+          )
+          if (result.isError) {
+            return result
+          }
+          return {
+            text:
+              '「开启命令执行」的确认弹窗已推送给持配置权限的真人。' +
+              '在对方确认前不要声称已经执行过任何命令，也不要改用其他工具绕过。',
+            isError: false,
+          }
+        }
         case 'config.get':
-          if (!context.configAccess) {
-            return builtinError('未获授权：全局配置工具仅对管理员发言触发的回合开放')
-          }
-          return configGet(this.repos, context.room, args)
-        case 'config.requestApproval':
-          if (!context.configAccess || !context.messageId) {
-            return builtinError('未获授权：全局配置工具仅对管理员发言触发的回合开放')
-          }
+          // 非管理员回合也能读模型与分身目录：替用户配模型、找具备能力的分身补人
+          return configGet(this.repos, context.room, args, {
+            limited: context.configAccess !== true,
+          })
+        case 'config.requestApproval': {
+          if (!context.messageId) return builtinError('缺少触发消息，无法生成审批卡')
           return configApply(
             this.repos,
             context.room,
@@ -417,7 +486,10 @@ export class BuiltinTools {
             context.messageId,
             args,
             this.onConfigProposed,
+            this.cipher,
+            { limited: context.configAccess !== true },
           )
+        }
         case 'task.create': {
           if (!context.configAccess) {
             return builtinError('未获授权：定时任务工具仅对管理员发言触发的回合开放')

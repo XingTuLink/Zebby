@@ -43,6 +43,15 @@ export type {
   EmbeddingRuntimeOptions,
 } from './embedding.js'
 
+export { generateImage, generateVideo } from './media.js'
+export type {
+  GeneratedMedia,
+  ImageGenInput,
+  MediaConnection,
+  MediaRuntimeOptions,
+  VideoGenInput,
+} from './media.js'
+
 export { transcribe, synthesize, DEFAULT_AUDIO_TIMEOUT_MS } from './audio.js'
 export type {
   AudioConnection,

@@ -44,6 +44,8 @@ import {
   modelConfigCreateSchema,
   modelConfigPatchSchema,
   modelProbeResultSchema,
+  defaultInputModalities,
+  SECRET_MASK,
   personaCreateSchema,
   personaRefineSchema,
   personaPatchSchema,
@@ -124,6 +126,8 @@ import {
   sha256Hex,
   sniffAudio,
   sniffImage,
+  sniffVideo,
+  VIDEO_MAX_BYTES,
 } from './assets.js'
 import { bindBuiltinSkills, DEFAULT_WORKSPACE_ID } from './domain.js'
 import { ResponseError, errorEnvelope, mapConstraint, readJson } from './http.js'
@@ -466,6 +470,12 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
         priceOutputPerMtok: d.priceOutputPerMtok,
         numCtx: d.numCtx ?? null,
         contextBudget: d.contextBudget ?? null,
+        providerPreset: d.providerPreset ?? null,
+        inputModalities: JSON.stringify(
+          d.inputModalities ?? defaultInputModalities(d.kind),
+        ),
+        supportsTools: d.supportsTools ?? false,
+        supportsReasoning: d.supportsReasoning ?? false,
         enabled: d.enabled,
         isDefault: makeDefault,
       })
@@ -494,7 +504,13 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
       apiKey?: unknown
       capability?: unknown
     }
-    const kind = body.kind === 'asr' || body.kind === 'tts' ? body.kind : 'llm'
+    const kind =
+      body.kind === 'asr' ||
+      body.kind === 'tts' ||
+      body.kind === 'image' ||
+      body.kind === 'video'
+        ? body.kind
+        : 'llm'
     const protocol = typeof body.protocol === 'string' ? body.protocol : ''
     const baseUrl = typeof body.baseUrl === 'string' ? body.baseUrl.trim() : ''
     const modelName = typeof body.modelName === 'string' ? body.modelName.trim() : ''
@@ -513,6 +529,17 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
           return errorEnvelope(c, 500, 'key_unseal_failed', 'model.keyUnsealFailed')
         }
       }
+    }
+
+    // 生成类模型按次计费且耗时不可控：不做真实试呼，避免用户点一次"测试"就扣一次钱
+    if (kind === 'image' || kind === 'video') {
+      return c.json(
+        modelProbeResultSchema.parse({
+          ok: true,
+          latencyMs: 0,
+          detail: '生成类模型不做连通性试呼，保存后可在实际生成时验证',
+        }),
+      )
     }
 
     if (kind === 'llm') {
@@ -548,6 +575,14 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
       ...(d.contextBudget !== undefined ? { contextBudget: d.contextBudget } : {}),
       ...(d.capability !== undefined
         ? { capability: d.capability ? JSON.stringify(d.capability) : null }
+        : {}),
+      ...(d.providerPreset !== undefined ? { providerPreset: d.providerPreset } : {}),
+      ...(d.inputModalities !== undefined
+        ? { inputModalities: JSON.stringify(d.inputModalities) }
+        : {}),
+      ...(d.supportsTools !== undefined ? { supportsTools: d.supportsTools } : {}),
+      ...(d.supportsReasoning !== undefined
+        ? { supportsReasoning: d.supportsReasoning }
         : {}),
       ...(d.enabled !== undefined ? { enabled: d.enabled } : {}),
       // false 只清本行；true 在事务段统一处理（需连带清除其余配置）
@@ -605,6 +640,16 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
       } catch {
         return errorEnvelope(c, 500, 'key_unseal_failed', 'model.keyUnsealFailed')
       }
+    }
+    // 生成类模型按次计费且耗时不可控：不做真实试呼
+    if (row.kind === 'image' || row.kind === 'video') {
+      return c.json(
+        modelProbeResultSchema.parse({
+          ok: true,
+          latencyMs: 0,
+          detail: '生成类模型不做连通性试呼，保存后可在实际生成时验证',
+        }),
+      )
     }
     // 语音配置不能用 chat 接口探测，必须真的合成/识别一次
     if (row.kind !== 'llm') {
@@ -2465,7 +2510,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
   /** 语音单独落目录：与头像、聊天图片并列，均位于数据目录下 */
   const mediaDir = join(dirname(avatarsDir), 'media')
 
-  // 语音上传：仅登录账号；只按魔数判定容器，扩展名与客户端 content-type 不作为依据
+  // 语音/视频上传：仅登录账号；只按容器结构判定类型，扩展名与客户端 content-type 不作为依据
   app.post('/api/rooms/:id/media', async (c) => {
     const room = requireRoom(c.req.param('id'))
     if (room.status !== 'open') {
@@ -2485,24 +2530,42 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     if (!(file instanceof File)) {
       return errorEnvelope(c, 400, 'bad_request', 'error.badRequest')
     }
-    if (file.size > AUDIO_MAX_BYTES) {
+    if (file.size > VIDEO_MAX_BYTES) {
       return errorEnvelope(c, 413, 'payload_too_large', 'workspace.tooLarge')
     }
     const bytes = new Uint8Array(await file.arrayBuffer())
-    const kind = sniffAudio(bytes)
-    if (!kind) {
+    // 先判视频再判语音：同一个 mp4/webm 容器既可能装视频也可能只装音频，
+    // 由容器里的视频轨/编解码器决定，避免把纯语音误送进视频链路。
+    const video = sniffVideo(bytes)
+    const audio = video ? null : sniffAudio(bytes)
+    if (video && bytes.length > VIDEO_MAX_BYTES) {
+      return errorEnvelope(c, 413, 'payload_too_large', 'workspace.tooLarge')
+    }
+    if (!video && !audio) {
       return errorEnvelope(c, 415, 'unsupported_media_type', 'workspace.notAudio')
+    }
+    if (audio && bytes.length > AUDIO_MAX_BYTES) {
+      return errorEnvelope(c, 413, 'payload_too_large', 'workspace.tooLarge')
     }
     const asset = repos.fileAssets.create({
       workspaceId: room.workspaceId,
       roomId: room.id,
       path: '',
-      kind: 'audio',
+      // 视频存 mime（供 /api/assets 与多模态 data URL 直接用），语音仍记大类
+      kind: video ? video.mime : 'audio',
       size: bytes.length,
       sha256: sha256Hex(bytes),
     })
-    const path = saveMediaFile(mediaDir, room.id, asset.id, bytes, kind.ext)
+    const path = saveMediaFile(mediaDir, room.id, asset.id, bytes, (video ?? audio)!.ext)
     repos.fileAssets.updatePath(asset.id, path)
+
+    if (video) {
+      // 视频不做 ASR，也不在这里抽帧：交给具备视频输入能力的模型自己看
+      return c.json(
+        { assetId: asset.id, mediaKind: 'video', mime: video.mime, size: bytes.length, transcript: '' },
+        201,
+      )
+    }
 
     // 有默认 ASR 时同步转写：失败只回传错误键，音频已入库，不阻断上传与后续重试
     let transcript = ''
@@ -2513,7 +2576,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
         const out = await transcribeAudio(toSpeechConnection(asr, cipher), {
           bytes,
           filename: file.name,
-          mime: kind.mime,
+          mime: audio!.mime,
         })
         transcript = out.text
       } catch (err) {
@@ -2524,7 +2587,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
       {
         assetId: asset.id,
         mediaKind: 'audio',
-        mime: kind.mime,
+        mime: audio!.mime,
         size: bytes.length,
         transcript,
         ...(asrErrorKey ? { asrErrorKey } : {}),
@@ -3222,12 +3285,25 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
       throw new ResponseError(409, 'config_proposal_settled', 'config.proposalSettled')
     }
     try {
+      const args = JSON.parse(proposal.inputJson) as Record<string, unknown>
+      // 提案里的 apiKey 只有 *** 占位：真值从密文列取，解密后并入执行参数
+      if (proposal.secretsEncrypted) {
+        try {
+          args.apiKey = cipher.decrypt(proposal.secretsEncrypted)
+        } catch {
+          return errorEnvelope(c, 500, 'key_unseal_failed', 'model.keyUnsealFailed')
+        }
+      } else if (args.apiKey === SECRET_MASK) {
+        // 未携带新密钥：*** 表示沿用当前密钥，不能把占位符写进库
+        delete args.apiKey
+      }
       const after = applyConfigProposal(
         repos,
         room.workspaceId,
         proposal.action,
-        JSON.parse(proposal.inputJson),
+        args,
         room.id,
+        cipher,
       )
       repos.configProposals.resolve(proposal.id, {
         status: 'confirmed',
@@ -3347,19 +3423,20 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
       threadRootId = root.threadRootId ?? root.id
     }
 
-    // 语音等媒体附件必须属于本房间，且只接受语音资产；图片仍走多模态的 imageAssetIds
+    // 语音/视频附件必须属于本房间；图片仍走多模态的 imageAssetIds
     const attachments: MediaAttachment[] = []
     const seenAttachments = new Set<string>()
     for (const assetId of d.attachmentAssetIds ?? []) {
       if (seenAttachments.has(assetId)) continue
       seenAttachments.add(assetId)
       const asset = repos.fileAssets.get(assetId)
-      if (!asset || asset.roomId !== room.id || asset.kind !== 'audio') {
+      const isVideo = asset?.kind.startsWith('video/') === true
+      if (!asset || asset.roomId !== room.id || (asset.kind !== 'audio' && !isVideo)) {
         throw new ResponseError(400, 'ref_invalid', 'room.refInvalid')
       }
       attachments.push({
         assetId: asset.id,
-        mediaKind: 'audio',
+        mediaKind: isVideo ? 'video' : 'audio',
         role: 'source',
         status: 'ready',
       })
@@ -3397,7 +3474,15 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
         status: 'done',
         modelConfigId: null,
         personaId: null,
-        searchText: d.text || (hasImages ? '[图片]' : hasAttachments ? '[语音]' : ''),
+        searchText:
+          d.text ||
+          (hasImages
+            ? '[图片]'
+            : attachments.some((a) => a.mediaKind === 'video')
+              ? '[视频]'
+              : hasAttachments
+                ? '[语音]'
+                : ''),
         refs: refs.flatMap((r) =>
           r.kind === 'human' ? [{ refMessageId: r.messageId, excerpt: r.excerpt }] : [],
         ),
@@ -3437,7 +3522,13 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
         } else if (room.mode === 'free') {
           const settings = parseRoomSettingsJson(room.settingsJson)
           const mode = settings.autoReply ?? 'round'
-          const targets = invoker.eligibleTargets(room)
+          // 本条消息带了媒体时，只有声明了对应输入模态的分身才接；
+          // 一对一房间不静默跳过，改为让唯一的分身说明限制并主动补人
+          const needs = {
+            image: hasImages,
+            video: attachments.some((a) => a.mediaKind === 'video'),
+          }
+          const targets = invoker.eligibleTargets(room, needs)
           if (targets.length > 0) {
             if (mode === 'parallel') {
               // 并行取人上限：@ 点名走上面的分支，不受此限
@@ -3792,10 +3883,11 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     } catch {
       return errorEnvelope(c, 404, 'not_found', 'error.notFound')
     }
-    // 扩展名以落盘路径为准：kind 只记大类（image / audio），分不出容器格式。
+    // 扩展名以落盘路径为准：kind 只记大类（image / audio / video），分不出容器格式。
     // 语音可能是 webm / ogg / mp4 / mp3 / wav，MIME 报错会让手机浏览器直接拒播
     // （桌面浏览器会猜内容，所以这个 bug 只在移动端暴露）。
     const ext = asset.path.split('.').pop()?.toLowerCase() ?? ''
+    const isVideo = asset.kind.startsWith('video')
     const mimeMap: Record<string, string> = {
       png: 'image/png',
       jpg: 'image/jpeg',
@@ -3806,9 +3898,11 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
       wav: 'audio/wav',
       ogg: 'audio/ogg',
       opus: 'audio/ogg',
-      webm: 'audio/webm',
+      webm: isVideo ? 'video/webm' : 'audio/webm',
       m4a: 'audio/mp4',
-      mp4: 'audio/mp4',
+      mp4: isVideo ? 'video/mp4' : 'audio/mp4',
+      mov: 'video/quicktime',
+      mkv: 'video/x-matroska',
       aac: 'audio/aac',
       pdf: 'application/pdf',
     }

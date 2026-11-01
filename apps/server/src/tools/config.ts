@@ -1,14 +1,23 @@
 import type { Repositories, RoomRow } from '@zebby/db'
+import type { SecretCipher } from '@zebby/model-gateway'
 import { builtinError, type BuiltinToolResult } from './common.js'
 import {
   CONFIG_SECTIONS,
   ConfigActionError,
+  OPEN_FOR_ALL_TURNS,
   buildConfigSnapshot,
   previewConfigProposal,
   toConfigProposalDto,
   type ConfigSection,
 } from '../domain/config-center.js'
-import { configProposalDtoSchema, type ConfigProposalDto } from '@zebby/shared'
+import {
+  SECRET_MASK,
+  configProposalDtoSchema,
+  type ConfigProposalDto,
+} from '@zebby/shared'
+
+/** 允许携带密钥的配置动作：这些动作的 apiKey 会脱敏成 ***，真值单独加密落库 */
+const SECRET_ACTIONS = new Set(['model.create', 'model.patch'])
 
 /**
  * 区段别名：模型常把复数写成单数、或照着中文工具描述直接填中文区段，
@@ -89,8 +98,10 @@ export function configGet(
   repos: Repositories,
   room: RoomRow,
   args: Record<string, unknown>,
+  opts: { limited?: boolean } = {},
 ): BuiltinToolResult {
-  const raw = typeof args.section === 'string' ? args.section : 'actions'
+  // 非管理员回合只开放模型与分身目录：够用来替用户配模型、找具备能力的分身补人
+  const raw = typeof args.section === 'string' ? args.section : opts.limited ? 'models' : 'actions'
   const section = normalizeSection(raw)
   if (!section) {
     return builtinError(
@@ -98,8 +109,11 @@ export function configGet(
         '单数 persona / room / skill 与中文「分身 / 房间 / 技能 / 成员 / 外部工具 / 动作」都接受）',
     )
   }
+  if (opts.limited && section !== 'models' && section !== 'personas') {
+    return builtinError('未获授权：这个回合只能读取模型与分身区段（models / personas），其余配置请让管理员发起')
+  }
   const detailId = typeof args.id === 'string' && args.id.trim() ? args.id.trim() : undefined
-  const text = buildConfigSnapshot(repos, room.workspaceId, section, room, detailId)
+  const text = buildConfigSnapshot(repos, room.workspaceId, section, room, detailId, opts)
   return { text: text.slice(0, 12_000), isError: false }
 }
 
@@ -111,9 +125,18 @@ export function configApply(
   messageId: string,
   args: Record<string, unknown>,
   onProposed?: (room: RoomRow, proposal: ConfigProposalDto) => void,
+  cipher?: SecretCipher,
+  opts: { limited?: boolean } = {},
 ): BuiltinToolResult {
   const action = typeof args.action === 'string' ? args.action.trim() : ''
   if (!action) return builtinError('缺少 action（要执行的配置动作 id）')
+  // 非管理员回合只允许提议模型、分身与补人：审批卡仍只对持配置权限的真人展示，确认后才落库
+  if (opts.limited && !OPEN_FOR_ALL_TURNS.has(action)) {
+    return builtinError(
+      `未获授权：这个回合只能提议 ${[...OPEN_FOR_ALL_TURNS].join(' / ')}，不能提议 ${action}；` +
+        '其余变更请让管理员直接发起',
+    )
+  }
   const payload = args.args
   if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
     return builtinError('args 必须是对象')
@@ -121,8 +144,19 @@ export function configApply(
   if (repos.configProposals.findPendingByMessage(room.id, messageId)) {
     return builtinError('本条消息已有一条待审批的配置变更，请等待管理员处理后再说')
   }
+  // 密钥不进 inputJson：审批卡、日志与前端只能看到 ***，真值单独加密存放
+  let secret: string | null = null
+  let safePayload: Record<string, unknown> = payload as Record<string, unknown>
+  if (SECRET_ACTIONS.has(action)) {
+    const rawKey = (payload as Record<string, unknown>).apiKey
+    if (typeof rawKey === 'string' && rawKey.length > 0) {
+      if (!cipher) return builtinError('服务端缺少密钥加密能力，无法接收密钥')
+      secret = rawKey
+      safePayload = { ...(payload as Record<string, unknown>), apiKey: SECRET_MASK }
+    }
+  }
   try {
-    const preview = previewConfigProposal(repos, room.workspaceId, action, payload, room.id)
+    const preview = previewConfigProposal(repos, room.workspaceId, action, safePayload, room.id)
     const inputJson = JSON.stringify(preview.args)
     // 同房同动作同参数的重复提议（多个分身各自发起）只保留第一张审批卡
     if (repos.configProposals.findPendingBySignature(room.id, action, inputJson)) {
@@ -134,6 +168,7 @@ export function configApply(
       personaId,
       action,
       inputJson,
+      secretsEncrypted: secret ? cipher!.encrypt(secret) : null,
       beforeJson: JSON.stringify(preview.before),
       changesJson: JSON.stringify(preview.changes),
     })

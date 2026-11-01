@@ -75,7 +75,7 @@ test('task_run 载荷进入消息判别联合', () => {
     reportPath: 'output/tasks/t1/2026-10-30.md',
     reviewNote: '来源可信',
     reviewerName: '小审',
-  }
+  } as const
   expect(taskRunPayloadSchema.parse(payload)).toEqual(payload)
   expect(messagePayloadSchema.safeParse(payload).success).toBe(true)
   expect(messagePayloadSchema.safeParse({ ...payload, extra: 1 }).success).toBe(false)

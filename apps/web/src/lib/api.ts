@@ -112,6 +112,16 @@ export class ApiError extends Error {
   }
 }
 
+/** 房间语音/视频上传回包：视频不做转写，transcript 为空串 */
+interface MediaUploadResult {
+  assetId: string
+  mediaKind: 'audio' | 'video'
+  mime: string
+  size: number
+  transcript: string
+  asrErrorKey?: string
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     ...init,
@@ -306,7 +316,7 @@ export const api = {
   /** 用表单里尚未保存的值探测连通性（不必先保存） */
   probeModelConfigDraft: (input: {
     id?: string
-    kind: 'llm' | 'asr' | 'tts'
+    kind: ModelConfig['kind']
     protocol: string
     baseUrl: string
     modelName: string
@@ -707,14 +717,19 @@ export const api = {
   uploadAudio: (roomId: string, file: Blob) => {
     const form = new FormData()
     form.append('file', file, 'voice.webm')
-    return request<{
-      assetId: string
-      mediaKind: 'audio'
-      mime: string
-      size: number
-      transcript: string
-      asrErrorKey?: string
-    }>(`/api/rooms/${roomId}/media`, { method: 'POST', body: form })
+    return request<MediaUploadResult>(`/api/rooms/${roomId}/media`, {
+      method: 'POST',
+      body: form,
+    })
+  },
+  /** 上传一段视频（不做转写）；返回的 assetId 随消息的附件一起提交 */
+  uploadVideo: (roomId: string, file: Blob, fileName = 'video.mp4') => {
+    const form = new FormData()
+    form.append('file', file, fileName)
+    return request<MediaUploadResult>(`/api/rooms/${roomId}/media`, {
+      method: 'POST',
+      body: form,
+    })
   },
   /** 音色试听：直接拿音频字节，用 objectURL 播放，不产生资产 */
   previewVoice: async (voice: string): Promise<Blob> => {

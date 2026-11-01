@@ -181,7 +181,7 @@ describe('全局配置提案', () => {
     expect(repos.configProposals.listPendingByRoom(room.id)).toHaveLength(0)
   })
 
-  test('config.get 不返回密钥，且仅管理员回合列出配置工具', async () => {
+  test('config.get 不返回密钥，且非管理员回合只能读模型区段', async () => {
     const { app, repos, adminCookie } = setup()
     const cfgRes = await app.request('/api/model-configs', {
       method: 'POST',
@@ -211,8 +211,9 @@ describe('全局配置提案', () => {
     expect(snapshot.text).not.toContain('sk-test-secret')
 
     const personaRow = repos.personas.get(persona.id)!
-    expect(buildToolsBlock(repos, room, personaRow, {}) ?? '').not.toContain('config.get')
-    expect(buildToolsBlock(repos, room, personaRow, {}) ?? '').not.toContain(
+    // 任何回合都能替用户配置模型：工具始终可用，但非管理员回合只能读到模型区段
+    expect(buildToolsBlock(repos, room, personaRow, {}) ?? '').toContain('config.get')
+    expect(buildToolsBlock(repos, room, personaRow, {}) ?? '').toContain(
       'config.requestApproval',
     )
     expect(buildToolsBlock(repos, room, personaRow, { configAccess: true }) ?? '').toContain(
@@ -221,6 +222,23 @@ describe('全局配置提案', () => {
     expect(buildToolsBlock(repos, room, personaRow, { configAccess: true }) ?? '').toContain(
       'config.requestApproval',
     )
+    // 非管理员回合：读模型/分身可以，读成员/系统与提议受限动作都被拒绝
+    const restricted = configGet(repos, room, { section: 'models' }, { limited: true })
+    expect(restricted.isError).toBe(false)
+    expect(configGet(repos, room, { section: 'personas' }, { limited: true }).isError).toBe(false)
+    expect(configGet(repos, room, { section: 'members' }, { limited: true }).isError).toBe(true)
+    const nonModel = configApply(
+      repos,
+      room,
+      persona.id,
+      'msg-1',
+      { action: 'system.set', args: { key: 'invite.defaultTtlMinutes', value: 60 } },
+      undefined,
+      undefined,
+      { limited: true },
+    )
+    expect(nonModel.isError).toBe(true)
+    expect(repos.configProposals.listPendingByRoom(room.id)).toHaveLength(0)
   })
 
   test('persona.create 提议经确认后落库并自动挂载内置技能', async () => {

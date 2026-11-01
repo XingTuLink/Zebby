@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { UniqueViolationError, parseRolePermissions } from '@zebby/db'
 import type { PersonaRow, Repositories, RoomRow, SkillRow } from '@zebby/db'
+import type { SecretCipher } from '@zebby/model-gateway'
 import {
   MCP_ARGS_MAX,
   MCP_ARG_VALUE_MAX,
@@ -14,11 +15,15 @@ import {
   PERSONAS_MAX,
   PERSONA_SKILL_MAX,
   ROOM_TITLE_MAX,
+  SECRET_MASK,
   SKILL_BODY_MAX,
   SKILL_DESCRIPTION_MAX,
   SKILL_NAME_MAX,
   SKILL_REQUIRES_MAX,
+  defaultInputModalities,
   mcpServerCreateSchema,
+  modelConfigCreateSchema,
+  modelConfigPatchSchema,
   permissionKeySchema,
   personaMcpBindingSchema,
   roomSettingsSchema,
@@ -86,6 +91,7 @@ interface ConfigActionDef {
     workspaceId: string,
     args: unknown,
     roomId: string | null,
+    cipher?: SecretCipher,
   ): Record<string, unknown>
 }
 
@@ -116,6 +122,43 @@ function requireModel(repos: Repositories, id: string, workspaceId: string) {
   const config = repos.modelConfigs.getSafe(id)
   if (!config || config.workspaceId !== workspaceId) throw new ConfigActionError('该模型配置不存在')
   return config
+}
+
+/** 配置动作里要读写密钥，拿含密文的完整行；跨工作区一律拒绝 */
+function requireWorkspaceModel(repos: Repositories, workspaceId: string, id: string) {
+  const config = repos.modelConfigs.get(id)
+  if (!config || config.workspaceId !== workspaceId) throw new ConfigActionError('该模型配置不存在')
+  return config
+}
+
+/** 模态以 JSON 文本落库：损坏或非法值按 kind 给默认 */
+function parseModalities(raw: string | null, kind: string): string[] {
+  if (!raw) return kind === 'llm' ? ['text'] : []
+  try {
+    const parsed = z.array(z.string()).safeParse(JSON.parse(raw))
+    return parsed.success ? parsed.data : kind === 'llm' ? ['text'] : []
+  } catch {
+    return kind === 'llm' ? ['text'] : []
+  }
+}
+
+/** 模型配置在审批卡里的展示快照 */
+function modelSnapshot(repos: Repositories, id: string): Record<string, unknown> {
+  const config = repos.modelConfigs.get(id)
+  if (!config) throw new ConfigActionError('模型配置不存在')
+  return {
+    name: config.name,
+    kind: config.kind,
+    protocol: config.protocol,
+    baseUrl: config.baseUrl,
+    modelName: config.modelName,
+    apiKey: config.apiKeyEncrypted ? SECRET_MASK : null,
+    inputModalities: parseModalities(config.inputModalities, config.kind).join('/'),
+    priceInput: config.priceInputPerMtok,
+    priceOutput: config.priceOutputPerMtok,
+    enabled: config.enabled,
+    isDefault: config.isDefault,
+  }
 }
 
 const ACTIONS: Readonly<Record<string, ConfigActionDef>> = {
@@ -191,6 +234,187 @@ const ACTIONS: Readonly<Record<string, ConfigActionDef>> = {
       return { model: row.name, enabled: row.enabled }
     },
   },
+  'model.create': {
+    id: 'model.create',
+    group: 'models',
+    description: '新增一个模型配置（对话 / 语音识别 / 语音合成 / 生图 / 生视频）',
+    usage:
+      'name、kind、protocol、baseUrl、modelName 必填；kind 取 llm/asr/tts/image/video；' +
+      'apiKey 可选（审批卡里只显示 ***，管理员确认后才加密落库）；' +
+      'inputModalities 可选（对话模型声明 text/image/video/audio，声明 image 后才能看图）；' +
+      'priceInputPerMtok/priceOutputPerMtok 留空即 0，由用户后续填写',
+    schema: modelConfigCreateSchema,
+    before() {
+      return {
+        name: null,
+        kind: null,
+        baseUrl: null,
+        modelName: null,
+        apiKey: null,
+        enabled: null,
+        isDefault: null,
+      }
+    },
+    after(_repos, _workspaceId, raw) {
+      const d = raw as z.infer<typeof modelConfigCreateSchema>
+      return {
+        name: d.name,
+        kind: d.kind,
+        baseUrl: d.baseUrl,
+        modelName: d.modelName,
+        apiKey: d.apiKey ? SECRET_MASK : null,
+        enabled: d.enabled,
+        isDefault: d.isDefault ?? null,
+      }
+    },
+    apply(repos, workspaceId, raw, _roomId, cipher) {
+      const d = raw as z.infer<typeof modelConfigCreateSchema>
+      if (d.apiKey && !cipher) throw new ConfigActionError('缺少密钥加密器，无法保存密钥')
+      // 每种能力的首个配置自动成为该能力的默认
+      const makeDefault =
+        d.isDefault ?? !repos.modelConfigs.existsInWorkspace(workspaceId, d.kind)
+      try {
+        const row = repos.modelConfigs.create({
+          workspaceId,
+          name: d.name,
+          kind: d.kind,
+          capability: d.capability ? JSON.stringify(d.capability) : null,
+          protocol: d.protocol,
+          baseUrl: d.baseUrl,
+          modelName: d.modelName,
+          apiKeyEncrypted: d.apiKey ? cipher!.encrypt(d.apiKey) : null,
+          keyEncVersion: d.apiKey ? cipher!.version : 0,
+          priceInputPerMtok: d.priceInputPerMtok,
+          priceOutputPerMtok: d.priceOutputPerMtok,
+          numCtx: d.numCtx ?? null,
+          contextBudget: d.contextBudget ?? null,
+          providerPreset: d.providerPreset ?? null,
+          inputModalities: JSON.stringify(d.inputModalities ?? defaultInputModalities(d.kind)),
+          supportsTools: d.supportsTools ?? false,
+          supportsReasoning: d.supportsReasoning ?? false,
+          enabled: d.enabled,
+          isDefault: makeDefault,
+        })
+        const saved = makeDefault
+          ? repos.modelConfigs.setDefault(workspaceId, row.id) ?? row
+          : row
+        return modelSnapshot(repos, saved.id)
+      } catch (err) {
+        if (err instanceof UniqueViolationError) throw new ConfigActionError('模型配置名已存在')
+        throw err
+      }
+    },
+  },
+  'model.patch': {
+    id: 'model.patch',
+    group: 'models',
+    description: '修改模型配置的地址、模型名、密钥、模态、价格或启停',
+    usage:
+      'modelConfigId 必填；其余字段按需给出。apiKey 传新值=更换（审批卡显示 ***），' +
+      '传 null=清除密钥，不传=保持；kind 不可修改',
+    schema: modelConfigPatchSchema.extend({ modelConfigId: z.string().min(1) }),
+    before(repos, _workspaceId, raw) {
+      return modelSnapshot(repos, (raw as { modelConfigId: string }).modelConfigId)
+    },
+    after(repos, workspaceId, raw) {
+      const args = raw as z.infer<typeof modelConfigPatchSchema> & { modelConfigId: string }
+      const current = requireWorkspaceModel(repos, workspaceId, args.modelConfigId)
+      return {
+        name: args.name ?? current.name,
+        protocol: args.protocol ?? current.protocol,
+        baseUrl: args.baseUrl ?? current.baseUrl,
+        modelName: args.modelName ?? current.modelName,
+        apiKey:
+          args.apiKey === undefined
+            ? (current.apiKeyEncrypted ? SECRET_MASK : null)
+            : args.apiKey
+              ? SECRET_MASK
+              : null,
+        inputModalities:
+          args.inputModalities !== undefined
+            ? args.inputModalities.join('/')
+            : parseModalities(current.inputModalities, current.kind).join('/'),
+        priceInput: args.priceInputPerMtok ?? current.priceInputPerMtok,
+        priceOutput: args.priceOutputPerMtok ?? current.priceOutputPerMtok,
+        enabled: args.enabled ?? current.enabled,
+      }
+    },
+    apply(repos, workspaceId, raw, _roomId, cipher) {
+      const args = raw as z.infer<typeof modelConfigPatchSchema> & { modelConfigId: string }
+      const current = requireWorkspaceModel(repos, workspaceId, args.modelConfigId)
+      const patch: Record<string, unknown> = {}
+      if (args.name !== undefined) patch.name = args.name
+      if (args.protocol !== undefined) patch.protocol = args.protocol
+      if (args.baseUrl !== undefined) patch.baseUrl = args.baseUrl
+      if (args.modelName !== undefined) patch.modelName = args.modelName
+      if (args.priceInputPerMtok !== undefined) patch.priceInputPerMtok = args.priceInputPerMtok
+      if (args.priceOutputPerMtok !== undefined) patch.priceOutputPerMtok = args.priceOutputPerMtok
+      if (args.numCtx !== undefined) patch.numCtx = args.numCtx
+      if (args.contextBudget !== undefined) patch.contextBudget = args.contextBudget
+      if (args.capability !== undefined) {
+        patch.capability = args.capability ? JSON.stringify(args.capability) : null
+      }
+      if (args.providerPreset !== undefined) patch.providerPreset = args.providerPreset
+      if (args.inputModalities !== undefined) {
+        patch.inputModalities = JSON.stringify(args.inputModalities)
+      }
+      if (args.supportsTools !== undefined) patch.supportsTools = args.supportsTools
+      if (args.supportsReasoning !== undefined) patch.supportsReasoning = args.supportsReasoning
+      if (args.enabled !== undefined) patch.enabled = args.enabled
+      // apiKey：传 *** 表示沿用当前密钥；null 清除；新值加密后落库
+      if (args.apiKey !== undefined && args.apiKey !== SECRET_MASK) {
+        if (args.apiKey) {
+          if (!cipher) throw new ConfigActionError('缺少密钥加密器，无法保存密钥')
+          patch.apiKeyEncrypted = cipher.encrypt(args.apiKey)
+          patch.keyEncVersion = cipher.version
+        } else {
+          patch.apiKeyEncrypted = null
+          patch.keyEncVersion = 0
+        }
+      }
+      try {
+        const updated = repos.modelConfigs.update(current.id, patch)
+        if (!updated) throw new ConfigActionError('更新模型配置失败')
+        if (args.isDefault === true) {
+          const row = repos.modelConfigs.setDefault(workspaceId, current.id)
+          if (!row) throw new ConfigActionError('设置默认模型失败')
+          return modelSnapshot(repos, row.id)
+        }
+        return modelSnapshot(repos, updated.id)
+      } catch (err) {
+        if (err instanceof UniqueViolationError) throw new ConfigActionError('模型配置名已存在')
+        throw err
+      }
+    },
+  },
+  'model.delete': {
+    id: 'model.delete',
+    group: 'models',
+    description: '删除一个模型配置（仍被分身引用时会拒绝，需先改配分身）',
+    usage: 'modelConfigId: 模型配置 id',
+    schema: z.object({ modelConfigId: z.string().min(1) }).strict(),
+    before(repos, workspaceId, raw) {
+      const config = requireWorkspaceModel(repos, workspaceId, (raw as { modelConfigId: string }).modelConfigId)
+      return { name: config.name, status: config.enabled ? '启用' : '停用' }
+    },
+    after(repos, workspaceId, raw) {
+      const config = requireWorkspaceModel(repos, workspaceId, (raw as { modelConfigId: string }).modelConfigId)
+      return { name: config.name, status: '已删除' }
+    },
+    apply(repos, workspaceId, raw) {
+      const config = requireWorkspaceModel(repos, workspaceId, (raw as { modelConfigId: string }).modelConfigId)
+      try {
+        if (!repos.modelConfigs.delete(config.id)) throw new ConfigActionError('模型配置不存在')
+      } catch (err) {
+        if (err instanceof Error && err.name === 'ForeignKeyViolationError') {
+          throw new ConfigActionError('该模型仍被分身引用，请先给分身换模型')
+        }
+        throw err
+      }
+      return { 名称: config.name, 状态: '已删除' }
+    },
+  },
+
   'embedding.setEnabled': {
     id: 'embedding.setEnabled',
     group: 'embedding',
@@ -702,7 +926,7 @@ const ACTIONS: Readonly<Record<string, ConfigActionDef>> = {
         maxRounds: args.maxRounds !== undefined ? args.maxRounds : room.maxRounds,
         settings:
           args.settings !== undefined
-            ? { ...(before.settings as Record<string, unknown>), ...args.settings }
+            ? mergeRoomSettings(before.settings as Record<string, unknown>, args.settings)
             : before.settings,
       }
     },
@@ -731,14 +955,53 @@ const ACTIONS: Readonly<Record<string, ConfigActionDef>> = {
       if (args.budgetCost !== undefined) patch.budgetCost = args.budgetCost
       if (args.maxRounds !== undefined) patch.maxRounds = args.maxRounds
       if (args.settings !== undefined) {
-        patch.settingsJson = JSON.stringify({
-          ...safeSettings(room.settingsJson),
-          ...args.settings,
-        })
+        patch.settingsJson = JSON.stringify(
+          mergeRoomSettings(safeSettings(room.settingsJson), args.settings),
+        )
       }
       const updated = repos.rooms.patch(room.id, patch)
       if (!updated) throw new ConfigActionError('更新房间失败')
       return roomSnapshot(repos, updated)
+    },
+  },
+  'room.shell': {
+    id: 'room.shell',
+    group: 'rooms',
+    description: '开启或关闭本房间的命令执行能力（shell 与文件工具）；缺省为当前房间',
+    usage: 'enabled: 是否开启；roomId?: 目标房间 id（缺省当前房间）',
+    schema: z
+      .object({ roomId: z.string().min(1).optional(), enabled: z.boolean() })
+      .strict(),
+    before(repos, workspaceId, raw, roomId) {
+      const args = raw as { roomId?: string }
+      const room = requireRoomForAction(repos, workspaceId, roomId, args.roomId)
+      return { shell: shellLabel(room) }
+    },
+    after(repos, workspaceId, raw, roomId) {
+      const args = raw as { roomId?: string; enabled: boolean }
+      const room = requireRoomForAction(repos, workspaceId, roomId, args.roomId)
+      if (room.status === 'closed' || room.status === 'archived') {
+        throw new ConfigActionError('已关闭的房间不可修改')
+      }
+      return { shell: args.enabled ? '已开启' : '未开启' }
+    },
+    apply(repos, workspaceId, raw, roomId) {
+      const args = raw as { roomId?: string; enabled: boolean }
+      const room = requireRoomForAction(repos, workspaceId, roomId, args.roomId)
+      if (room.status === 'closed' || room.status === 'archived') {
+        throw new ConfigActionError('已关闭的房间不可修改')
+      }
+      const settings = safeSettings(room.settingsJson)
+      const shell = settings.shell
+      const nextShell =
+        shell && typeof shell === 'object' && !Array.isArray(shell)
+          ? { ...(shell as Record<string, unknown>), enabled: args.enabled }
+          : { enabled: args.enabled }
+      const updated = repos.rooms.patch(room.id, {
+        settingsJson: JSON.stringify({ ...settings, shell: nextShell }),
+      })
+      if (!updated) throw new ConfigActionError('更新房间失败')
+      return { shell: shellLabel(updated) }
     },
   },
   'skill.create': {
@@ -1216,10 +1479,11 @@ function requirePersona(repos: Repositories, id: string): PersonaRow {
   return persona
 }
 
-/** 只能用同工作区已启用的模型 */
+/** 只能用同工作区已启用的对话模型：生图/语音配置不能绑到分身 */
 function assertModelUsable(repos: Repositories, workspaceId: string, id: string) {
   const config = repos.modelConfigs.getSafe(id)
   if (!config || config.workspaceId !== workspaceId) throw new ConfigActionError('模型配置不存在')
+  if (config.kind !== 'llm') throw new ConfigActionError('分身只能绑定对话模型')
   if (!config.enabled) throw new ConfigActionError('该模型已停用')
   return config
 }
@@ -1281,6 +1545,31 @@ function safeSettings(json: string): Record<string, unknown> {
   } catch {
     return {}
   }
+}
+
+/**
+ * 房间设置合并：shell 是嵌套对象，必须按字段合并而不是整体替换，
+ * 否则「只开 shell」会把已绑定的项目目录、写入策略与超时一起清空。
+ */
+function mergeRoomSettings(
+  before: Record<string, unknown>,
+  patch: Record<string, unknown>,
+): Record<string, unknown> {
+  const merged: Record<string, unknown> = { ...before, ...patch }
+  if (isPlainObject(before.shell) && isPlainObject(patch.shell)) {
+    merged.shell = { ...(before.shell as Record<string, unknown>), ...patch.shell }
+  }
+  return merged
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** 审批卡上的 shell 开关展示值 */
+function shellLabel(room: RoomRow): string {
+  const shell = safeSettings(room.settingsJson).shell
+  return isPlainObject(shell) && shell.enabled === true ? '已开启' : '未开启'
 }
 
 function personaSnapshot(repos: Repositories, persona: PersonaRow): Record<string, unknown> {
@@ -1403,6 +1692,18 @@ export function listConfigActions(): Array<{ id: string; group: string; descript
   }))
 }
 
+/**
+ * 任何回合（含非管理员发言）都可以提议的动作：
+ * 替用户配置模型、新建分身、拉分身入席；写入仍由持配置权限的真人确认。
+ */
+export const OPEN_FOR_ALL_TURNS: ReadonlySet<string> = new Set([
+  'model.create',
+  'model.patch',
+  'model.delete',
+  'persona.create',
+  'room.addPersona',
+])
+
 function parseArgs(action: string, args: unknown): unknown {
   const def = ACTIONS[action]
   if (!def) throw new ConfigActionError(`未知的配置动作：${action}`)
@@ -1455,10 +1756,11 @@ export function applyConfigProposal(
   action: string,
   rawArgs: unknown,
   roomId: string | null = null,
+  cipher?: SecretCipher,
 ): Record<string, unknown> {
   const def = ACTIONS[action]
   if (!def) throw new ConfigActionError(`未知的配置动作：${action}`)
-  return def.apply(repos, workspaceId, parseArgs(action, rawArgs), roomId)
+  return def.apply(repos, workspaceId, parseArgs(action, rawArgs), roomId, cipher)
 }
 
 /** 审批卡 DTO：changelog 文本已随行落库 */
@@ -1496,17 +1798,23 @@ export function buildConfigSnapshot(
   section: ConfigSection,
   room: RoomRow,
   detailId?: string,
+  opts: { limited?: boolean } = {},
 ): string {
   const parts: string[] = []
   if (section === 'models' || section === 'actions') {
-    parts.push('## 模型配置（id｜名称｜能力｜启用｜默认）')
+    parts.push('## 模型配置（id｜名称｜能力｜输入模态｜启用｜默认）')
     const models = repos.modelConfigs.listByWorkspace(workspaceId)
     if (models.length === 0) parts.push('（无）')
     for (const m of models) {
       parts.push(
-        `- ${m.id}｜${m.name}｜${m.kind}｜${m.enabled ? '启用' : '停用'}｜${m.isDefault ? '默认' : '-'}`,
+        `- ${m.id}｜${m.name}｜${m.kind}｜${parseModalities(m.inputModalities, m.kind).join('/') || '-'}｜` +
+          `${m.enabled ? '启用' : '停用'}｜${m.isDefault ? '默认' : '-'}`,
       )
     }
+    parts.push(
+      '（价格与密钥不开放读取；新增/改模型用 model.create / model.patch，' +
+        '密钥在审批卡里只显示 ***，管理员确认后才加密落库）',
+    )
   }
   if (section === 'embedding' || section === 'actions') {
     parts.push('## 向量化配置（id｜名称｜启用）')
@@ -1543,13 +1851,15 @@ export function buildConfigSnapshot(
     }
   }
   if (section === 'personas' || section === 'actions') {
-    parts.push('## 分身（id｜名称｜模型｜默认席位｜已绑技能数）')
+    parts.push('## 分身（id｜名称｜模型｜输入模态｜默认席位｜已绑技能数）')
     const personas = repos.personas.list(workspaceId)
     if (personas.length === 0) parts.push('（无）')
     for (const p of personas) {
+      const config = p.modelConfigId ? repos.modelConfigs.get(p.modelConfigId) : null
       parts.push(
-        `- ${p.id}｜${p.name}｜${modelName(repos, p.modelConfigId)}｜${p.defaultSeatRole ?? '-'}｜` +
-          `${repos.skills.listIdsForPersona(p.id).length}`,
+        `- ${p.id}｜${p.name}｜${modelName(repos, p.modelConfigId)}｜` +
+          `${config ? parseModalities(config.inputModalities, config.kind).join('/') || '-' : '-'}｜` +
+          `${p.defaultSeatRole ?? '-'}｜${repos.skills.listIdsForPersona(p.id).length}`,
       )
     }
   }
@@ -1603,6 +1913,7 @@ export function buildConfigSnapshot(
   if (!detailId) {
     parts.push('## 可提议动作（先用 config.get 取值，再用 config.requestApproval 提交并弹出审批卡）')
     for (const action of listConfigActions()) {
+      if (opts.limited && !OPEN_FOR_ALL_TURNS.has(action.id)) continue
       parts.push(`- ${action.id}：${action.description}（${action.usage}）`)
     }
   }

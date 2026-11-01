@@ -17,8 +17,13 @@ export const configProposals = sqliteTable(
     personaId: text('persona_id').notNull(),
     /** 动作 id，如 model.setDefault / department.create */
     action: text('action').notNull(),
-    /** 动作参数（已通过 zod 校验，绝不含密钥/口令） */
+    /** 动作参数（已通过 zod 校验，绝不含密钥/口令；密钥一律显示为 ***） */
     inputJson: text('input_json').notNull(),
+    /**
+     * 提案里附带的密钥密文（如分身替用户配置模型时收到的 apiKey）。
+     * 与 inputJson 分开存放：审批卡只展示 ***，确认执行时才解密并入参数。
+     */
+    secretsEncrypted: text('secrets_encrypted'),
     /** 提议时的字段快照（JSON 对象） */
     beforeJson: text('before_json').notNull(),
     /** 确认执行后的字段快照（JSON 对象）；未确认为空 */

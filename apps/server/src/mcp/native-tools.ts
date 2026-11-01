@@ -61,12 +61,16 @@ export function buildNativeTools(
   repos: Repositories,
   room: RoomRow,
   persona: PersonaRow,
-  opts: { configAccess?: boolean } = {},
+  opts: { configAccess?: boolean; allowConfig?: boolean } = {},
 ): NativeToolSet | null {
   const settings = parseRoomSettingsJson(room.settingsJson)
   if (settings.toolsEnabled === false) return null
 
   const shellEnabled = settings.shell?.enabled === true && process.env.ZEBBY_SHELL !== '0'
+  const shellAvailable = process.env.ZEBBY_SHELL !== '0'
+  // 生图/生视频工具只在配了对应默认模型时声明，未配置就不给模型空转的机会
+  const imageReady = repos.modelConfigs.getDefault(room.workspaceId, 'image') !== null
+  const videoReady = repos.modelConfigs.getDefault(room.workspaceId, 'video') !== null
   const definitions: ToolDefinitionSpec[] = []
   const resolve = new Map<string, NativeToolTarget>()
   const usedNames = new Set<string>()
@@ -84,7 +88,11 @@ export function buildNativeTools(
 
   for (const def of BUILTIN_TOOLS) {
     if (definitions.length >= TOOL_CATALOG_MAX) break
+    if (opts.allowConfig === false && def.name.startsWith('config.')) continue
     if (def.availability === 'shell' && !shellEnabled) continue
+    if (def.availability === 'shell-disabled' && (shellEnabled || !shellAvailable)) continue
+    if (def.availability === 'image' && !imageReady) continue
+    if (def.availability === 'video' && !videoReady) continue
     if (def.availability === 'config' && opts.configAccess !== true) continue
     const name = claimName(`zebby_${asciiToken(def.name, 'tool')}`)
     definitions.push({

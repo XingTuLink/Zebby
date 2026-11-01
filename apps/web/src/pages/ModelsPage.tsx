@@ -12,12 +12,15 @@ import {
   XCircle,
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import type {
-  EmbeddingConfig,
-  EmbeddingConfigPatchInput,
-  EmbeddingProbeResult,
-  ModelConfig,
-  ModelProbeResult,
+import {
+  PROVIDER_PRESETS,
+  findProviderPreset,
+  type EmbeddingConfig,
+  type EmbeddingConfigPatchInput,
+  type EmbeddingProbeResult,
+  type ModelConfig,
+  type ModelModality,
+  type ModelProbeResult,
 } from '@zebby/shared'
 import { api, ApiError } from '../lib/api.js'
 import {
@@ -53,6 +56,10 @@ interface FormState {
   defaultVoice: string
   /** custom_http 的声明式模板（JSON 文本） */
   template: string
+  /** 供应商预设 id（只用于表单带出地址，不参与调用） */
+  providerPreset: string
+  /** llm 可读入的模态 */
+  inputModalities: ModelModality[]
 }
 
 const EMPTY_FORM: FormState = {
@@ -62,14 +69,17 @@ const EMPTY_FORM: FormState = {
   baseUrl: '',
   modelName: '',
   apiKey: '',
-  priceInput: '0',
-  priceOutput: '0',
+  // 价格默认留空，由用户按账单填写
+  priceInput: '',
+  priceOutput: '',
   numCtx: '',
   contextBudget: '',
   enabled: true,
   voices: '',
   defaultVoice: '',
   template: '',
+  providerPreset: 'custom',
+  inputModalities: ['text'],
 }
 
 /** 组装能力参数：TTS 音色 + custom_http 的声明式模板 */
@@ -223,14 +233,30 @@ export function ModelsPage() {
                         <Badge tone="muted">{t('common.disabled')}</Badge>
                       ) : null}
                       <Badge tone="muted">
+                        {m.kind === 'llm'
+                          ? t('models.kindLlm')
+                          : m.kind === 'image'
+                            ? t('models.kindImage')
+                            : m.kind === 'video'
+                              ? t('models.kindVideo')
+                              : m.kind === 'asr'
+                                ? t('models.kindAsr')
+                                : t('models.kindTts')}
+                      </Badge>
+                      <Badge tone="muted">
                         {m.protocol === 'ollama'
                           ? t('models.protocolOllama')
                           : t('models.protocolOpenai')}
                       </Badge>
                     </div>
                     <div className="mt-0.5 break-all text-xs text-tertiary">
-                      {m.baseUrl} · {m.modelName} · ¥{m.priceInputPerMtok}/
-                      {m.priceOutputPerMtok}
+                      {m.baseUrl} · {m.modelName}
+                      {m.priceInputPerMtok > 0 || m.priceOutputPerMtok > 0
+                        ? ` · ¥${m.priceInputPerMtok}/${m.priceOutputPerMtok}`
+                        : ''}
+                      {m.kind === 'llm' && m.inputModalities.length > 1
+                        ? ` · ${m.inputModalities.join('/')}`
+                        : ''}
                     </div>
                   </div>
                   <div className="flex w-full items-center gap-1.5 sm:w-auto sm:shrink-0">
@@ -388,22 +414,26 @@ function ModelFormModal({
       ? {
           name: model.name,
           kind: model.kind,
-    protocol: model.protocol,
+          protocol: model.protocol,
           baseUrl: model.baseUrl,
           modelName: model.modelName,
           apiKey: '',
-          priceInput: String(model.priceInputPerMtok),
-          priceOutput: String(model.priceOutputPerMtok),
+          priceInput:
+            model.priceInputPerMtok > 0 ? String(model.priceInputPerMtok) : '',
+          priceOutput:
+            model.priceOutputPerMtok > 0 ? String(model.priceOutputPerMtok) : '',
           numCtx: model.numCtx == null ? '' : String(model.numCtx),
           contextBudget: model.contextBudget == null ? '' : String(model.contextBudget),
           enabled: model.enabled,
-    voices: (model.capability?.voices ?? [])
-      .map((v) => [v.id, v.label, v.lang].filter(Boolean).join(':'))
-      .join(', '),
-    defaultVoice: model.capability?.defaultVoiceId ?? '',
-    template: model.capability?.template
-      ? JSON.stringify(model.capability.template, null, 2)
-      : '',
+          voices: (model.capability?.voices ?? [])
+            .map((v) => [v.id, v.label, v.lang].filter(Boolean).join(':'))
+            .join(', '),
+          defaultVoice: model.capability?.defaultVoiceId ?? '',
+          template: model.capability?.template
+            ? JSON.stringify(model.capability.template, null, 2)
+            : '',
+          providerPreset: model.providerPreset ?? 'custom',
+          inputModalities: model.inputModalities,
         }
       : EMPTY_FORM,
   )
@@ -428,6 +458,8 @@ function ModelFormModal({
           ...(form.kind !== 'llm' ? { capability: capabilityFor(form) } : {}),
           baseUrl: form.baseUrl,
           modelName: form.modelName,
+          providerPreset: form.providerPreset,
+          ...(form.kind === 'llm' ? { inputModalities: form.inputModalities } : {}),
           priceInputPerMtok: priceInput,
           priceOutputPerMtok: priceOutput,
           numCtx,
@@ -447,6 +479,8 @@ function ModelFormModal({
           protocol: form.protocol,
           baseUrl: form.baseUrl,
           modelName: form.modelName,
+          providerPreset: form.providerPreset,
+          ...(form.kind === 'llm' ? { inputModalities: form.inputModalities } : {}),
           apiKey: form.apiKey || null,
           priceInputPerMtok: priceInput,
           priceOutputPerMtok: priceOutput,
@@ -519,18 +553,83 @@ function ModelFormModal({
           />
         </Field>
 
-        <Field label={t('models.kind')} hint={t('models.kindHint')} htmlFor="m-kind">
-          <Select
-            id="m-kind"
-            value={form.kind}
-            disabled={Boolean(model)}
-            onChange={(e) => set('kind', e.target.value as FormState['kind'])}
+        <div className="grid grid-cols-2 gap-3">
+          <Field label={t('models.kind')} hint={t('models.kindHint')} htmlFor="m-kind">
+            <Select
+              id="m-kind"
+              value={form.kind}
+              disabled={Boolean(model)}
+              onChange={(e) => set('kind', e.target.value as FormState['kind'])}
+            >
+              <option value="llm">{t('models.kindLlm')}</option>
+              <option value="image">{t('models.kindImage')}</option>
+              <option value="video">{t('models.kindVideo')}</option>
+              <option value="asr">{t('models.kindAsr')}</option>
+              <option value="tts">{t('models.kindTts')}</option>
+            </Select>
+          </Field>
+          <Field
+            label={t('models.providerPreset')}
+            hint={t('models.providerPresetHint')}
+            htmlFor="m-preset"
           >
-            <option value="llm">{t('models.kindLlm')}</option>
-            <option value="asr">{t('models.kindAsr')}</option>
-            <option value="tts">{t('models.kindTts')}</option>
-          </Select>
-        </Field>
+            <Select
+              id="m-preset"
+              value={form.providerPreset}
+              onChange={(e) => {
+                const preset = findProviderPreset(e.target.value)
+                setForm((f) => ({
+                  ...f,
+                  providerPreset: e.target.value,
+                  ...(preset?.baseUrl
+                    ? { baseUrl: preset.baseUrl, protocol: preset.protocol }
+                    : {}),
+                }))
+              }}
+            >
+              {PROVIDER_PRESETS.filter((p) => p.kinds.includes(form.kind)).map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.label}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        </div>
+
+        {form.kind === 'llm' ? (
+          <Field
+            label={t('models.inputModalities')}
+            hint={t('models.inputModalitiesHint')}
+          >
+            <div className="flex flex-wrap gap-3">
+              {(
+                [
+                  ['text', t('models.modalityText')],
+                  ['image', t('models.modalityImage')],
+                  ['video', t('models.modalityVideo')],
+                  ['audio', t('models.modalityAudio')],
+                ] as Array<[ModelModality, string]>
+              ).map(([value, label]) => (
+                <label key={value} className="flex items-center gap-1.5 text-[13px] text-secondary">
+                  <input
+                    type="checkbox"
+                    checked={form.inputModalities.includes(value)}
+                    onChange={(e) =>
+                      set(
+                        'inputModalities',
+                        e.target.checked
+                          ? [...form.inputModalities, value]
+                          : form.inputModalities.filter((m) => m !== value),
+                      )
+                    }
+                    className="accent-[var(--color-accent)]"
+                  />
+                  {label}
+                </label>
+              ))}
+            </div>
+          </Field>
+        ) : null}
 
         {form.kind === 'tts' ? (
           <div className="grid grid-cols-2 gap-3">
@@ -659,7 +758,7 @@ function ModelFormModal({
         ) : null}
 
         <div className="grid grid-cols-2 gap-3">
-          <Field label={t('models.priceInput')} htmlFor="m-pi">
+          <Field label={t('models.priceInput')} hint={t('models.priceHint')} htmlFor="m-pi">
             <Input
               id="m-pi"
               type="number"
@@ -667,10 +766,11 @@ function ModelFormModal({
               step="0.01"
               dir="ltr"
               value={form.priceInput}
+              placeholder="0"
               onChange={(e) => set('priceInput', e.target.value)}
             />
           </Field>
-          <Field label={t('models.priceOutput')} htmlFor="m-po">
+          <Field label={t('models.priceOutput')} hint={t('models.priceHint')} htmlFor="m-po">
             <Input
               id="m-po"
               type="number"
@@ -678,6 +778,7 @@ function ModelFormModal({
               step="0.01"
               dir="ltr"
               value={form.priceOutput}
+              placeholder="0"
               onChange={(e) => set('priceOutput', e.target.value)}
             />
           </Field>

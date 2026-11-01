@@ -203,7 +203,7 @@ async function main() {
     // 同一轮人工发言里多个分身都提议时，只保留第一条（或已处理过的轮次不再弹）
     const proposal = taskProposals.add(draft, messageId, turnId)
     if (proposal) hub.sinkFor(room.id).emit('task.proposed', { proposal })
-  })
+  }, cipher)
   // CLI 执行能力探测：后台跑一次，结果注入提示词；ZEBBY_SHELL=0 时跳过
   void probeCapabilities()
   // 发言主链路：分身流式作答、真中止、用量记账、轮次跟踪、客观收尾闸门

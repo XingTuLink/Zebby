@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Download, File as FileIcon, FileImage, FileText, Loader2 } from 'lucide-react'
+import { Download, File as FileIcon, FileImage, FileText, FileVideo, Loader2 } from 'lucide-react'
 import { inferArtifactKind, type ArtifactRef } from '@zebby/shared'
 import { Modal } from '../ui.js'
 import { api } from '../../lib/api.js'
@@ -40,8 +40,12 @@ export function ArtifactCard({ roomId, artifact }: { roomId: string; artifact: A
       void openExternal(api.roomFileDownloadUrl(roomId, artifact.path, true))
       return
     }
-    // 其它类型没有可靠预览器，直接下载
+    // 视频没有内嵌播放器：交给浏览器/系统播放器打开，其余类型直接下载
     if (kind === 'other') {
+      if (artifact.mime.startsWith('video/')) {
+        void openExternal(api.roomFileDownloadUrl(roomId, artifact.path, true))
+        return
+      }
       await handleDownload()
       return
     }
@@ -71,6 +75,8 @@ export function ArtifactCard({ roomId, artifact }: { roomId: string; artifact: A
         <span className="shrink-0 text-tertiary">
           {kind === 'image' ? (
             <FileImage size={16} strokeWidth={1.6} />
+          ) : artifact.mime.startsWith('video/') ? (
+            <FileVideo size={16} strokeWidth={1.6} />
           ) : kind === 'text' ? (
             <FileText size={16} strokeWidth={1.6} />
           ) : (

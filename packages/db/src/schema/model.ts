@@ -3,10 +3,10 @@ import { sqliteTable, text, integer, real, uniqueIndex } from 'drizzle-orm/sqlit
 import { workspaces } from './workspace.js'
 
 /**
- * 能力类型：llm 对话 / asr 语音识别 / tts 语音合成。
- * 三类共用同一张连接表：baseUrl、密钥、启停与默认值语义一致，只是调用端点不同。
+ * 能力类型：llm 对话 / asr 语音识别 / tts 语音合成 / image 生图 / video 生视频。
+ * 五类共用同一张连接表：baseUrl、密钥、启停与默认值语义一致，只是调用端点不同。
  */
-export const MODEL_CONFIG_KINDS = ['llm', 'asr', 'tts'] as const
+export const MODEL_CONFIG_KINDS = ['llm', 'asr', 'tts', 'image', 'video'] as const
 export type ModelConfigKind = (typeof MODEL_CONFIG_KINDS)[number]
 
 /**
@@ -48,6 +48,17 @@ export const modelConfigs = sqliteTable('model_configs', {
    * 由 shared 的 zod 按 kind 校验，读取方必须按 kind 解析而不是直接信任形状。
    */
   capability: text('capability'),
+  /** 供应商预设 id（只作表单回显，不参与调用） */
+  providerPreset: text('provider_preset'),
+  /**
+   * 可读入模态（JSON 数组）：llm 声明 text/image/video/audio。
+   * 未声明 image 的分身在群里收到图片时会被静默跳过，不会把图硬塞给它。
+   */
+  inputModalities: text('input_modalities'),
+  /** 是否支持原生 function calling */
+  supportsTools: integer('supports_tools', { mode: 'boolean' }).notNull().default(false),
+  /** 是否为推理模型 */
+  supportsReasoning: integer('supports_reasoning', { mode: 'boolean' }).notNull().default(false),
   enabled: integer('enabled', { mode: 'boolean' }).notNull().default(true),
   /** 同一工作区内每种能力至多一个默认：设默认 ASR 不会顶掉默认 LLM */
   isDefault: integer('is_default', { mode: 'boolean' }).notNull().default(false),

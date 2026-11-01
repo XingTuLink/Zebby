@@ -122,18 +122,35 @@ export function buildToolsBlock(
   repos: Repositories,
   room: RoomRow,
   persona: PersonaRow,
-  opts: { configAccess?: boolean } = {},
+  opts: { configAccess?: boolean; allowConfig?: boolean } = {},
 ): string | null {
   const settings = parseRoomSettingsJson(room.settingsJson)
   if (settings.toolsEnabled === false) return null
 
   // 未开启 shell 的房间不列出 shell/fs 工具，避免挤占工具预算（行为零回归）
-  const shellEnabled = settings.shell?.enabled === true && process.env.ZEBBY_SHELL !== '0'
-  const defs = BUILTIN_TOOLS.filter(
-    (def) =>
-      (def.availability !== 'shell' || shellEnabled) &&
-      (def.availability !== 'config' || opts.configAccess === true),
-  )
+  const shellAvailable = process.env.ZEBBY_SHELL !== '0'
+  const shellEnabled = settings.shell?.enabled === true && shellAvailable
+  // 生图/生视频工具只在配置了对应默认模型时出现；没配置就不占工具预算
+  const imageReady = repos.modelConfigs.getDefault(room.workspaceId, 'image') !== null
+  const videoReady = repos.modelConfigs.getDefault(room.workspaceId, 'video') !== null
+  const defs = BUILTIN_TOOLS.filter((def) => {
+    // 定时任务等无人值守回合不提供配置工具，避免反复建无人确认的审批卡
+    if (opts.allowConfig === false && def.name.startsWith('config.')) return false
+    switch (def.availability) {
+      case 'shell':
+        return shellEnabled
+      case 'config':
+        return opts.configAccess === true
+      case 'image':
+        return imageReady
+      case 'video':
+        return videoReady
+      case 'shell-disabled':
+        return shellAvailable && !shellEnabled
+      default:
+        return true
+    }
+  })
   const capabilityLine = shellEnabled ? getCapabilityLine() : null
 
   const lines: string[] = []

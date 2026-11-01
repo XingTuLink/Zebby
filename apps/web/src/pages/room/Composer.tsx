@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   FileText,
+  FileVideo,
   Hand,
   Loader2,
   MessageSquarePlus,
@@ -90,6 +91,11 @@ export interface ComposerProps {
   onVoiceError?: (messageKey: string) => void
   /** 上传 + 转写进行中：显示"转写中"状态，避免用户以为卡住 */
   voiceBusy?: boolean
+  /** 本条消息附带的视频：上传后随消息一起提交，一条消息最多一段 */
+  selectedVideoAssetId: string | null
+  onUploadVideo: (file: File) => void
+  onRemoveVideo: () => void
+  videoUploading: boolean
 }
 
 /** 光标前正在输入的 @ 查询：@ 前须是行首/空白/标点，查询中不含空白 */
@@ -122,6 +128,10 @@ export function Composer({
   onVoiceCaptured,
   onVoiceError,
   voiceBusy = false,
+  selectedVideoAssetId,
+  onUploadVideo,
+  onRemoveVideo,
+  videoUploading,
 }: ComposerProps) {
   const { t } = useTranslation()
   const wide = useIsWide()
@@ -347,9 +357,13 @@ export function Composer({
             const droppedFiles = Array.from(e.dataTransfer?.files ?? [])
             if (droppedFiles.length === 0) return
             const images = droppedFiles.filter((f) => f.type.startsWith('image/'))
-            const docs = droppedFiles.filter((f) => !f.type.startsWith('image/'))
+            const videos = droppedFiles.filter((f) => f.type.startsWith('video/'))
+            const docs = droppedFiles.filter(
+              (f) => !f.type.startsWith('image/') && !f.type.startsWith('video/'),
+            )
             if (docs.length > 0) onAttachFiles(docs)
             images.forEach((img) => onUploadImage(img))
+            if (videos.length > 0) onUploadVideo(videos[0]!)
           }}
         >
           {pickerOpen ? (
@@ -435,7 +449,7 @@ export function Composer({
           <input
             ref={fileInputRef}
             type="file"
-            accept=".txt,.md,.pdf,.docx,image/*"
+            accept=".txt,.md,.pdf,.docx,image/*,video/*"
             multiple
             className="hidden"
             onChange={(e) => {
@@ -443,9 +457,13 @@ export function Composer({
               e.target.value = ''
               if (files.length === 0) return
               const images = files.filter((f) => f.type.startsWith('image/'))
-              const docs = files.filter((f) => !f.type.startsWith('image/'))
+              const videos = files.filter((f) => f.type.startsWith('video/'))
+              const docs = files.filter(
+                (f) => !f.type.startsWith('image/') && !f.type.startsWith('video/'),
+              )
               if (docs.length > 0) onAttachFiles(docs)
               images.forEach((img) => onUploadImage(img))
+              if (videos.length > 0) onUploadVideo(videos[0]!)
             }}
           />
           {selectedImageAssetIds.length > 0 ? (
@@ -470,6 +488,31 @@ export function Composer({
                   </button>
                 </div>
               ))}
+            </div>
+          ) : null}
+          {selectedVideoAssetId || videoUploading ? (
+            <div className="mb-2 flex flex-wrap gap-2">
+              <div className="flex items-center gap-1.5 rounded-tag bg-muted px-2.5 py-1 text-xs text-secondary">
+                {videoUploading ? (
+                  <>
+                    <Loader2 size={13} className="animate-spin text-accent" />
+                    <span>{t('rooms.videoUploading')}</span>
+                  </>
+                ) : (
+                  <>
+                    <FileVideo size={13} strokeWidth={1.6} className="shrink-0 text-accent" />
+                    <span>{t('rooms.videoAttached')}</span>
+                    <button
+                      type="button"
+                      onClick={onRemoveVideo}
+                      aria-label={t('rooms.removeVideo')}
+                      className="rounded-pill p-0.5 text-tertiary transition-colors hover:text-content"
+                    >
+                      <X size={12} strokeWidth={1.6} />
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
           ) : null}
           {recording || voiceBusy ? (
@@ -501,13 +544,13 @@ export function Composer({
             {canAttach && !isClosed ? (
               <Button
                 variant="ghost"
-                disabled={attaching || imageUploading}
+                disabled={attaching || imageUploading || videoUploading}
                 onClick={() => fileInputRef.current?.click()}
-                title="选择文件或图片"
-                aria-label="选择文件或图片"
+                title="选择文件、图片或视频"
+                aria-label="选择文件、图片或视频"
                 className="h-8 w-8 shrink-0 rounded-full !px-0 text-secondary transition-colors hover:bg-muted hover:text-accent"
               >
-                {attaching || imageUploading ? (
+                {attaching || imageUploading || videoUploading ? (
                   <Loader2 size={16} strokeWidth={1.7} className="animate-spin" />
                 ) : (
                   <Paperclip size={16} strokeWidth={1.7} />
@@ -585,9 +628,13 @@ export function Composer({
                 if (files.length > 0) {
                   e.preventDefault()
                   const images = files.filter((f) => f.type.startsWith('image/'))
-                  const docs = files.filter((f) => !f.type.startsWith('image/'))
+                  const videos = files.filter((f) => f.type.startsWith('video/'))
+                  const docs = files.filter(
+                    (f) => !f.type.startsWith('image/') && !f.type.startsWith('video/'),
+                  )
                   if (docs.length > 0) onAttachFiles(docs)
                   images.forEach((img) => onUploadImage(img))
+                  if (videos.length > 0) onUploadVideo(videos[0]!)
                 }
               }}
             />

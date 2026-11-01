@@ -1,6 +1,7 @@
 import {
   messagePayloadSchema,
   modelCapabilitySchema,
+  modelModalitySchema,
   parseSkillPackageMeta,
   parseSkillRequires,
   roomSettingsSchema,
@@ -35,6 +36,7 @@ import {
   type WriteProposalDto,
 } from '@zebby/shared'
 import { parseRolePermissions } from '@zebby/db'
+import { z } from 'zod'
 import type {
   BoardItemRow,
   DecisionRow,
@@ -97,6 +99,20 @@ function parseCapability(raw: string | null): ModelConfig['capability'] {
   }
 }
 
+/** 模态数组以 JSON 文本落库；存量行没有该字段时按 kind 给默认值 */
+export function parseInputModalities(
+  raw: string | null,
+  kind: ModelConfig['kind'],
+): ModelConfig['inputModalities'] {
+  if (!raw) return kind === 'llm' ? ['text'] : []
+  try {
+    const parsed = z.array(modelModalitySchema).safeParse(JSON.parse(raw))
+    return parsed.success ? parsed.data : kind === 'llm' ? ['text'] : []
+  } catch {
+    return kind === 'llm' ? ['text'] : []
+  }
+}
+
 export function toModelConfigDto(row: Omit<ModelConfigRow, 'apiKeyEncrypted'>): ModelConfig {
   return {
     id: row.id,
@@ -111,6 +127,10 @@ export function toModelConfigDto(row: Omit<ModelConfigRow, 'apiKeyEncrypted'>): 
     priceOutputPerMtok: row.priceOutputPerMtok,
     numCtx: row.numCtx,
     contextBudget: row.contextBudget,
+    providerPreset: row.providerPreset,
+    inputModalities: parseInputModalities(row.inputModalities, row.kind),
+    supportsTools: row.supportsTools,
+    supportsReasoning: row.supportsReasoning,
     enabled: row.enabled,
     isDefault: row.isDefault,
     createdAt: row.createdAt.getTime(),

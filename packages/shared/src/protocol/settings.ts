@@ -61,9 +61,41 @@ export type ProfileUpdate = z.infer<typeof profileUpdateSchema>
 
 /* --------------------------------- 模型配置 --------------------------------- */
 
-/** 能力类型：三类共用连接层，只有调用端点与特有参数不同 */
-export const modelConfigKindSchema = z.enum(['llm', 'asr', 'tts'])
+/**
+ * 能力类型：连接层同构，只有调用端点与特有参数不同。
+ * llm 对话 / asr 语音识别 / tts 语音合成 / image 生图 / video 生视频。
+ */
+export const modelConfigKindSchema = z.enum(['llm', 'asr', 'tts', 'image', 'video'])
 export type ModelConfigKindDto = z.infer<typeof modelConfigKindSchema>
+
+/** 模型可读入的模态：llm 声明能不能看图/看视频，决定群聊里是否把媒体交给它 */
+export const modelModalitySchema = z.enum(['text', 'image', 'video', 'audio'])
+export type ModelModality = z.infer<typeof modelModalitySchema>
+
+/** 审批卡等对外界面里所有密钥一律显示成这个占位符 */
+export const SECRET_MASK = '***'
+
+/** 供应商预设 id；只影响表单带出，不限制用户改任何字段 */
+export const providerPresetIdSchema = z.string().trim().max(60)
+export type ProviderPresetId = z.infer<typeof providerPresetIdSchema>
+
+/**
+ * 供应商预设：只给「地址 + 协议 + 适用能力 + 提示」，不预填价格与模型名。
+ * 厂商型号迭代很快，预填型号反而会引导用户填到过期值；模型名由用户自行填写。
+ */
+export interface ProviderPreset {
+  id: ProviderPresetId
+  label: string
+  protocol: z.infer<typeof protocolSchema>
+  baseUrl: string
+  /** 这个地址适合配置成哪些能力 */
+  kinds: ModelConfigKindDto[]
+  /** 表单里的补充提示（例如百炼需要换成自己的 WorkspaceId 域名） */
+  hint?: string
+  /** 最近一次核对的日期与官方文档地址，避免把多年前的地址当成最新值 */
+  verifiedAt: string
+  sourceUrl: string
+}
 
 /** TTS 的一个可选音色；label 缺省时前端直接显示 id */
 export const ttsVoiceSchema = z
@@ -96,24 +128,127 @@ export const modelCapabilitySchema = z
   .strict()
 export type ModelCapability = z.infer<typeof modelCapabilitySchema>
 
+/**
+ * 供应商预设目录。只维护「稳定地址 + 协议 + 适用能力」，不填价格与型号。
+ * verifiedAt 只是最近一次核对时间，用户仍可自由改成自己的网关地址。
+ */
+export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
+  {
+    id: 'openai',
+    label: 'OpenAI',
+    protocol: 'openai_compatible',
+    baseUrl: 'https://api.openai.com/v1',
+    kinds: ['llm', 'image', 'asr', 'tts'],
+    verifiedAt: '2026-11-01',
+    sourceUrl: 'https://platform.openai.com/docs/api-reference',
+  },
+  {
+    id: 'deepseek',
+    label: 'DeepSeek 开放平台',
+    protocol: 'openai_compatible',
+    baseUrl: 'https://api.deepseek.com/v1',
+    kinds: ['llm'],
+    verifiedAt: '2026-11-01',
+    sourceUrl: 'https://api-docs.deepseek.com/',
+  },
+  {
+    id: 'dashscope',
+    label: '阿里云百炼（DashScope）',
+    protocol: 'openai_compatible',
+    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    kinds: ['llm', 'image', 'video', 'asr', 'tts'],
+    hint: '百炼的兼容模式地址可按业务空间换域名：https://{WorkspaceId}.dashscope.aliyuncs.com/compatible-mode/v1',
+    verifiedAt: '2026-11-01',
+    sourceUrl: 'https://help.aliyun.com/zh/model-studio/',
+  },
+  {
+    id: 'moonshot',
+    label: '月之暗面 Kimi',
+    protocol: 'openai_compatible',
+    baseUrl: 'https://api.moonshot.cn/v1',
+    kinds: ['llm'],
+    verifiedAt: '2026-11-01',
+    sourceUrl: 'https://platform.moonshot.cn/docs',
+  },
+  {
+    id: 'zhipu',
+    label: '智谱 GLM',
+    protocol: 'openai_compatible',
+    baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
+    kinds: ['llm', 'image', 'video'],
+    verifiedAt: '2026-11-01',
+    sourceUrl: 'https://open.bigmodel.cn/dev/api',
+  },
+  {
+    id: 'volcengine',
+    label: '火山方舟（豆包）',
+    protocol: 'openai_compatible',
+    baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+    kinds: ['llm', 'image', 'video', 'asr', 'tts'],
+    hint: '模型名一般填方舟控制台的推理接入点 ID（ep-xxxx）',
+    verifiedAt: '2026-11-01',
+    sourceUrl: 'https://www.volcengine.com/docs/82379',
+  },
+  {
+    id: 'siliconflow',
+    label: '硅基流动 SiliconFlow',
+    protocol: 'openai_compatible',
+    baseUrl: 'https://api.siliconflow.cn/v1',
+    kinds: ['llm', 'image', 'video', 'asr', 'tts'],
+    verifiedAt: '2026-11-01',
+    sourceUrl: 'https://docs.siliconflow.cn/',
+  },
+  {
+    id: 'ollama',
+    label: 'Ollama（本地）',
+    protocol: 'ollama',
+    baseUrl: 'http://127.0.0.1:11434',
+    kinds: ['llm'],
+    verifiedAt: '2026-11-01',
+    sourceUrl: 'https://github.com/ollama/ollama/blob/main/docs/api.md',
+  },
+  {
+    id: 'custom',
+    label: '自定义 / 自建网关',
+    protocol: 'openai_compatible',
+    baseUrl: '',
+    kinds: ['llm', 'image', 'video', 'asr', 'tts'],
+    verifiedAt: '2026-11-01',
+    sourceUrl: '',
+  },
+]
+
+export function findProviderPreset(id: string | null | undefined): ProviderPreset | null {
+  if (!id) return null
+  return PROVIDER_PRESETS.find((preset) => preset.id === id) ?? null
+}
+
 export const modelConfigSchema = z.object({
   id: z.string(),
   workspaceId: z.string(),
   name: z.string(),
-  /** 能力类型：llm 对话 / asr 语音识别 / tts 语音合成 */
+  /** 能力类型：llm 对话 / asr 语音识别 / tts 语音合成 / image 生图 / video 生视频 */
   kind: modelConfigKindSchema,
   /** 能力特有参数；llm 为 null */
   capability: modelCapabilitySchema.nullable(),
   protocol: protocolSchema,
   baseUrl: z.string(),
   modelName: z.string(),
-  /** 每百万 token 单价（输入/输出） */
+  /** 每百万 token 单价（输入/输出）；0 表示用户尚未填写 */
   priceInputPerMtok: z.number(),
   priceOutputPerMtok: z.number(),
   /** Ollama 上下文窗口 token 数；null = 沿用 Ollama 默认 */
   numCtx: z.number().int().nullable(),
   /** 工作区注入字符预算；null = 跟随全局默认 16000 */
   contextBudget: z.number().int().nullable(),
+  /** 供应商预设 id；null 表示用户自己填的地址 */
+  providerPreset: z.string().nullable(),
+  /** 可读入的模态；llm 缺省只有 text，声明 image/video 后才会把媒体交给它 */
+  inputModalities: z.array(modelModalitySchema),
+  /** 是否支持原生工具调用；false 时仍可用文本动作块降级路径 */
+  supportsTools: z.boolean(),
+  /** 是否为推理模型（用于前端提示与调用参数） */
+  supportsReasoning: z.boolean(),
   enabled: z.boolean(),
   /** 每种能力至多一个默认：设默认 ASR 不会顶掉默认 LLM */
   isDefault: z.boolean(),
@@ -138,10 +273,16 @@ export const modelConfigCreateSchema = z
     modelName,
     /** 明文密钥仅出现在写请求；空串/null 表示无密钥 */
     apiKey: z.string().max(400).nullish(),
+    /** 价格留空交给用户填写：缺省 0 表示未填写 */
     priceInputPerMtok: price.default(0),
     priceOutputPerMtok: price.default(0),
     numCtx: numCtx.nullish(),
     contextBudget: contextBudget.nullish(),
+    providerPreset: providerPresetIdSchema.nullish(),
+    /** 可读入模态；llm 缺省只有 text */
+    inputModalities: z.array(modelModalitySchema).max(4).optional(),
+    supportsTools: z.boolean().optional(),
+    supportsReasoning: z.boolean().optional(),
     enabled: z.boolean().default(true),
     /** 显式设为该能力的默认（同工作区同能力的其余配置自动取消标记） */
     isDefault: z.boolean().optional(),
@@ -163,11 +304,29 @@ export const modelConfigPatchSchema = z
     priceOutputPerMtok: price.optional(),
     numCtx: numCtx.nullish(),
     contextBudget: contextBudget.nullish(),
+    providerPreset: providerPresetIdSchema.nullish(),
+    inputModalities: z.array(modelModalitySchema).max(4).optional(),
+    supportsTools: z.boolean().optional(),
+    supportsReasoning: z.boolean().optional(),
     enabled: z.boolean().optional(),
     isDefault: z.boolean().optional(),
   })
   .strict()
 export type ModelConfigPatch = z.infer<typeof modelConfigPatchSchema>
+
+/** llm 的默认模态：不声明就只能读文字，群里发图/视频时会被静默跳过 */
+export function defaultInputModalities(kind: ModelConfigKindDto): ModelModality[] {
+  return kind === 'llm' ? ['text'] : []
+}
+
+/** 该模型能否读入某种媒体 */
+export function supportsModality(
+  config: { kind: string; inputModalities?: readonly string[] | null },
+  modality: 'image' | 'video' | 'audio',
+): boolean {
+  if (config.kind !== 'llm') return false
+  return (config.inputModalities ?? []).includes(modality)
+}
 
 /* ---------------------------------- 分身 ---------------------------------- */
 

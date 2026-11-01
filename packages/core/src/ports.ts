@@ -31,10 +31,15 @@ export interface ChatMessage {
   toolName?: string
 }
 
-/** 多模态 content part（OpenAI vision 格式） */
+/**
+ * 多模态 content part（OpenAI vision 格式）。
+ * video_url 是百炼/千问等少数端点的扩展形状：只有声明了 video 输入模态的模型才会收到，
+ * 其余端点不会看到这个 part。
+ */
 export type ContentPart =
   | { type: 'text'; text: string }
   | { type: 'image_url'; image_url: { url: string } }
+  | { type: 'video_url'; video_url: { url: string } }
 
 /** 交给端点原生 function calling 的工具声明；parameters 为 JSON Schema */
 export interface ToolDefinitionSpec {

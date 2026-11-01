@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { ToolCallSpec } from '@zebby/core'
 import { CHAIN_SILENCE_VARIANTS } from '@zebby/prompts'
 import type { ToolCallRecord } from '@zebby/shared'
+import { supportsModality } from '@zebby/shared'
 import type {
   Repositories,
   MessagePatch,
@@ -18,7 +19,7 @@ import {
   type FetchLike,
   type SecretCipher,
 } from '@zebby/model-gateway'
-import { parseRoomSettingsJson, toEvidenceDto, toMessageDto } from '../serializers.js'
+import { parseInputModalities, parseRoomSettingsJson, toEvidenceDto, toMessageDto } from '../serializers.js'
 import type { RoomHub } from '../ws/room-channel.js'
 import {
   buildPersonaContext,
@@ -78,6 +79,17 @@ type AbortBilling = Pick<MessagePatch, 'tokensIn' | 'tokensOut' | 'cost' | 'cost
 export interface InvokeTarget {
   persona: PersonaRow
   config: ModelConfigRow
+  /**
+   * 一对一会话专用：触发消息带了这个分身模型读不了的媒体。
+   * 目标不会被静默跳过，而是收到「说明限制 + 主动补人」的硬指令。
+   */
+  mediaUnavailable?: 'image' | 'video'
+}
+
+/** 触发消息需要的媒体输入能力：群聊里读取不到的分身静默跳过 */
+export interface MediaNeeds {
+  image?: boolean
+  video?: boolean
 }
 
 /** 会议讨论默认轮次上限：房间未配置时兜底，避免无终止的自主讨论 */
@@ -509,8 +521,10 @@ export class InvokeService {
   /**
    * 收集房间内可被自动接龙点名的目标：在席、未归档分身，绑定配置存在且启用。
    * 顺序取 roomMembers 座次（createdAt）；不可用席位静默跳过，不报错。
+   * needs 给出触发消息的媒体类型时，读不了该模态的分身静默跳过；
+   * 只有一位分身在场的会话不吞消息，改为让它明确说明限制并主动补人。
    */
-  eligibleTargets(room: RoomRow): InvokeTarget[] {
+  eligibleTargets(room: RoomRow, needs: MediaNeeds = {}): InvokeTarget[] {
     const targets: InvokeTarget[] = []
     for (const member of this.repos.roomMembers.listByRoom(room.id)) {
       if (member.memberKind !== 'persona' || !member.personaId) continue
@@ -522,7 +536,24 @@ export class InvokeService {
       if (!config || !config.enabled) continue
       targets.push({ persona, config })
     }
-    return targets
+    if (!needs.image && !needs.video) return targets
+
+    const able = targets.filter((target) => {
+      const modalities = parseInputModalities(
+        target.config.inputModalities,
+        target.config.kind,
+      )
+      const config = { kind: target.config.kind, inputModalities: modalities }
+      if (needs.image && !supportsModality(config, 'image')) return false
+      if (needs.video && !supportsModality(config, 'video')) return false
+      return true
+    })
+    if (able.length > 0) return able
+    // 一对一：没有可读该媒体的分身时，唯一在场分身的沉默会被理解成"已读不回"
+    if (targets.length === 1) {
+      return [{ ...targets[0]!, mediaUnavailable: needs.video ? 'video' : 'image' }]
+    }
+    return []
   }
 
   /**
@@ -1384,6 +1415,8 @@ export class InvokeService {
       !silent && !invokeOptions.summaryBlock
         ? buildNativeTools(this.repos, room, target.persona, {
             configAccess: invokeOptions.configAccess === true,
+            // 定时任务无人值守：不发配置工具，避免堆积无人确认的审批卡
+            allowConfig: invokeOptions.taskContext === undefined,
           })
         : null
     const nativeToolsActive = nativeTools !== null && invokeOptions.toolsExhausted !== true
@@ -1398,6 +1431,7 @@ export class InvokeService {
       currentSpeakOrder,
       autoChain,
       mentioned: invokeOptions.mentioned,
+      mediaUnavailable: target.mediaUnavailable ?? null,
       toolResultsBlock: invokeOptions.toolResultsBlock ?? null,
       toolsExhausted: invokeOptions.toolsExhausted ?? false,
       configAccess: invokeOptions.configAccess === true,

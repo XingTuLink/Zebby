@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import type { ChatMessage, ContentPart, ToolCallSpec } from '@zebby/core'
 import { parseSkillRequires } from '@zebby/shared'
-import { IMAGE_MAX_BYTES } from '@zebby/shared'
+import { IMAGE_MAX_BYTES, supportsModality } from '@zebby/shared'
 import type { TaskOutputSpec } from '@zebby/shared'
 import type {
   MessageRow,
@@ -46,6 +46,7 @@ import { buildToolsBlock } from '../mcp/tool-catalog.js'
 import { MAX_TOOL_ROUNDS } from '../mcp/tool-runner.js'
 import { TOOL_REQUESTS_PER_ROUND } from '../mcp/tool-block.js'
 import {
+  parseInputModalities,
   parseRoomSettingsJson,
   summaryBodyToText,
   toSummaryVersionDto,
@@ -124,36 +125,93 @@ function payloadImageAssetIds(payloadJson: string): string[] {
   }
 }
 
+/** 从 payload 里提视频附件资产 id（语音附件不进多模态，走转写稿） */
+function payloadVideoAssetIds(payloadJson: string): string[] {
+  try {
+    const p = JSON.parse(payloadJson) as { attachments?: unknown }
+    if (!Array.isArray(p.attachments)) return []
+    return p.attachments
+      .filter(
+        (a): a is { assetId: string; mediaKind?: string } =>
+          !!a && typeof a === 'object' && (a as { mediaKind?: unknown }).mediaKind === 'video',
+      )
+      .map((a) => (typeof a.assetId === 'string' ? a.assetId : ''))
+      .filter((id) => id.length > 0)
+  } catch {
+    return []
+  }
+}
+
+/** 交给模型的媒体能力：按分身绑定模型的输入模态声明判定 */
+interface MediaCapabilities {
+  image: boolean
+  video: boolean
+}
+
+function personaMediaCapabilities(repos: Repositories, persona: PersonaRow): MediaCapabilities {
+  const config = persona.modelConfigId
+    ? repos.modelConfigs.get(persona.modelConfigId)
+    : null
+  if (!config) return { image: false, video: false }
+  return {
+    image: supportsModality(
+      { kind: config.kind, inputModalities: parseInputModalities(config.inputModalities, config.kind) },
+      'image',
+    ),
+    video: supportsModality(
+      { kind: config.kind, inputModalities: parseInputModalities(config.inputModalities, config.kind) },
+      'video',
+    ),
+  }
+}
+
+/** 视频以 data URL 内联的上限：超出的视频不塞进上下文，只留一行文字说明 */
+const VIDEO_INLINE_MAX_BYTES = 8 * 1024 * 1024
+
 /** 把 asset 行转成 data URL（可能因文件丢失/OOM 返回 null） */
-function assetRowToDataUrl(repos: Repositories, assetId: string): string | null {
+function assetRowToDataUrl(
+  repos: Repositories,
+  assetId: string,
+  maxBytes = IMAGE_MAX_BYTES,
+): { url: string; tooLarge: boolean } | null {
   const asset = repos.fileAssets.get(assetId)
   if (!asset?.path) return null
   try {
     const buf = readFileSync(asset.path)
-    if (buf.length > IMAGE_MAX_BYTES) return null // 保险——历史窗口里丢弃超大图
+    if (buf.length > maxBytes) return { url: '', tooLarge: true }
     const b64 = buf.toString('base64')
-    return `data:${asset.kind};base64,${b64}`
+    return { url: `data:${asset.kind};base64,${b64}`, tooLarge: false }
   } catch {
     return null
   }
 }
 
-/** 多模态历史 → ChatMessage：text part + image_url part（只保留 keepImages 张图） */
+/** 多模态历史 → ChatMessage：text part + image/video part（只保留 keepImages 张图） */
 function multimodalUserContent(
   repos: Repositories,
   text: string,
   imageAssetIds: string[],
   keepImages: number,
+  videoAssetIds: string[],
+  caps: MediaCapabilities,
 ): ContentPart[] | string {
-  if (imageAssetIds.length === 0) return text
-  // 从最新往前数，只保留 keepImages 张图（数组末尾是最旧的？不——imageAssetIds 前端按选择顺序传，哪个更新不知道，保守取前 N 个）
-  const keepIds = imageAssetIds.slice(0, keepImages)
   const parts: ContentPart[] = []
   if (text.trim()) parts.push({ type: 'text', text })
-  for (const id of keepIds) {
-    const url = assetRowToDataUrl(repos, id)
-    if (url) parts.push({ type: 'image_url', image_url: { url } })
-    else parts.push({ type: 'text', text: '[图片无法加载]' })
+  if (caps.image) {
+    // 从最新往前数，只保留 keepImages 张图（数组末尾是最旧的？不——imageAssetIds 前端按选择顺序传，哪个更新不知道，保守取前 N 个）
+    for (const id of imageAssetIds.slice(0, keepImages)) {
+      const loaded = assetRowToDataUrl(repos, id)
+      if (loaded && !loaded.tooLarge) parts.push({ type: 'image_url', image_url: { url: loaded.url } })
+      else parts.push({ type: 'text', text: '[图片无法加载]' })
+    }
+  }
+  // 不具备视频输入能力的模型静默跳过视频：不报错、不占位，按纯文本继续
+  if (caps.video) {
+    for (const id of videoAssetIds) {
+      const loaded = assetRowToDataUrl(repos, id, VIDEO_INLINE_MAX_BYTES)
+      if (loaded && !loaded.tooLarge) parts.push({ type: 'video_url', video_url: { url: loaded.url } })
+      else if (loaded?.tooLarge) parts.push({ type: 'text', text: '[视频过大，无法内联读取]' })
+    }
   }
   if (parts.length === 0) return text
   if (parts.length === 1 && parts[0]?.type === 'text') return text
@@ -276,26 +334,32 @@ function historyMessage(
   persona: PersonaRow,
   withId: boolean,
   keepImages: number,
+  caps: MediaCapabilities,
 ): ChatMessage {
   const text = payloadText(m.payloadJson)
   const imageAssetIds = payloadImageAssetIds(m.payloadJson)
+  const videoAssetIds = payloadVideoAssetIds(m.payloadJson)
 
-  // 无图：走原有路径
-  if (imageAssetIds.length === 0 || keepImages <= 0) {
-    if (isOwnMessage(m, persona)) {
-      return { role: 'assistant', content: withId ? `[${m.id}] ${text}` : text }
-    }
-    return { role: 'user', content: historyLine(repos, roomId, m, withId) }
-  }
-
-  // 有图：assistant 输出不带图（目前没有 AI 生图能力），只有 user（真人+其他分身）带图
+  // 自己（分身）的发言不带媒体：assistant 输出统一走纯文本
   if (isOwnMessage(m, persona)) {
     return { role: 'assistant', content: withId ? `[${m.id}] ${text}` : text }
   }
 
-  // 组装多模态 content
+  // 无媒体：走原有路径
+  if (imageAssetIds.length === 0 && videoAssetIds.length === 0) {
+    return { role: 'user', content: historyLine(repos, roomId, m, withId) }
+  }
+
+  // 组装多模态 content；模型不具备的模态在 multimodalUserContent 里被静默丢弃
   const baseText = historyLine(repos, roomId, m, withId)
-  const content = multimodalUserContent(repos, baseText, imageAssetIds, keepImages)
+  const content = multimodalUserContent(
+    repos,
+    baseText,
+    imageAssetIds,
+    keepImages,
+    videoAssetIds,
+    caps,
+  )
   return { role: 'user', content }
 }
 
@@ -445,12 +509,29 @@ function buildEnvironmentBlock(
     )
   }
 
+  // 媒体生成能力：没配默认模型时先说明限制，避免模型对着不存在的工具空转
+  if (opts.toolsAvailable) {
+    const missing: string[] = []
+    if (!repos.modelConfigs.getDefault(room.workspaceId, 'image')) missing.push('生图')
+    if (!repos.modelConfigs.getDefault(room.workspaceId, 'video')) missing.push('生视频')
+    if (missing.length > 0) {
+      lines.push(
+        `- 媒体生成：${missing.join('、')}未配置默认模型。用户要生成时说明限制，并可以用 config.requestApproval 提议 ` +
+          'model.create（要先把地址、模型名、密钥问全；key 在审批卡里会脱敏成 ***），由持配置权限的真人确认后生效。',
+      )
+    }
+  }
+
   if (shellEnabled) {
     lines.push(
       `- 命令执行：已开启，写入边界「${SHELL_POLICY_LABEL[policy]}」，单条命令超时 ${Math.round(timeoutMs / 1000)} 秒`,
     )
   } else {
-    lines.push('- 命令执行：未开启（不能跑脚本与外部命令，只能用内置工具产出表格、文档与 PDF）')
+    lines.push(
+      '- 命令执行：未开启（不能跑脚本与外部命令，只能用内置工具产出表格、文档与 PDF）。' +
+        '如果某件事必须跑命令才能完成，先调用 shell.requestEnable 向真人推送「开启命令执行」确认弹窗，' +
+        '说明要用命令做什么；真人确认前不要声称已经跑过命令。',
+    )
   }
 
   if (settings.toolsEnabled === false) {
@@ -531,6 +612,11 @@ export interface BuildContextOptions {
   parallelPeers?: number
   /** 原生 function calling 的上一轮交换：按协议回填 assistant(tool_calls) + tool 结果 */
   nativeToolExchange?: NativeToolExchange | null
+  /**
+   * 一对一会话里触发消息带了媒体，但本分身的模型不具备该模态：
+   * 明确要求它说明限制并主动提出「拉人/换模型」的补救方案。
+   */
+  mediaUnavailable?: 'image' | 'video' | null
 }
 
 /** 原生工具调用的一轮交换：assistant 发起调用，宿主执行后按 callId 回填结果 */
@@ -608,6 +694,27 @@ const TOOLS_EXHAUSTED_DIRECTIVE =
   '也不要只宣布下一步要查什么。'
 
 /**
+ * 一对一会话里的媒体能力缺失：群聊可以静默跳过，一对一不能装看不见，
+ * 必须把限制说明白，并给出真人不费力的补救路径（拉人/换模型/建分身）。
+ */
+function mediaUnavailableDirective(modality: 'image' | 'video'): string {
+  const what = modality === 'image' ? '图片' : '视频'
+  const ability = modality === 'image' ? '看图' : '看视频'
+  const remedy =
+    '1) 先用 config.get 查 personas 区段，看有没有具备' +
+    `${ability}能力的分身；有就用 config.requestApproval 提议 room.addPersona 把它拉进本房间；` +
+    `2) 没有就把状态如实告诉真人，并提议新建一个具备${ability}能力的分身（persona.create + room.addPersona）；` +
+    `3) 如果根因是没有具备${ability}能力的模型，也可以提议 model.create，先把地址、模型名与密钥问全。` +
+    '所有变更都要走 config.requestApproval 审批卡，由持配置权限的真人确认，未确认前不要声称已经加好。'
+  return (
+    `# 媒体能力缺失\n` +
+    `你当前绑定的模型不具备${ability}能力，这条消息里的${what}不会交给你，你已经看不到其中内容。\n` +
+    `这是只有你一位分身在场的会话，必须正面回应：先直接告诉真人你看不到这条${what}，不要假装看到了，` +
+    `也不要猜测${what}内容。然后给出补救方案：\n${remedy}`
+  )
+}
+
+/**
  * 为单个分身独立构建本次请求请求上下文（双轨）。
  *
  * - 自由模式：最近 N 轮原文直送，不压缩。
@@ -630,6 +737,8 @@ export function buildPersonaContext(
   if (opts.taskContext) {
     return buildTaskContext(repos, room, persona, triggerTs, opts.taskContext, opts)
   }
+  // 本分身能读哪些模态：不具备的媒体静默跳过，不把图/视频硬塞给它
+  const mediaCaps = personaMediaCapabilities(repos, persona)
   // 趣味信号（花/茄单次衰减 + 全房间标签印象）：两轨都注入，只影响表达不影响立场
   const signalsBlock = buildSignalsBlock(repos, room, persona, triggerTs)
   // 房间工作区背景：小房间全量直通，超预算时改为检索后注入证据卡
@@ -649,7 +758,7 @@ export function buildPersonaContext(
     buildSkillQuery(repos, room, triggerTs),
     opts.filesDir,
   )
-  /** 房间关掉总开关时为空；管理员发言触发时额外列出全局配置工具 */
+  /** 房间关掉总开关时为空；配置工具对管理员回合额外列出，非管理员回合只列模型/分身相关 */
   // 汇总轮只读：不列任何工具，模型不会尝试边汇总边改工作区
   const toolsBlock = opts.summaryBlock
     ? null
@@ -695,6 +804,9 @@ export function buildPersonaContext(
     ]
     if (opts.autoChain) systemParts.push(AUTO_CHAIN_DIRECTIVE)
     if (opts.mentioned) systemParts.push(MENTION_DIRECTIVE)
+    if (opts.mediaUnavailable) {
+      systemParts.push(mediaUnavailableDirective(opts.mediaUnavailable))
+    }
     if (opts.toolsExhausted) systemParts.push(TOOLS_EXHAUSTED_DIRECTIVE)
     if (opts.parallelPeers && opts.parallelPeers > 1) {
       systemParts.push(PARALLEL_PEERS_DIRECTIVE(opts.parallelPeers))
@@ -712,7 +824,7 @@ export function buildPersonaContext(
       .filter((m) => m.id !== opts.nativeToolExchange?.assistantMessageId)
     const keepCounts = assignKeepImages(filteredHistory)
     const window = filteredHistory.map((m, i) =>
-      historyMessage(repos, room.id, m, persona, false, keepCounts[i] ?? 0),
+      historyMessage(repos, room.id, m, persona, false, keepCounts[i] ?? 0, mediaCaps),
     )
     const system = [
       systemParts.filter(Boolean).join('\n'),
@@ -755,6 +867,9 @@ export function buildPersonaContext(
     ...systemParts,
     HUMAN_VERBATIM_RULE,
     ...(opts.mentioned ? [MENTION_DIRECTIVE] : []),
+    ...(opts.mediaUnavailable
+      ? [mediaUnavailableDirective(opts.mediaUnavailable)]
+      : []),
     ...(opts.toolsExhausted ? [TOOLS_EXHAUSTED_DIRECTIVE] : []),
     ...(opts.parallelPeers && opts.parallelPeers > 1
       ? [PARALLEL_PEERS_DIRECTIVE(opts.parallelPeers)]
@@ -852,7 +967,7 @@ export function buildPersonaContext(
     .filter((m) => m.id !== opts.nativeToolExchange?.assistantMessageId)
   const keepCounts = assignKeepImages(windowRows)
   const window = windowRows.map((m, i) =>
-    historyMessage(repos, room.id, m, persona, true, keepCounts[i] ?? 0),
+    historyMessage(repos, room.id, m, persona, true, keepCounts[i] ?? 0, mediaCaps),
   )
 
   blocks.push({ role: 'system', content: '【最近讨论原文】（真人发言为逐字原话）' })
@@ -886,7 +1001,7 @@ function buildTaskContext(
     `${task.name}\n${task.description}`,
     opts.filesDir,
   )
-  const toolsBlock = buildToolsBlock(repos, room, persona, {})
+  const toolsBlock = buildToolsBlock(repos, room, persona, { allowConfig: false })
   // 定时任务同样需要知道自己能落到哪个工作区、有多少工具额度
   const environmentBlock = buildEnvironmentBlock(repos, room, {
     filesDir: opts.filesDir,

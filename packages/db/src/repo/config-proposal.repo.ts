@@ -12,6 +12,8 @@ export type NewConfigProposal = {
   personaId: string
   action: string
   inputJson: string
+  /** 提案附带的密钥密文；inputJson 里只保留 *** 占位 */
+  secretsEncrypted?: string | null
   beforeJson: string
   changesJson: string
 }
@@ -30,6 +32,7 @@ export class ConfigProposalRepository {
         personaId: input.personaId,
         action: input.action,
         inputJson: input.inputJson,
+        secretsEncrypted: input.secretsEncrypted ?? null,
         beforeJson: input.beforeJson,
         changesJson: input.changesJson,
         status: 'pending',

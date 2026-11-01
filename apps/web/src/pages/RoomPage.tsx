@@ -190,6 +190,9 @@ export function RoomPage() {
   /** 语音上传 + 转写进行中（输入区显示"转写中"） */
   const [voiceBusy, setVoiceBusy] = useState(false)
   const [imageUploading, setImageUploading] = useState(false)
+  /** 本条消息附带的视频资产 id（上传后随消息一起提交，一条消息最多一段） */
+  const [videoAssetId, setVideoAssetId] = useState<string | null>(null)
+  const [videoUploading, setVideoUploading] = useState(false)
   /** 拖拽文件进入聊天窗口：松手后上传到工作区并挂到本条发言 */
   const [dragActive, setDragActive] = useState(false)
   const dragDepth = useRef(0)
@@ -761,7 +764,11 @@ export function RoomPage() {
     const text = draft.trim()
     const hasImages = selectedImageAssetIds.length > 0
     const hasVoice = Boolean(voiceAssetId)
-    if ((!text && !hasImages && !hasVoice) || !roomId || isClosed) return
+    const mediaAssetIds = [
+      ...(voiceAssetId ? [voiceAssetId] : []),
+      ...(videoAssetId ? [videoAssetId] : []),
+    ]
+    if ((!text && !hasImages && !hasVoice && !videoAssetId) || !roomId || isClosed) return
     setDraft('')
     const ok = await submitMessage(text || '', {
       refs: quoteTargetId ? [quoteTargetId] : undefined,
@@ -769,7 +776,7 @@ export function RoomPage() {
       replyToId: replyTargetId,
       mentionPersonaIds: mentionIds,
       imageAssetIds: hasImages ? selectedImageAssetIds : undefined,
-      attachmentAssetIds: voiceAssetId ? [voiceAssetId] : undefined,
+      attachmentAssetIds: mediaAssetIds.length > 0 ? mediaAssetIds : undefined,
     })
     if (ok) {
       setQuoteTargetId(null)
@@ -777,6 +784,7 @@ export function RoomPage() {
       setAttachments([])
       setSelectedImageAssetIds([])
       setVoiceAssetId(null)
+      setVideoAssetId(null)
     } else {
       setDraft(text)
     }
@@ -817,6 +825,20 @@ export function RoomPage() {
 
   function handleRemoveImage(assetId: string) {
     setSelectedImageAssetIds((prev) => prev.filter((id) => id !== assetId))
+  }
+
+  /** 上传聊天视频；未配置可读视频的分身会在自动应答里被静默跳过 */
+  async function handleUploadVideo(file: File) {
+    if (isClosed || videoUploading) return
+    setVideoUploading(true)
+    try {
+      const res = await api.uploadVideo(roomId!, file, file.name)
+      setVideoAssetId(res.assetId)
+    } catch (err) {
+      flashError(err instanceof ApiError ? err.messageKey : 'error.generic')
+    } finally {
+      setVideoUploading(false)
+    }
   }
 
   async function handleInvoke(target: 'all' | string) {
@@ -2020,6 +2042,10 @@ export function RoomPage() {
           onUploadImage={(file) => void handleUploadImage(file)}
           onRemoveImage={handleRemoveImage}
           imageUploading={imageUploading}
+          selectedVideoAssetId={videoAssetId}
+          onUploadVideo={(file) => void handleUploadVideo(file)}
+          onRemoveVideo={() => setVideoAssetId(null)}
+          videoUploading={videoUploading}
           onVoiceCaptured={(blob) => void handleVoiceCaptured(blob)}
           onVoiceError={flashError}
           voiceBusy={voiceBusy}
