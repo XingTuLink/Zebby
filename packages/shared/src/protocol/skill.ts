@@ -5,7 +5,7 @@ export const SKILL_NAME_MAX = 60
 /** 技能描述长度上限 */
 export const SKILL_DESCRIPTION_MAX = 200
 /** 技能正文长度上限：命中后整块注入，不做按字符截断 */
-export const SKILL_BODY_MAX = 20000
+export const SKILL_BODY_MAX = 60000
 /** 导入文件的内容长度上限（字符） */
 export const SKILL_IMPORT_MAX_CHARS = 200000
 /** 单个分身可绑定的技能数量上限 */
@@ -153,6 +153,8 @@ export const skillImportRequestSchema = z
   .object({
     fileName: z.string().trim().max(200).optional(),
     content: z.string().min(1).max(SKILL_IMPORT_MAX_CHARS),
+    /** 导入后直接绑定给工作区内全部分身（追加绑定，不覆盖原有勾选） */
+    applyToAllPersonas: z.boolean().optional(),
   })
   .strict()
 export type SkillImportRequest = z.infer<typeof skillImportRequestSchema>

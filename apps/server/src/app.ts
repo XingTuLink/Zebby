@@ -83,6 +83,7 @@ import {
   skillListResponseSchema,
   skillPatchSchema,
   SKILL_BODY_MAX,
+  PERSONA_SKILL_MAX,
   SKILL_PACKAGE_MAX_BYTES,
   summaryManualEditRequestSchema,
   tagCreateRequestSchema,
@@ -1158,6 +1159,17 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     )
   })
 
+  /**
+   * 导入时可选「绑定到全部分身」：逐个追加绑定，不动分身原有的其它技能；
+   * 已满 PERSONA_SKILL_MAX 的分身跳过，不让一个导入把别人的配额撑爆。
+   */
+  const bindSkillToAllPersonas = (skillId: string) => {
+    for (const persona of repos.personas.list(DEFAULT_WORKSPACE_ID)) {
+      if (repos.skills.listIdsForPersona(persona.id).length >= PERSONA_SKILL_MAX) continue
+      repos.skills.bind(persona.id, skillId)
+    }
+  }
+
   app.post('/api/skills', async (c) => {
     const parsed = skillCreateSchema.safeParse(await readJson(c))
     if (!parsed.success) {
@@ -1186,6 +1198,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
       body: doc.body,
       requires: doc.requires,
     })
+    if (parsed.data.applyToAllPersonas) bindSkillToAllPersonas(row.id)
     return c.json(toSkillDto(row), 201)
   })
 
@@ -1240,6 +1253,9 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
         packageHash: pkg.hash,
         packageMeta: JSON.stringify(pkg.meta),
       })
+      // 表单字段一律是字符串，'1'/'true' 都按开启处理
+      const applyAll = form.get('applyToAllPersonas')
+      if (applyAll === '1' || applyAll === 'true') bindSkillToAllPersonas(row.id)
       return c.json(toSkillDto(row), 201)
     } catch (err) {
       // 落库失败时清掉刚解包的目录，避免留下无主文件

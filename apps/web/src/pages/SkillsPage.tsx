@@ -56,6 +56,8 @@ export function SkillsPage() {
   const [dragActive, setDragActive] = useState(false)
   const [importError, setImportError] = useState<string | null>(null)
   const [imported, setImported] = useState<string | null>(null)
+  /** 导入后是否直接挂给全部分身（追加绑定，不改其它技能） */
+  const [applyAll, setApplyAll] = useState(false)
   const fileRef = useRef<HTMLInputElement | null>(null)
 
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ['skills'] })
@@ -65,8 +67,12 @@ export function SkillsPage() {
   const importSkill = useMutation({
     mutationFn: async (file: File) =>
       file.name.toLowerCase().endsWith('.zip')
-        ? api.importSkillPackage(file)
-        : api.importSkill({ fileName: file.name, content: await file.text() }),
+        ? api.importSkillPackage(file, applyAll)
+        : api.importSkill({
+            fileName: file.name,
+            content: await file.text(),
+            applyToAllPersonas: applyAll,
+          }),
     onSuccess: (skill) => {
       setImported(skill.name)
       setImportError(null)
@@ -249,6 +255,14 @@ export function SkillsPage() {
         subtitle={t('skills.subtitle')}
         action={
           <div className="flex items-center gap-2">
+            <label className="flex cursor-pointer items-center gap-1.5 text-xs text-secondary">
+              <input
+                type="checkbox"
+                checked={applyAll}
+                onChange={(e) => setApplyAll(e.target.checked)}
+              />
+              {t('skills.applyAll')}
+            </label>
             <Button
               variant="ghost"
               aria-pressed={showArchived}

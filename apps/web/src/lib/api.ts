@@ -260,9 +260,10 @@ export const api = {
   importSkill: (input: SkillImportRequest) =>
     request<SkillDto>('/api/skills/import', { method: 'POST', body: JSON.stringify(input) }),
   /** 技能包（zip：SKILL.md + 可选 scripts），解包后落库 */
-  importSkillPackage: (file: File) => {
+  importSkillPackage: (file: File, applyToAllPersonas = false) => {
     const form = new FormData()
     form.append('file', file)
+    if (applyToAllPersonas) form.append('applyToAllPersonas', '1')
     return request<SkillDto>('/api/skills/import-package', { method: 'POST', body: form })
   },
   patchSkill: (id: string, patch: SkillPatchInput) =>

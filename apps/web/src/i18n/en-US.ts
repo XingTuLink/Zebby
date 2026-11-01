@@ -164,6 +164,7 @@ export const enUS: TranslationDict = {
       'Playbooks for personas: capability checklists, review angles, and working methods, injected when they speak',
     add: 'New skill',
     import: 'Import skill',
+    applyAll: 'Bind to all personas',
     dropHint: 'Drop to import a skill: a .zip package or a .md document',
     importing: 'Importing…',
     imported: 'Imported “{{name}}”',
@@ -1095,7 +1096,7 @@ export const enUS: TranslationDict = {
       'Built-in skills cannot be edited or deleted. Unbind it from the persona to disable it.',
     'skill.importEmpty':
       'No usable skill name or body found in this Markdown. Add a # heading or a frontmatter name.',
-    'skill.tooLarge': 'The skill body is too long. The import limit is 20,000 characters.',
+    'skill.tooLarge': 'The skill body is too long. The import limit is 60,000 characters.',
     'skill.packageInvalid':
       'Invalid skill package: illegal path or unsupported file type.',
     'skill.packageTooLarge': 'The skill package exceeds 20 MB.',

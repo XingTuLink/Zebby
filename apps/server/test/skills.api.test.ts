@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { createRepositories, openDatabase, type OpenedDatabase, type Repositories } from '@zebby/db'
+import { SKILL_BODY_MAX } from '@zebby/shared'
 import { createCipher } from '@zebby/model-gateway'
 import { createApp, type AppType } from '../src/app.js'
 import {
@@ -288,7 +289,7 @@ describe('技能库 · CRUD', () => {
     const longBody = await app.request('/api/skills', {
       method: 'POST',
       headers: { cookie, 'content-type': 'application/json' },
-      body: JSON.stringify({ name: '长技能', body: 'a'.repeat(20001) }),
+      body: JSON.stringify({ name: '长技能', body: 'a'.repeat(SKILL_BODY_MAX + 1) }),
     })
     expect(longBody.status).toBe(400)
 
@@ -372,7 +373,7 @@ describe('技能库 · Markdown 导入', () => {
 
     const tooLarge = await importMd(app, cookie, {
       fileName: 'long.md',
-      content: `# 长技能\n\n${'技'.repeat(20001)}`,
+      content: `# 长技能\n\n${'技'.repeat(SKILL_BODY_MAX + 1)}`,
     })
     expect(tooLarge.status).toBe(400)
     expect(((await tooLarge.json()) as any).error.messageKey).toBe('skill.tooLarge')
@@ -489,5 +490,60 @@ describe('技能库 · 分身绑定', () => {
         })
       ).status,
     ).toBe(403)
+  })
+
+  test('导入时 applyToAllPersonas：追加绑定全部分身，且不覆盖原有技能', async () => {
+    const { app, repos } = setup()
+    seedUser(repos, 'host')
+    const cookie = accountCookie(repos, 'host')
+    const cfg = repos.modelConfigs.create({
+      workspaceId: DEFAULT_WORKSPACE_ID,
+      name: '本地 Ollama',
+      protocol: 'ollama',
+      baseUrl: 'http://127.0.0.1:11434',
+      modelName: 'qwen2.5:7b',
+    })
+    const first = repos.personas.create({
+      workspaceId: DEFAULT_WORKSPACE_ID,
+      modelConfigId: cfg.id,
+      name: '甲',
+    })
+    const second = repos.personas.create({
+      workspaceId: DEFAULT_WORKSPACE_ID,
+      modelConfigId: cfg.id,
+      name: '乙',
+    })
+    const kept = repos.skills.create({
+      workspaceId: DEFAULT_WORKSPACE_ID,
+      name: '既有技能',
+      body: '正文',
+    })
+    repos.skills.bind(second.id, kept.id)
+
+    const res = await app.request('/api/skills/import', {
+      method: 'POST',
+      headers: { cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        fileName: 'note.md',
+        content: '---\nname: 测试技能\ndescription: 一句话描述\n---\n正文内容',
+        applyToAllPersonas: true,
+      }),
+    })
+    expect(res.status).toBe(201)
+    const created = (await res.json()) as { id: string }
+
+    expect(repos.skills.listIdsForPersona(first.id)).toContain(created.id)
+    expect(repos.skills.listIdsForPersona(second.id)).toContain(created.id)
+    // 追加而非覆盖：原有的绑定仍在
+    expect(repos.skills.listIdsForPersona(second.id)).toContain(kept.id)
+
+    // 不传标记则不绑定
+    const plain = await app.request('/api/skills/import', {
+      method: 'POST',
+      headers: { cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ fileName: 'plain.md', content: '---\nname: 普通\n---\n正文' }),
+    })
+    const plainSkill = (await plain.json()) as { id: string }
+    expect(repos.skills.listIdsForPersona(first.id)).not.toContain(plainSkill.id)
   })
 })
