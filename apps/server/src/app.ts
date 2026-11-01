@@ -95,7 +95,6 @@ import {
   type MessageRef,
 } from '@zebby/shared'
 import {
-  ForeignKeyViolationError,
   type EmbeddingConfigPatch,
   type McpServerPatch,
   type McpServerRow,
@@ -130,6 +129,7 @@ import {
   VIDEO_MAX_BYTES,
 } from './assets.js'
 import { bindBuiltinSkills, DEFAULT_WORKSPACE_ID } from './domain.js'
+import { beginRequest, endRequest } from './logging.js'
 import { ResponseError, errorEnvelope, mapConstraint, readJson } from './http.js'
 import {
   attachSession,
@@ -340,6 +340,32 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     return errorEnvelope(c, 500, 'internal_error', 'error.internal')
   })
 
+  /**
+   * 请求观测：慢请求、5xx 与抛异常的请求一律留痕。
+   * 桌面端出问题的表现是「整页加载不出来」，没有这些行只能猜是哪个端点卡住；
+   * 配合心跳里的在途请求数，能区分是请求卡死还是进程内存累积。
+   */
+  const SLOW_REQUEST_MS = 1500
+  app.use('/api/*', async (c, next) => {
+    const startedAt = beginRequest()
+    try {
+      await next()
+    } catch (err) {
+      const ms = Math.round(performance.now() - startedAt)
+      console.error(`[http] 异常 ${c.req.method} ${c.req.path} ${ms}ms`, err)
+      throw err
+    } finally {
+      endRequest(startedAt)
+    }
+    const ms = Math.round(performance.now() - startedAt)
+    const status = c.res.status
+    if (status >= 500) {
+      console.error(`[http] ${status} ${c.req.method} ${c.req.path} ${ms}ms`)
+    } else if (ms >= SLOW_REQUEST_MS) {
+      console.warn(`[http] 慢请求 ${ms}ms ${status} ${c.req.method} ${c.req.path}`)
+    }
+  })
+
   // 会话解析 + 全站准入闸：必须先于业务路由注册
   app.use('/api/*', attachSession(repos))
   app.use('/api/*', requireSession(isPublicApiPath))
@@ -442,8 +468,13 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
   /* ------------------------------- 模型配置 ------------------------------- */
 
   app.get('/api/model-configs', (c) => {
-    // listByWorkspace 已剔除密钥字段
-    return c.json(repos.modelConfigs.listByWorkspace(DEFAULT_WORKSPACE_ID).map(toModelConfigDto))
+    // listByWorkspace 已剔除密钥字段；归档行默认不列，按需显式索取
+    const includeArchived = c.req.query('includeArchived') === '1'
+    return c.json(
+      repos.modelConfigs
+        .listByWorkspace(DEFAULT_WORKSPACE_ID, { includeArchived })
+        .map(toModelConfigDto),
+    )
   })
 
   app.post('/api/model-configs', async (c) => {
@@ -560,7 +591,8 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     if (!parsed.success) {
       return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
     }
-    if (!repos.modelConfigs.get(c.req.param('id'))) {
+    const current = repos.modelConfigs.get(c.req.param('id'))
+    if (!current) {
       return errorEnvelope(c, 404, 'not_found', 'error.notFound')
     }
     const d = parsed.data
@@ -600,8 +632,9 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     }
     try {
       const id = c.req.param('id')
-      // 设为默认：同事务清除同工作区其余标记，保证唯一
-      if (d.isDefault === true) {
+      // 设为默认：同事务清除同工作区其余标记，保证唯一。
+      // 目标已归档时忽略该字段（归档配置不能被设为默认，由 setDefault 拒绝）
+      if (d.isDefault === true && !current.archivedAt) {
         const row = repos.modelConfigs.setDefault(DEFAULT_WORKSPACE_ID, id)
         if (!row) throw new ResponseError(404, 'not_found', 'error.notFound')
         // setDefault 只翻转默认位；其余字段存在时才再发一次 update
@@ -619,14 +652,16 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
   })
 
   app.delete('/api/model-configs/:id', (c) => {
-    try {
-      return c.body(null, repos.modelConfigs.delete(c.req.param('id')) ? 204 : 404)
-    } catch (err) {
-      if (err instanceof ForeignKeyViolationError) {
-        return errorEnvelope(c, 409, 'in_use', 'model.configInUse')
-      }
-      throw err
+    const id = c.req.param('id')
+    // 归档不会解除外键：仍有未归档分身绑着它时拒绝，避免活跃分身指向不可用配置
+    if (repos.personas.countByModelConfig(id) > 0) {
+      return errorEnvelope(c, 409, 'in_use', 'model.configInUse')
     }
+    return c.body(null, repos.modelConfigs.archive(id) ? 204 : 404)
+  })
+
+  app.post('/api/model-configs/:id/restore', (c) => {
+    return c.body(null, repos.modelConfigs.restore(c.req.param('id')) ? 204 : 404)
   })
 
   // 连通性 + 计费探测

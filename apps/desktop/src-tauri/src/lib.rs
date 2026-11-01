@@ -3,6 +3,7 @@
 //! 从 runtime-port 读取实际端口并导航主窗口、系统托盘、退出时回收 sidecar。
 //! 端口由服务端决定（默认 45321，可在管理后台修改），壳不再随机选端口。
 
+use std::io::Write;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -38,11 +39,14 @@ pub fn run() {
             // 服务端监听成功后会把实际端口写到这里；先删旧值，避免读到上一次的端口
             let port_file = data_dir.join("runtime-port");
             let _ = std::fs::remove_file(&port_file);
+            // 打包后的壳没有控制台，sidecar 的输出全靠这里落盘（崩溃栈只有壳能接住）
+            let log = init_log(&data_dir);
+            append_event(&log, &format!("桌面壳启动，数据目录 {}", data_dir.display()));
             let web_dist = resolve_asset(app, "web/dist", "../../../apps/web/dist");
             let migrations = resolve_asset(app, "migrations", "../../../packages/db/drizzle");
 
             // 拉起 sidecar：核心进程只读环境变量，不感知自己被壳拉起
-            let (mut rx, child) = app
+            let spawned = app
                 .shell()
                 .sidecar("zebby-server")?
                 .envs([
@@ -52,18 +56,44 @@ pub fn run() {
                     ("ZEBBY_MIGRATIONS_DIR", migrations.to_string_lossy().to_string()),
                     ("ZEBBY_PARENT_PID", std::process::id().to_string()),
                 ])
-                .spawn()?;
+                .spawn();
+            let (mut rx, child) = match spawned {
+                Ok(spawned) => spawned,
+                Err(err) => {
+                    append_event(&log, &format!("sidecar 拉起失败：{err}"));
+                    return Err(err.into());
+                }
+            };
+            append_event(&log, &format!("sidecar 已拉起 pid={}", child.pid()));
             app.manage(SidecarState(Mutex::new(Some(child))));
 
-            // 转发 sidecar 日志，便于排查
+            // 转发 sidecar 日志：同时写文件，打包态才能事后看到原因
+            let log_sidecar = log.clone();
             tauri::async_runtime::spawn(async move {
                 while let Some(event) = rx.recv().await {
-                    if let CommandEvent::Stdout(bytes) = event {
-                        print!("{}", String::from_utf8_lossy(&bytes));
-                    } else if let CommandEvent::Stderr(bytes) = event {
-                        eprint!("{}", String::from_utf8_lossy(&bytes));
+                    match event {
+                        CommandEvent::Stdout(bytes) => {
+                            append_raw(&log_sidecar, &bytes);
+                            print!("{}", String::from_utf8_lossy(&bytes));
+                        }
+                        CommandEvent::Stderr(bytes) => {
+                            append_raw(&log_sidecar, &bytes);
+                            eprint!("{}", String::from_utf8_lossy(&bytes));
+                        }
+                        CommandEvent::Terminated(payload) => append_event(
+                            &log_sidecar,
+                            &format!(
+                                "sidecar 进程结束 code={:?} signal={:?}",
+                                payload.code, payload.signal
+                            ),
+                        ),
+                        CommandEvent::Error(err) => {
+                            append_event(&log_sidecar, &format!("sidecar 通信错误：{err}"))
+                        }
+                        _ => {}
                     }
                 }
+                append_event(&log_sidecar, "sidecar 输出流已关闭");
             });
 
             build_tray(app)?;
@@ -71,6 +101,7 @@ pub fn run() {
             // 等 sidecar 写出实际端口并连通后，导航主窗口
             std::thread::spawn(move || {
                 let port = wait_for_port(&port_file);
+                append_event(&log, &format!("导航主窗口 http://127.0.0.1:{port}/"));
                 let url = format!("http://127.0.0.1:{port}/");
                 let app_for_nav = handle.clone();
                 let _ = handle.run_on_main_thread(move || {
@@ -194,6 +225,78 @@ fn resolve_asset(app: &tauri::App, packaged_rel: &str, dev_rel: &str) -> PathBuf
         }
     }
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(dev_rel)
+}
+
+/// 单个日志文件上限；超过就轮转，只留一份归档
+const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
+
+/// 壳侧日志与 server.log 同放 `<data>/logs`，用户可整目录打包发回
+fn init_log(data_dir: &Path) -> PathBuf {
+    let dir = data_dir.join("logs");
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("sidecar.log");
+    append_event(&path, "———— 桌面壳启动 ————");
+    path
+}
+
+/// 原始字节原样追加：sidecar 输出分块不保证按行，加前缀会把内容切碎
+fn append_raw(path: &Path, bytes: &[u8]) {
+    rotate_if_needed(path);
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = file.write_all(bytes);
+    }
+}
+
+/// 壳自身事件带时间戳，便于和服务端日志对时间线
+fn append_event(path: &Path, message: &str) {
+    append_raw(
+        path,
+        format!("{} [shell] {}\n", utc_stamp(), message).as_bytes(),
+    );
+}
+
+fn rotate_if_needed(path: &Path) {
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.len() > MAX_LOG_BYTES => {}
+        _ => return,
+    }
+    let old = path.with_file_name("sidecar.log.1");
+    let _ = std::fs::remove_file(&old);
+    let _ = std::fs::rename(path, &old);
+}
+
+/// UTC 时间戳 `YYYY-MM-DD HH:mm:ss`；标准库拿不到本地时区，故按 days-from-civil 反算 UTC。
+/// 与服务端日志的本地时间存在固定时差，按顺序对照即可。
+fn utc_stamp() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let days = secs.div_euclid(86_400);
+    let mut rem = secs.rem_euclid(86_400);
+    let hour = rem / 3600;
+    rem %= 3600;
+    let minute = rem / 60;
+    let second = rem % 60;
+
+    // Howard Hinnant 的 days-from-civil 逆运算
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + if month <= 2 { 1 } else { 0 };
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}Z",
+        year, month, day, hour, minute, second
+    )
 }
 
 /// 桌面端「另存为」：前端把已鉴权取回的内容传进来，这里弹系统保存对话框并写盘。

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { and, asc, eq, isNull } from 'drizzle-orm'
+import { and, asc, eq, isNull, sql } from 'drizzle-orm'
 import type { Db } from '../client.js'
 import { personas } from '../schema/index.js'
 import type { NewPersona, PersonaPatch, PersonaRow } from './types.js'
@@ -66,6 +66,22 @@ export class PersonaRepository {
         )
         .get() ?? null
     )
+  }
+
+  /** 统计绑定某模型配置的分身数；默认只算未归档分身（归档不解除外键） */
+  countByModelConfig(
+    modelConfigId: string,
+    opts: { includeArchived?: boolean } = {},
+  ): number {
+    const conditions = opts.includeArchived
+      ? [eq(personas.modelConfigId, modelConfigId)]
+      : [eq(personas.modelConfigId, modelConfigId), isNull(personas.archivedAt)]
+    const row = this.db
+      .select({ n: sql<number>`count(*)` })
+      .from(personas)
+      .where(and(...conditions))
+      .get()
+    return Number(row?.n ?? 0)
   }
 
   update(id: string, patch: PersonaPatch): PersonaRow | null {

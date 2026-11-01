@@ -41,7 +41,7 @@ export function PersonasPage() {
     queryKey: ['personas'],
     queryFn: api.listPersonas,
   })
-  const modelsQuery = useQuery({ queryKey: ['models'], queryFn: api.listModels })
+  const modelsQuery = useQuery({ queryKey: ['models'], queryFn: () => api.listModels() })
 
   const [editing, setEditing] = useState<Persona | null>(null)
   const [creating, setCreating] = useState(false)
@@ -195,7 +195,7 @@ function PersonaFormModal({
 }) {
   const { t } = useTranslation()
   const tt = t as (key: string) => string
-  const modelsQuery = useQuery({ queryKey: ['models'], queryFn: api.listModels })
+  const modelsQuery = useQuery({ queryKey: ['models'], queryFn: () => api.listModels() })
   const personasQuery = useQuery({ queryKey: ['personas'], queryFn: api.listPersonas })
   const skillsQuery = useQuery({ queryKey: ['skills'], queryFn: () => api.listSkills() })
   const mcpQuery = useQuery({ queryKey: ['mcp-servers'], queryFn: api.listMcpServers })

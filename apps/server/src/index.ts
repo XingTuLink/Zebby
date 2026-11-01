@@ -11,6 +11,7 @@ import { createRepositories, openDatabase } from '@zebby/db'
 import { loadOrCreateCipher } from '@zebby/model-gateway'
 import { DEFAULT_SERVER_PORT } from '@zebby/shared'
 import { createApp } from './app.js'
+import { installFileLogging, requestStats } from './logging.js'
 import {
   ensureAuthBootstrap,
   ensureBuiltinSkills,
@@ -71,6 +72,9 @@ const dataDir = process.env.ZEBBY_DATA_DIR
   ? plainPath(process.env.ZEBBY_DATA_DIR)
   : join(appDir, 'data')
 
+/** 日志落盘：桌面端打包后没有控制台，console 输出全靠这里留痕 */
+installFileLogging(dataDir)
+
 /**
  * 桌面壳以 sidecar 拉起时经 ZEBBY_PARENT_PID 传入壳进程号。
  * 壳被强杀（未走优雅退出）不会回收子进程，这里轮询父进程存活自行了断，避免残留孤儿服务占用端口与数据库。
@@ -103,6 +107,7 @@ main().catch((err) => {
 })
 
 async function main() {
+  console.log(`[zebby-server] 启动：数据目录 ${dataDir}；前端产物 ${webDist}`)
   // 数据库（含自动迁移与迁移前备份）；分发包的迁移 SQL 随 exe 同级 migrations/ 分发
   const opened = openDatabase({
     path: join(dataDir, 'meet.db'),
@@ -205,7 +210,7 @@ async function main() {
     if (proposal) hub.sinkFor(room.id).emit('task.proposed', { proposal })
   }, cipher)
   // CLI 执行能力探测：后台跑一次，结果注入提示词；ZEBBY_SHELL=0 时跳过
-  void probeCapabilities()
+  void probeCapabilities().catch((err) => console.error('[zebby-server] 执行环境探测失败:', err))
   // 发言主链路：分身流式作答、真中止、用量记账、轮次跟踪、客观收尾闸门
   const invoker = new InvokeService(
     repos,
@@ -320,6 +325,21 @@ async function main() {
 
   const url = `http://${HOST === '0.0.0.0' ? '127.0.0.1' : HOST}:${actualPort}`
   console.log(`[zebby-server] listening on ${url}`)
+
+  /**
+   * 运行期心跳：每 5 分钟记一次内存与在途请求。
+   * 「聊一会儿就整页加载不出来」多半是进程侧累积（泄漏）或请求卡死，
+   * 这两项能把排查范围直接缩小到一侧。
+   */
+  const heartbeat = setInterval(() => {
+    const mem = process.memoryUsage()
+    const mb = (bytes: number): string => `${Math.round(bytes / 1_048_576)}MB`
+    const stats = requestStats()
+    console.log(
+      `[zebby-server] 心跳 rss=${mb(mem.rss)} heap=${mb(mem.heapUsed)}/${mb(mem.heapTotal)} 在途请求=${stats.inFlight} 最久=${Math.round(stats.oldestMs / 1000)}s`,
+    )
+  }, 5 * 60_000)
+  heartbeat.unref()
 
   // 有证书时另开 HTTPS 端口给局域网（桌面窗口仍走上面的 http）
   const httpsPortFile = join(dataDir, 'runtime-port-tls')

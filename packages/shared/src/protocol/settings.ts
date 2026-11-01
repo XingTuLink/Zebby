@@ -253,6 +253,8 @@ export const modelConfigSchema = z.object({
   /** 每种能力至多一个默认：设默认 ASR 不会顶掉默认 LLM */
   isDefault: z.boolean(),
   createdAt: z.number().int(),
+  /** 归档时间（毫秒）；null = 未归档。删除即归档，可恢复 */
+  archivedAt: z.number().int().nullable(),
 })
 export type ModelConfig = z.infer<typeof modelConfigSchema>
 

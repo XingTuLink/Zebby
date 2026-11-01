@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { and, asc, eq, sql } from 'drizzle-orm'
+import { and, asc, eq, isNull, sql } from 'drizzle-orm'
 import type { Db } from '../client.js'
 import { modelConfigs, type ModelConfigKind } from '../schema/index.js'
 import type {
@@ -42,11 +42,18 @@ export class ModelConfigRepository {
     return row ? toSafeModelConfig(row) : null
   }
 
-  listByWorkspace(workspaceId: string): SafeModelConfig[] {
+  /** 默认只列未归档配置；includeArchived 用于「显示已归档」视图 */
+  listByWorkspace(
+    workspaceId: string,
+    opts: { includeArchived?: boolean } = {},
+  ): SafeModelConfig[] {
+    const conditions = opts.includeArchived
+      ? [eq(modelConfigs.workspaceId, workspaceId)]
+      : [eq(modelConfigs.workspaceId, workspaceId), isNull(modelConfigs.archivedAt)]
     return this.db
       .select()
       .from(modelConfigs)
-      .where(eq(modelConfigs.workspaceId, workspaceId))
+      .where(and(...conditions))
       .orderBy(asc(modelConfigs.createdAt))
       .all()
       .map(toSafeModelConfig)
@@ -77,7 +84,7 @@ export class ModelConfigRepository {
         const target = tx
           .select({ id: modelConfigs.id, kind: modelConfigs.kind })
           .from(modelConfigs)
-          .where(eq(modelConfigs.id, id))
+          .where(and(eq(modelConfigs.id, id), isNull(modelConfigs.archivedAt)))
           .get()
         if (!target) return null
         tx.update(modelConfigs)
@@ -111,6 +118,7 @@ export class ModelConfigRepository {
             eq(modelConfigs.kind, kind),
             eq(modelConfigs.isDefault, true),
             eq(modelConfigs.enabled, true),
+            isNull(modelConfigs.archivedAt),
           ),
         )
         .get() ?? null
@@ -122,27 +130,41 @@ export class ModelConfigRepository {
     const row = this.db
       .select({ one: sql<number>`1` })
       .from(modelConfigs)
-      .where(and(eq(modelConfigs.workspaceId, workspaceId), eq(modelConfigs.kind, kind)))
+      .where(
+        and(
+          eq(modelConfigs.workspaceId, workspaceId),
+          eq(modelConfigs.kind, kind),
+          isNull(modelConfigs.archivedAt),
+        ),
+      )
       .limit(1)
       .get()
     return row !== undefined
   }
 
   /**
-   * 物理删除配置；仍被分身引用时数据库以外键拒绝
-   * （分身侧应先改配或归档），归一化为 ForeignKeyViolationError。
+   * 归档而非物理删除：分身与计费记录仍指向历史行。
+   * 同时释放该能力的默认位，避免「默认配置已归档」导致解析为空；
+   * enabled 保持原值，恢复后回到用户原来的启停状态。
    */
-  delete(id: string): boolean {
-    try {
-      return (
-        this.db
-          .delete(modelConfigs)
-          .where(eq(modelConfigs.id, id))
-          .returning()
-          .get() !== undefined
-      )
-    } catch (err) {
-      rethrowConstraintError(err)
-    }
+  archive(id: string): boolean {
+    const row = this.db
+      .update(modelConfigs)
+      .set({ archivedAt: new Date(), isDefault: false })
+      .where(and(eq(modelConfigs.id, id), isNull(modelConfigs.archivedAt)))
+      .returning({ id: modelConfigs.id })
+      .get()
+    return row !== undefined
+  }
+
+  /** 恢复归档配置；默认位不随之恢复，由用户重新设定 */
+  restore(id: string): boolean {
+    const row = this.db
+      .update(modelConfigs)
+      .set({ archivedAt: null })
+      .where(eq(modelConfigs.id, id))
+      .returning({ id: modelConfigs.id })
+      .get()
+    return row !== undefined
   }
 }

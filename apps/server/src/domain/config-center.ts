@@ -124,10 +124,11 @@ function requireModel(repos: Repositories, id: string, workspaceId: string) {
   return config
 }
 
-/** 配置动作里要读写密钥，拿含密文的完整行；跨工作区一律拒绝 */
+/** 配置动作里要读写密钥，拿含密文的完整行；跨工作区与已归档配置一律拒绝 */
 function requireWorkspaceModel(repos: Repositories, workspaceId: string, id: string) {
   const config = repos.modelConfigs.get(id)
-  if (!config || config.workspaceId !== workspaceId) throw new ConfigActionError('该模型配置不存在')
+  if (!config || config.workspaceId !== workspaceId || config.archivedAt)
+    throw new ConfigActionError('该模型配置不存在')
   return config
 }
 
@@ -403,14 +404,11 @@ const ACTIONS: Readonly<Record<string, ConfigActionDef>> = {
     },
     apply(repos, workspaceId, raw) {
       const config = requireWorkspaceModel(repos, workspaceId, (raw as { modelConfigId: string }).modelConfigId)
-      try {
-        if (!repos.modelConfigs.delete(config.id)) throw new ConfigActionError('模型配置不存在')
-      } catch (err) {
-        if (err instanceof Error && err.name === 'ForeignKeyViolationError') {
-          throw new ConfigActionError('该模型仍被分身引用，请先给分身换模型')
-        }
-        throw err
+      // 归档保留历史引用；仍有未归档分身绑着它时必须先换绑，否则活跃分身会指向不可用配置
+      if (repos.personas.countByModelConfig(config.id) > 0) {
+        throw new ConfigActionError('该模型仍被分身引用，请先给分身换模型')
       }
+      if (!repos.modelConfigs.archive(config.id)) throw new ConfigActionError('模型配置不存在')
       return { 名称: config.name, 状态: '已删除' }
     },
   },

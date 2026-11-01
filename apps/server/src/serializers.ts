@@ -134,6 +134,7 @@ export function toModelConfigDto(row: Omit<ModelConfigRow, 'apiKeyEncrypted'>): 
     enabled: row.enabled,
     isDefault: row.isDefault,
     createdAt: row.createdAt.getTime(),
+    archivedAt: row.archivedAt ? row.archivedAt.getTime() : null,
   }
 }
 

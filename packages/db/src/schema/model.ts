@@ -63,6 +63,8 @@ export const modelConfigs = sqliteTable('model_configs', {
   /** 同一工作区内每种能力至多一个默认：设默认 ASR 不会顶掉默认 LLM */
   isDefault: integer('is_default', { mode: 'boolean' }).notNull().default(false),
   createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
+  /** 归档时间；非空即已归档。删除一律走归档：保留分身与计费记录的历史引用，可恢复 */
+  archivedAt: integer('archived_at', { mode: 'timestamp_ms' }),
 },
 (t) => [
   uniqueIndex('model_configs_default_per_kind_uq')

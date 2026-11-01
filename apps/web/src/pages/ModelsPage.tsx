@@ -1,6 +1,8 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
+  Archive,
+  ArchiveRestore,
   CheckCircle2,
   Cpu,
   Database,
@@ -153,7 +155,11 @@ export function ModelsPage() {
   const { t } = useTranslation()
   const tt = t as (key: string, options?: Record<string, unknown>) => string
   const queryClient = useQueryClient()
-  const modelsQuery = useQuery({ queryKey: ['models'], queryFn: api.listModels })
+  const [showArchived, setShowArchived] = useState(false)
+  const modelsQuery = useQuery({
+    queryKey: ['models', showArchived],
+    queryFn: () => api.listModels(showArchived),
+  })
 
   const [editing, setEditing] = useState<ModelConfig | null>(null)
   const [creating, setCreating] = useState(false)
@@ -165,6 +171,10 @@ export function ModelsPage() {
     mutationFn: api.deleteModel,
     onSuccess: invalidate,
   })
+  const restore = useMutation({
+    mutationFn: api.restoreModel,
+    onSuccess: invalidate,
+  })
   const setDefault = useMutation({
     mutationFn: (id: string) => api.patchModel(id, { isDefault: true }),
     onSuccess: invalidate,
@@ -174,6 +184,15 @@ export function ModelsPage() {
     if (!window.confirm(tt('models.deleteConfirm', { name: m.name }))) return
     try {
       await remove.mutateAsync(m.id)
+    } catch (e) {
+      window.alert(tt(errKeyOf(e)))
+    }
+  }
+
+  async function handleRestore(m: ModelConfig) {
+    if (!window.confirm(tt('models.restoreConfirm', { name: m.name }))) return
+    try {
+      await restore.mutateAsync(m.id)
     } catch (e) {
       window.alert(tt(errKeyOf(e)))
     }
@@ -195,10 +214,20 @@ export function ModelsPage() {
         title={t('models.title')}
         subtitle={t('models.subtitle')}
         action={
-          <Button onClick={() => setCreating(true)}>
-            <Plus size={15} strokeWidth={1.5} />
-            {t('models.add')}
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button
+              variant="ghost"
+              aria-pressed={showArchived}
+              onClick={() => setShowArchived((open) => !open)}
+            >
+              <Archive size={15} strokeWidth={1.5} />
+              {showArchived ? t('models.hideArchived') : t('models.showArchived')}
+            </Button>
+            <Button onClick={() => setCreating(true)}>
+              <Plus size={15} strokeWidth={1.5} />
+              {t('models.add')}
+            </Button>
+          </div>
         }
       />
 
@@ -211,16 +240,22 @@ export function ModelsPage() {
           {modelsQuery.data.map((m) => {
             const result = probe[m.id]
             const testing = testingId === m.id
+            const archived = Boolean(m.archivedAt)
             return (
-              <Card key={m.id} className="p-4">
+              <Card key={m.id} className={`p-4${archived ? ' text-tertiary opacity-75' : ''}`}>
                 {/* 窄屏：信息在上、操作在下；宽屏回到一行 */}
                 <div className="flex flex-wrap items-start gap-3 sm:flex-nowrap sm:items-center sm:gap-4">
-                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-card bg-accent-soft text-accent">
+                  <div
+                    className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-card ${
+                      archived ? 'bg-surface text-tertiary' : 'bg-accent-soft text-accent'
+                    }`}
+                  >
                     <Cpu size={18} strokeWidth={1.5} />
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="truncate font-medium">{m.name}</span>
+                      {archived ? <Badge tone="muted">{t('models.archived')}</Badge> : null}
                       {m.isDefault ? (
                         <Badge tone="accent">
                           <span className="flex items-center gap-1">
@@ -260,45 +295,59 @@ export function ModelsPage() {
                     </div>
                   </div>
                   <div className="flex w-full items-center gap-1.5 sm:w-auto sm:shrink-0">
-                    {!m.isDefault ? (
+                    {archived ? (
                       <Button
                         variant="secondary"
-                        onClick={() => setDefault.mutate(m.id)}
-                        disabled={setDefault.isPending}
-                        title={t('models.setDefaultHint')}
+                        onClick={() => void handleRestore(m)}
+                        disabled={restore.isPending}
                         className="whitespace-nowrap"
                       >
-                        <Star size={14} strokeWidth={1.5} />
-                        {t('models.setDefault')}
+                        <ArchiveRestore size={14} strokeWidth={1.5} />
+                        {t('models.restore')}
                       </Button>
-                    ) : null}
-                    <Button
-                      variant="secondary"
-                      onClick={() => void handleTest(m)}
-                      className="whitespace-nowrap"
-                    >
-                      {testing ? <Spinner /> : null}
-                      {t('models.test')}
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      className="ml-auto shrink-0 px-2 sm:ml-0"
-                      onClick={() => setEditing(m)}
-                      aria-label={t('common.edit')}
-                    >
-                      <Pencil size={15} strokeWidth={1.5} />
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      className="shrink-0 px-2 text-danger hover:text-danger"
-                      onClick={() => void handleDelete(m)}
-                      aria-label={t('common.delete')}
-                    >
-                      <Trash2 size={15} strokeWidth={1.5} />
-                    </Button>
+                    ) : (
+                      <>
+                        {!m.isDefault ? (
+                          <Button
+                            variant="secondary"
+                            onClick={() => setDefault.mutate(m.id)}
+                            disabled={setDefault.isPending}
+                            title={t('models.setDefaultHint')}
+                            className="whitespace-nowrap"
+                          >
+                            <Star size={14} strokeWidth={1.5} />
+                            {t('models.setDefault')}
+                          </Button>
+                        ) : null}
+                        <Button
+                          variant="secondary"
+                          onClick={() => void handleTest(m)}
+                          className="whitespace-nowrap"
+                        >
+                          {testing ? <Spinner /> : null}
+                          {t('models.test')}
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          className="ml-auto shrink-0 px-2 sm:ml-0"
+                          onClick={() => setEditing(m)}
+                          aria-label={t('common.edit')}
+                        >
+                          <Pencil size={15} strokeWidth={1.5} />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          className="shrink-0 px-2 text-danger hover:text-danger"
+                          onClick={() => void handleDelete(m)}
+                          aria-label={t('common.delete')}
+                        >
+                          <Trash2 size={15} strokeWidth={1.5} />
+                        </Button>
+                      </>
+                    )}
                   </div>
                 </div>
-                {result ? <ProbeResult result={result} pending={testing} /> : null}
+                {result && !archived ? <ProbeResult result={result} pending={testing} /> : null}
               </Card>
             )
           })}

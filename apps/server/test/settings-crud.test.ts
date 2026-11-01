@@ -163,8 +163,8 @@ describe('模型配置 CRUD 与零密钥泄露', () => {
     expect(await jsonOk(app, '/api/model-configs').then((r) => r.body)).toHaveLength(0)
   })
 
-  test('被分身引用的配置禁止删除 → 409', async () => {
-    const { app } = setup()
+  test('被未归档分身引用的配置拒绝归档；分身归档后可归档、恢复', async () => {
+    const { app, repos } = setup()
     const cfg = await jsonOk(app, '/api/model-configs', {
       method: 'POST',
       body: JSON.stringify({
@@ -174,14 +174,40 @@ describe('模型配置 CRUD 与零密钥泄露', () => {
         modelName: 'q2',
       }),
     })
-    await jsonOk(app, '/api/personas', {
+    const persona = await jsonOk(app, '/api/personas', {
       method: 'POST',
       body: JSON.stringify({ modelConfigId: cfg.body.id, name: '点点' }),
     })
-    const del = await app.request(`/api/model-configs/${cfg.body.id}`, { method: 'DELETE' })
-    expect(del.status).toBe(409)
-    const body: any = await del.json()
+
+    // 活跃分身仍绑着它：归档会留下指向不可用配置的分身，直接拒绝
+    const blocked = await app.request(`/api/model-configs/${cfg.body.id}`, {
+      method: 'DELETE',
+    })
+    expect(blocked.status).toBe(409)
+    const body: any = await blocked.json()
     expect(body.error.messageKey).toBe('model.configInUse')
+
+    // 归档不会解除外键：分身归档后才允许把配置也归档
+    repos.personas.archive(persona.body.id)
+    const del = await app.request(`/api/model-configs/${cfg.body.id}`, { method: 'DELETE' })
+    expect(del.status).toBe(204)
+
+    const list = await jsonOk(app, '/api/model-configs')
+    expect(list.body).toHaveLength(0)
+    const withArchived = await jsonOk(app, '/api/model-configs?includeArchived=1')
+    expect(withArchived.body).toHaveLength(1)
+    expect(withArchived.body[0].archivedAt).not.toBeNull()
+    // 归档同时释放默认位，避免「默认配置已归档」解析为空
+    expect(withArchived.body[0].isDefault).toBe(false)
+
+    const restored = await app.request(`/api/model-configs/${cfg.body.id}/restore`, {
+      method: 'POST',
+    })
+    expect(restored.status).toBe(204)
+    const afterRestore = await jsonOk(app, '/api/model-configs')
+    expect(afterRestore.body).toHaveLength(1)
+    expect(afterRestore.body[0].archivedAt).toBeNull()
+    expect(afterRestore.body[0].isDefault).toBe(false)
   })
 })
 

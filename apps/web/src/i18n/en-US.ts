@@ -355,6 +355,7 @@ export const enUS: TranslationDict = {
     personaLabel: 'Persona',
     thinking: 'Thinking',
     thought: 'Thought process',
+    messageFailed: 'This reply failed before producing anything; the reason is recorded in the server log',
     invokePersona: 'Call on {{name}}',
     invokeAll: 'Answer together',
     invokeHint: 'Seated personas answer in parallel and cannot see each other’s drafts',
@@ -1039,7 +1040,7 @@ export const enUS: TranslationDict = {
     'error.reference': 'The item is referenced elsewhere and cannot be changed.',
     'error.internal': 'The service hit a problem. Please try again later.',
     'model.configInUse':
-      'This model is used by a persona. Reassign or archive the persona first.',
+      'This config is used by active personas. Reassign those personas to another model first.',
     'model.keyUnsealFailed':
       'The stored key cannot be decrypted. Please enter it again.',
     'asset.tooLarge': 'Image must be smaller than 2MB',
@@ -1201,7 +1202,13 @@ export const enUS: TranslationDict = {
     estimated: 'estimated',
     ms: 'ms',
     deleteConfirm:
-      'Delete configuration “{{name}}”? Configurations used by a persona must be unlinked first.',
+      'Archive configuration “{{name}}”? It disappears from the list and from model choices, and can be restored at any time.',
+    archived: 'Archived',
+    showArchived: 'Show archived',
+    hideArchived: 'Hide archived',
+    restore: 'Restore',
+    restoreConfirm:
+      'Restore configuration “{{name}}”? It becomes selectable again; you still need to set it as default separately.',
     defaultBadge: 'Default',
     setDefault: 'Make default',
     setDefaultHint:

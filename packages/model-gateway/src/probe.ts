@@ -23,14 +23,15 @@ export async function probeConnection(
   conn: ProviderConnection,
   runtime: ProviderRuntimeOptions = {},
 ): Promise<ProbeResult> {
-  const provider = createProvider(conn, {
-    connectTimeoutMs: runtime.connectTimeoutMs ?? 8_000,
-    idleTimeoutMs: runtime.idleTimeoutMs ?? 20_000,
-    maxRetries: 0,
-    fetchImpl: runtime.fetchImpl,
-  })
   const started = Date.now()
   try {
+    // 放在 try 内：协议/配置不合法时 createProvider 会同步抛，不能让探测把调用方带走
+    const provider = createProvider(conn, {
+      connectTimeoutMs: runtime.connectTimeoutMs ?? 8_000,
+      idleTimeoutMs: runtime.idleTimeoutMs ?? 20_000,
+      maxRetries: 0,
+      fetchImpl: runtime.fetchImpl,
+    })
     const result: ProbeResult = { ok: true, latencyMs: 0 }
     for await (const evt of provider.streamChat(
       {

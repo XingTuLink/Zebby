@@ -177,7 +177,10 @@ export const api = {
       body: JSON.stringify(patch),
     }),
 
-  listModels: () => request<ModelConfig[]>('/api/model-configs'),
+  listModels: (includeArchived = false) =>
+    request<ModelConfig[]>(
+      `/api/model-configs${includeArchived ? '?includeArchived=1' : ''}`,
+    ),
   createModel: (input: ModelConfigCreate) =>
     request<ModelConfig>('/api/model-configs', {
       method: 'POST',
@@ -190,6 +193,8 @@ export const api = {
     }),
   deleteModel: (id: string) =>
     request<void>(`/api/model-configs/${id}`, { method: 'DELETE' }),
+  restoreModel: (id: string) =>
+    request<void>(`/api/model-configs/${id}/restore`, { method: 'POST' }),
   testModel: (id: string) =>
     request<ModelProbeResult>(`/api/model-configs/${id}/test`, {
       method: 'POST',
