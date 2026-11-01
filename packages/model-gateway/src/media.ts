@@ -75,47 +75,15 @@ export async function generateImage(
   }, runtime.timeoutMs ?? DEFAULT_IMAGE_TIMEOUT_MS)
   const detach = bindExternalSignal(runtime.signal, controller)
   try {
-    const res = await fetchImpl(joinUrl(conn.baseUrl, '/images/generations'), {
-      method: 'POST',
-      headers: authHeaders(conn, 'application/json'),
-      body: JSON.stringify({
-        model: conn.modelName,
-        prompt: input.prompt,
-        n: input.n ?? 1,
-        ...(input.size ? { size: input.size } : {}),
-      }),
-      signal: controller.signal,
-    })
-    if (!res.ok) {
-      throw new GatewayError(
-        mapHttpStatus(res.status),
-        `生图请求失败（HTTP ${res.status}）`,
-        res.status,
-        await readErrorDetail(res),
-      )
+    try {
+      return await requestOpenAiImage(fetchImpl, conn, input, controller.signal)
+    } catch (err) {
+      // 千问（DashScope）及其中转网关只开放原生生图端点，
+      // 兼容模式的 /images/generations 会回 400「url error」。
+      // 命中这个签名时改走原生形状，用户不必换地址或改协议才能出图。
+      if (!isDashscopeUrlError(err)) throw err
+      return await requestDashscopeImage(fetchImpl, conn, input, controller.signal)
     }
-    const payload = await readJson(res, '生图')
-    const first = firstImageItem(payload)
-    if (!first) {
-      throw new GatewayError('model.bad_response', '生图响应里没有图片数据')
-    }
-    if (typeof first.b64_json === 'string' && first.b64_json.length > 0) {
-      const bytes = Buffer.from(first.b64_json, 'base64')
-      return { bytes, mime: sniffImageMime(bytes) }
-    }
-    if (typeof first.url === 'string' && first.url.length > 0) {
-      const downloaded = await fetchImpl(first.url, { signal: controller.signal })
-      if (!downloaded.ok) {
-        throw new GatewayError(
-          mapHttpStatus(downloaded.status),
-          `下载生成的图片失败（HTTP ${downloaded.status}）`,
-          downloaded.status,
-        )
-      }
-      const bytes = new Uint8Array(await downloaded.arrayBuffer())
-      return { bytes, mime: sniffImageMime(bytes) }
-    }
-    throw new GatewayError('model.bad_response', '生图响应缺少 b64_json 或 url')
   } catch (err) {
     throw normalizeFetchError(err, timedOut)
   } finally {
@@ -123,6 +91,120 @@ export async function generateImage(
     detach()
   }
 }
+
+/** OpenAI 形状的生图请求：POST {baseUrl}/images/generations */
+async function requestOpenAiImage(
+  fetchImpl: FetchLike,
+  conn: MediaConnection,
+  input: ImageGenInput,
+  signal: AbortSignal,
+): Promise<GeneratedMedia> {
+  const res = await fetchImpl(joinUrl(conn.baseUrl, '/images/generations'), {
+    method: 'POST',
+    headers: authHeaders(conn, 'application/json'),
+    body: JSON.stringify({
+      model: conn.modelName,
+      prompt: input.prompt,
+      n: input.n ?? 1,
+      ...(input.size ? { size: input.size } : {}),
+    }),
+    signal,
+  })
+  if (!res.ok) {
+    throw new GatewayError(
+      mapHttpStatus(res.status),
+      `生图请求失败（HTTP ${res.status}）`,
+      res.status,
+      await readErrorDetail(res),
+    )
+  }
+  const payload = await readJson(res, '生图')
+  const first = firstImageItem(payload)
+  if (!first) {
+    throw new GatewayError('model.bad_response', '生图响应里没有图片数据')
+  }
+  if (typeof first.b64_json === 'string' && first.b64_json.length > 0) {
+    const bytes = Buffer.from(first.b64_json, 'base64')
+    return { bytes, mime: sniffImageMime(bytes) }
+  }
+  if (typeof first.url === 'string' && first.url.length > 0) {
+    return downloadImage(fetchImpl, first.url, signal)
+  }
+  throw new GatewayError('model.bad_response', '生图响应缺少 b64_json 或 url')
+}
+
+/** DashScope 原生多模态生成路径（相对服务根） */
+const DASHSCOPE_IMAGE_PATH = '/api/v1/services/aigc/multimodal-generation/generation'
+
+/** 兼容模式（…/compatible-mode/v1）与原生模式（…/api/v1）都折回服务根再拼原生路径 */
+function dashscopeRoot(baseUrl: string): string {
+  return baseUrl.trim().replace(/\/(?:compatible-mode(?:\/v1)?|api\/v1)$/i, '')
+}
+
+/** OpenAI 的 size 用 1024x1024，DashScope 原生要 1024*1024 */
+function dashscopeSize(size: string | undefined): string | undefined {
+  if (!size) return undefined
+  return size.includes('*') ? size : size.replace(/x/i, '*')
+}
+
+/** DashScope 原生形状的生图请求：POST {root}/api/v1/services/aigc/multimodal-generation/generation */
+async function requestDashscopeImage(
+  fetchImpl: FetchLike,
+  conn: MediaConnection,
+  input: ImageGenInput,
+  signal: AbortSignal,
+): Promise<GeneratedMedia> {
+  const size = dashscopeSize(input.size)
+  const res = await fetchImpl(joinUrl(dashscopeRoot(conn.baseUrl), DASHSCOPE_IMAGE_PATH), {
+    method: 'POST',
+    headers: authHeaders(conn, 'application/json'),
+    body: JSON.stringify({
+      model: conn.modelName,
+      input: { messages: [{ role: 'user', content: [{ text: input.prompt }] }] },
+      parameters: { n: input.n ?? 1, ...(size ? { size } : {}) },
+    }),
+    signal,
+  })
+  if (!res.ok) {
+    throw new GatewayError(
+      mapHttpStatus(res.status),
+      `生图请求失败（HTTP ${res.status}）`,
+      res.status,
+      await readErrorDetail(res),
+    )
+  }
+  const payload = await readJson(res, '生图')
+  const imageUrl = firstDashscopeImageUrl(payload)
+  if (!imageUrl) {
+    throw new GatewayError('model.bad_response', '生图响应里没有图片数据')
+  }
+  return downloadImage(fetchImpl, imageUrl, signal)
+}
+
+/** 兼容模式的 /images/generations 不存在时，DashScope 回的就是这个签名 */
+function isDashscopeUrlError(err: unknown): boolean {
+  if (!(err instanceof GatewayError)) return false
+  if (err.status !== 400 && err.status !== 404) return false
+  return /url error|check url/i.test(err.upstreamDetail ?? '')
+}
+
+async function downloadImage(
+  fetchImpl: FetchLike,
+  url: string,
+  signal: AbortSignal,
+): Promise<GeneratedMedia> {
+  const downloaded = await fetchImpl(url, { signal })
+  if (!downloaded.ok) {
+    throw new GatewayError(
+      mapHttpStatus(downloaded.status),
+      `下载生成的图片失败（HTTP ${downloaded.status}）`,
+      downloaded.status,
+    )
+  }
+  const bytes = new Uint8Array(await downloaded.arrayBuffer())
+  return { bytes, mime: sniffImageMime(bytes) }
+}
+
 
 /**
  * 生视频：兼容 OpenAI /videos 的异步任务形状。
@@ -302,6 +384,29 @@ function firstImageItem(payload: unknown): { url?: unknown; b64_json?: unknown }
   const item = data[0]
   if (!item || typeof item !== 'object') return null
   return item as { url?: unknown; b64_json?: unknown }
+}
+
+/**
+ * DashScope 原生响应里的图片地址：
+ * output.choices[0].message.content[] 的 image 字段，兼容 output.results[].url。
+ */
+function firstDashscopeImageUrl(payload: unknown): string | null {
+  const output = (payload as { output?: unknown }).output
+  if (!output || typeof output !== 'object') return null
+  const raw = output as {
+    choices?: Array<{ message?: { content?: Array<{ image?: unknown; url?: unknown }> } }>
+    results?: Array<{ url?: unknown }>
+  }
+  for (const choice of raw.choices ?? []) {
+    for (const part of choice?.message?.content ?? []) {
+      const value = part?.image ?? part?.url
+      if (typeof value === 'string' && /^https?:/i.test(value)) return value
+    }
+  }
+  for (const item of raw.results ?? []) {
+    if (typeof item?.url === 'string' && /^https?:/i.test(item.url)) return item.url
+  }
+  return null
 }
 
 function readTaskId(payload: unknown): string | null {

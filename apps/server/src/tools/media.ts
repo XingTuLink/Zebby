@@ -175,7 +175,8 @@ export async function mediaGenerate(
     }
   } catch (err) {
     if (err instanceof GatewayError) {
-      const detail = err.upstreamDetail ? `：${err.upstreamDetail}` : ''
+      // 有上游片段就带上；没有（网络/超时类）就带可读文案，别只给一个 errorKey
+      const detail = err.upstreamDetail ? `：${err.upstreamDetail}` : `：${err.message}`
       return builtinError(`${kind === 'image' ? '生图' : '生视频'}失败（${err.errorKey}）${detail}`)
     }
     return builtinError(err instanceof Error ? err.message : String(err))
