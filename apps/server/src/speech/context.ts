@@ -101,6 +101,8 @@ export function payloadText(payloadJson: string): string {
       imageAssetIds?: unknown
     }
     if ((p.type === 'text' || p.type === 'quote') && typeof p.text === 'string') return p.text
+    // 系统回执（审批结果等）：不是谁说的话，但要作为历史行让分身看到
+    if (p.type === 'system' && typeof p.text === 'string') return p.text
     if (p.type === 'image') return '[图片]'
     // text 类型但只有 imageAssetIds（极少数边界）
     if (p.type === 'text' && typeof p.text !== 'string' && Array.isArray(p.imageAssetIds)) {
@@ -237,6 +239,8 @@ function speakerName(
   roomId: string,
   m: { senderKind: string; senderId: string | null; personaId: string | null },
 ): string {
+  // 系统回执不是任何人说的话，署名固定为「系统」，避免被误当成某个分身
+  if (m.senderKind === 'system') return '系统'
   if (m.senderKind === 'human' && m.senderId) {
     const seat = repos.roomMembers
       .listByRoom(roomId)
@@ -246,6 +250,17 @@ function speakerName(
   const id = m.personaId ?? m.senderId
   if (id) return repos.personas.get(id)?.name ?? '分身'
   return '分身'
+}
+
+/** 系统回执（审批结果等）：不进普通历史，但要让分身在下一次发言时看到结果已生效 */
+function isSystemNotice(m: MessageRow): boolean {
+  if (m.type !== 'system') return false
+  try {
+    const p = JSON.parse(m.payloadJson) as { type?: unknown }
+    return p.type === 'system'
+  } catch {
+    return false
+  }
 }
 
 const CITATION_RULES = [
@@ -817,7 +832,7 @@ export function buildPersonaContext(
         (m) =>
           m.status === 'done' &&
           m.createdAt.getTime() <= triggerTs &&
-          (m.senderKind === 'human' || m.senderKind === 'persona'),
+          (m.senderKind === 'human' || m.senderKind === 'persona' || isSystemNotice(m)),
       )
       .filter((m) => isContentful(m, speakerNames))
       // 原生交换里会用带 toolCalls 的 assistant 消息替代这一轮，避免同一条正文出现两次
@@ -960,7 +975,7 @@ export function buildPersonaContext(
         m.status === 'done' &&
         m.createdAt.getTime() <= triggerTs &&
         !pinnedIds.has(m.id) &&
-        (m.senderKind === 'human' || m.senderKind === 'persona'),
+        (m.senderKind === 'human' || m.senderKind === 'persona' || isSystemNotice(m)),
     )
     .filter((m) => isContentful(m, speakerNames))
     // 原生交换里会用带 toolCalls 的 assistant 消息替代这一轮，避免同一条正文出现两次

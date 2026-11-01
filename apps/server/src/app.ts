@@ -299,6 +299,38 @@ function lanIPv4Addresses(): string[] {
   return [...found].sort((left, right) => rank(left) - rank(right))
 }
 
+/**
+ * 审批卡结算回执文案：卡片只改库与广播时，时间线里没有任何"结果已生效"的记录，
+ * 分身得等真人再开口才感知。回执写成一条系统消息后，分身下一次发言就能看到。
+ */
+function describeProposalOutcome(
+  action: string,
+  changesJson: string,
+  status: 'confirmed' | 'cancelled' | 'failed',
+): string {
+  if (status === 'cancelled') {
+    return `【审批结果】管理员取消了配置变更（${action}），本次没有任何修改。`
+  }
+  if (status === 'failed') {
+    return `【审批结果】配置变更（${action}）执行失败：目标可能已被删除或参数已变化，本次未生效。`
+  }
+  let changes: Array<{ field?: unknown; before?: unknown; after?: unknown }> = []
+  try {
+    const parsed: unknown = JSON.parse(changesJson)
+    if (Array.isArray(parsed)) {
+      changes = parsed as Array<{ field?: unknown; before?: unknown; after?: unknown }>
+    }
+  } catch {
+    changes = []
+  }
+  const summary = changes
+    .slice(0, 6)
+    .filter((c) => typeof c.field === 'string')
+    .map((c) => `${String(c.field)}：${String(c.before ?? '')} → ${String(c.after ?? '')}`)
+    .join('；')
+  return `【审批结果】管理员已确认配置变更（${action}），变更已生效${summary ? `：${summary}` : ''}。`
+}
+
 export function createApp({ repos, cipher, avatarsDir, manager, kickConnections, invoker, summarizer, drafter, refiner, aiWriter, mcp, roomFilesDir, skillsDir, embedding, vectorIndexer, serverPort, applyTls, getServerPort, getHttpsPort, taskProposals, taskRunner }: AppDeps): AppType {
   const personalityRefiner = refiner ?? new PersonalityRefiner(repos, cipher)
   const aiWriterService = aiWriter ?? new AiWriteService(repos, cipher)
@@ -330,6 +362,51 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
       targets.push({ persona, config })
     }
     return targets
+  }
+
+  /**
+   * 配置审批卡结算回执：把结果写成一条系统消息进时间线（气泡可见、也进分身上下文），
+   * 并在闲聊模式自动让发起人接着说一轮，它就能立刻做下一步（如把新建的分身拉进房间）。
+   * 会议模式只留回执不自动发言，避免打乱议程。
+   */
+  const recordProposalOutcome = (
+    room: RoomRow,
+    proposal: { personaId: string; action: string; changesJson: string },
+    status: 'confirmed' | 'cancelled' | 'failed',
+  ): void => {
+    let message
+    try {
+      message = repos.messages.create({
+        roomId: room.id,
+        senderKind: 'system',
+        senderId: null,
+        // 发起人已不存在时置空，避免外键报错把回执整条丢掉
+        personaId: repos.personas.get(proposal.personaId) ? proposal.personaId : null,
+        modelConfigId: null,
+        type: 'system',
+        status: 'done',
+        payloadJson: JSON.stringify({
+          type: 'system',
+          kind: 'config_receipt',
+          text: describeProposalOutcome(proposal.action, proposal.changesJson, status),
+        }),
+        searchText: null,
+      })
+    } catch (err) {
+      console.error('[zebby-server] 审批回执落库失败:', err)
+      return
+    }
+    manager?.sink(room.id).emit('message.created', { message: toMessageDto(message) })
+    if (status !== 'confirmed' || room.mode !== 'free' || !invoker) return
+    let target: InvokeTarget | undefined
+    try {
+      target = resolveInvokeTargets(room, [proposal.personaId])[0]
+    } catch {
+      // 发起人已被移出房间或配置被停用：只留回执，不再自动发言
+      target = undefined
+    }
+    if (!target) return
+    invoker.start(room, [target], 'facilitator_call_on')
   }
 
   app.onError((err, c) => {
@@ -3352,6 +3429,8 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
         proposalId: proposal.id,
         status: 'confirmed',
       })
+      // 回执 + 闲聊模式自动续话：让发起人立刻知道变更已生效
+      recordProposalOutcome(room, proposal, 'confirmed')
       return c.json({ proposalId: proposal.id, status: 'confirmed' as const })
     } catch (err) {
       // 目标对象已被删除/值已变化：提案置为失败，避免审批卡永久挂在房间
@@ -3365,6 +3444,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
         status: 'failed',
         errorKey: 'config.applyFailed',
       })
+      recordProposalOutcome(room, proposal, 'failed')
       throw err instanceof ConfigActionError
         ? new ResponseError(409, 'config_apply_failed', 'config.applyFailed')
         : err
@@ -3393,6 +3473,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
       proposalId: proposal.id,
       status: 'cancelled',
     })
+    recordProposalOutcome(room, proposal, 'cancelled')
     return c.body(null, 204)
   })
 

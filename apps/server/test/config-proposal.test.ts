@@ -274,6 +274,55 @@ describe('全局配置提案', () => {
     expect(repos.skills.listIdsForPersona(created.id).length).toBeGreaterThan(0)
   })
 
+  test('审批卡确认后写系统回执进时间线，取消也留回执', async () => {
+    const { app, repos, adminCookie } = setup()
+    const modelConfigId = await createModel(app, adminCookie)
+    const room = repos.rooms.get(await createRoom(app, adminCookie))!
+    const name = `回执分身-${randomUUID().slice(0, 6)}`
+
+    const proposed = configApply(repos, room, 'persona-1', 'rc-1', {
+      action: 'persona.create',
+      args: { name, modelConfigId },
+    })
+    expect(proposed.isError).toBe(false)
+    const pending = repos.configProposals.listPendingByRoom(room.id)
+    await app.request(`/api/rooms/${room.id}/config-proposals/${pending[0]!.id}/confirm`, {
+      method: 'POST',
+      headers: { cookie: adminCookie },
+    })
+
+    // 回执让「卡片已生效」这件事进时间线，分身不必等真人再开口才知道
+    const receipt = repos.messages
+      .listLatest(room.id, 5)
+      .find((m) => m.type === 'system' && m.payloadJson.includes('config_receipt'))
+    expect(receipt).toBeTruthy()
+    const receiptPayload = JSON.parse(receipt!.payloadJson) as { text: string }
+    expect(receiptPayload.text).toContain('【审批结果】')
+    expect(receiptPayload.text).toContain('persona.create')
+    expect(receiptPayload.text).toContain(name)
+
+    // 取消同样留一条回执，说明未做任何修改
+    const createdPersona = repos.personas
+      .list(DEFAULT_WORKSPACE_ID)
+      .find((p) => p.name === name)!
+    const cancelled = configApply(repos, room, 'persona-2', 'rc-2', {
+      action: 'room.addPersona',
+      args: { personaId: createdPersona.id },
+    })
+    expect(cancelled.isError).toBe(false)
+    const nextPending = repos.configProposals.listPendingByRoom(room.id)
+    await app.request(`/api/rooms/${room.id}/config-proposals/${nextPending[0]!.id}/cancel`, {
+      method: 'POST',
+      headers: { cookie: adminCookie },
+    })
+    const cancelReceipt = repos.messages
+      .listLatest(room.id, 5)
+      .filter((m) => m.type === 'system' && m.payloadJson.includes('config_receipt'))
+      .pop()
+    expect(cancelReceipt).toBeTruthy()
+    expect((JSON.parse(cancelReceipt!.payloadJson) as { text: string }).text).toContain('取消')
+  })
+
   test('persona.patch 改席位时冲突在提议阶段即失败', async () => {
     const { app, repos, adminCookie } = setup()
     const modelConfigId = await createModel(app, adminCookie)
