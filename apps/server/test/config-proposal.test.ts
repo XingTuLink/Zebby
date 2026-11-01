@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { createRepositories, openDatabase, type OpenedDatabase, type Repositories } from '@zebby/db'
 import { createCipher } from '@zebby/model-gateway'
 import { createApp } from '../src/app.js'
-import { DEFAULT_WORKSPACE_ID, ensureBuiltinSkills, ensureDefaults } from '../src/domain.js'
+import { DEFAULT_WORKSPACE_ID, ensureDefaults } from '../src/domain.js'
 import { configApply, configGet } from '../src/tools/config.js'
 import { buildToolsBlock } from '../src/mcp/tool-catalog.js'
 import { seedAccountSession, sessionCookieHeader } from './helpers/auth.js'
@@ -30,7 +30,6 @@ function setup(): {
     avatarsDir: join(tmpdir(), `av-${randomUUID()}`),
   })
   ensureDefaults(repos)
-  ensureBuiltinSkills(repos)
   return {
     app,
     repos,
@@ -241,7 +240,7 @@ describe('全局配置提案', () => {
     expect(repos.configProposals.listPendingByRoom(room.id)).toHaveLength(0)
   })
 
-  test('persona.create 提议经确认后落库并自动挂载内置技能', async () => {
+  test('persona.create 提议经确认后落库', async () => {
     const { app, repos, adminCookie, memberCookie } = setup()
     const modelConfigId = await createModel(app, adminCookie)
     const room = repos.rooms.get(await createRoom(app, adminCookie))!
@@ -271,7 +270,6 @@ describe('全局配置提案', () => {
 
     const created = repos.personas.list(DEFAULT_WORKSPACE_ID).find((p) => p.name === name)!
     expect(created).toBeTruthy()
-    expect(repos.skills.listIdsForPersona(created.id).length).toBeGreaterThan(0)
   })
 
   test('审批卡确认后写系统回执进时间线，取消也留回执', async () => {
@@ -439,7 +437,12 @@ describe('全局配置提案', () => {
     expect(bindRes.status).toBe(200)
     expect(repos.skills.listIdsForPersona(persona.id)).toContain(skill.id)
 
-    const builtin = repos.skills.list(DEFAULT_WORKSPACE_ID).find((s) => s.builtin)!
+    const builtin = repos.skills.create({
+      workspaceId: DEFAULT_WORKSPACE_ID,
+      name: '内置样例',
+      body: '正文',
+      builtin: true,
+    })
     const patchBuiltin = configApply(repos, room, 'persona-3', 'sk-3', {
       action: 'skill.patch',
       args: { skillId: builtin.id, name: '改名' },

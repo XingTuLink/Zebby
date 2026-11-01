@@ -7,9 +7,7 @@ import { createRepositories, openDatabase, type OpenedDatabase, type Repositorie
 import { createCipher } from '@zebby/model-gateway'
 import { createApp, type AppType } from '../src/app.js'
 import {
-  BUILTIN_WRITE_SKILL_ID,
   DEFAULT_WORKSPACE_ID,
-  ensureBuiltinSkills,
   ensureDefaults,
   ensureOrgBootstrap,
 } from '../src/domain.js'
@@ -434,63 +432,18 @@ describe('技能库 · 分身绑定', () => {
     expect((await app.request('/api/personas/missing-persona/skills', { headers: { cookie } })).status).toBe(404)
   })
 
-  test('内置写作技能：播种、绑定已有分身、新分身自动继承、解绑不复活', async () => {
-    const { app, repos } = setup()
-    seedUser(repos, 'host')
-    const cookie = accountCookie(repos, 'host')
-    const personaId = seedPersona(repos)
-
-    ensureBuiltinSkills(repos)
-    const builtin = repos.skills.get(BUILTIN_WRITE_SKILL_ID)!
-    expect(builtin.builtin).toBe(true)
-    expect(builtin.name).toBe('文档写作')
-    expect(repos.skills.listIdsForPersona(personaId)).toContain(BUILTIN_WRITE_SKILL_ID)
-
-    const listed: any = await (await app.request('/api/skills', { headers: { cookie } })).json()
-    expect(listed.skills.find((s: any) => s.id === BUILTIN_WRITE_SKILL_ID)).toMatchObject({
-      builtin: true,
-      enabled: true,
-      alwaysInject: true,
-    })
-
-    // 已有内置技能随版本同步正文，但保留启用状态与绑定
-    repos.skills.update(BUILTIN_WRITE_SKILL_ID, { body: '旧正文', alwaysInject: false })
-    ensureBuiltinSkills(repos)
-    const refreshed = repos.skills.get(BUILTIN_WRITE_SKILL_ID)!
-    expect(refreshed.body).toContain('zebby-write')
-    expect(refreshed.alwaysInject).toBe(true)
-    expect(repos.skills.listIdsForPersona(personaId)).toContain(BUILTIN_WRITE_SKILL_ID)
-
-    // 新建分身通过接口创建时自动挂载内置技能
-    const cfg = repos.modelConfigs.create({
-      workspaceId: DEFAULT_WORKSPACE_ID,
-      name: '新配置',
-      protocol: 'ollama',
-      baseUrl: 'http://127.0.0.1:11434',
-      modelName: 'qwen2.5:7b',
-    })
-    const created = await app.request('/api/personas', {
-      method: 'POST',
-      headers: { cookie, 'content-type': 'application/json' },
-      body: JSON.stringify({ modelConfigId: cfg.id, name: '新分身' }),
-    })
-    expect(created.status).toBe(201)
-    const newPersona: any = await created.json()
-    expect(repos.skills.listIdsForPersona(newPersona.id)).toContain(BUILTIN_WRITE_SKILL_ID)
-
-    // 分身里解绑后，重复播种不会强行挂回
-    repos.skills.setForPersona(newPersona.id, [])
-    ensureBuiltinSkills(repos)
-    expect(repos.skills.listIdsForPersona(newPersona.id)).toEqual([])
-  })
-
   test('内置技能不可修改、不可删除（403），也不影响普通技能', async () => {
     const { app, repos } = setup()
     seedUser(repos, 'host')
     const cookie = accountCookie(repos, 'host')
-    ensureBuiltinSkills(repos)
+    const builtin = repos.skills.create({
+      workspaceId: DEFAULT_WORKSPACE_ID,
+      name: '内置样例',
+      body: '正文',
+      builtin: true,
+    })
 
-    const patched = await app.request(`/api/skills/${BUILTIN_WRITE_SKILL_ID}`, {
+    const patched = await app.request(`/api/skills/${builtin.id}`, {
       method: 'PATCH',
       headers: { cookie, 'content-type': 'application/json' },
       body: JSON.stringify({ name: '改个名' }),
@@ -498,12 +451,12 @@ describe('技能库 · 分身绑定', () => {
     expect(patched.status).toBe(403)
     expect(((await patched.json()) as any).error.messageKey).toBe('skill.builtinReadonly')
 
-    const removed = await app.request(`/api/skills/${BUILTIN_WRITE_SKILL_ID}`, {
+    const removed = await app.request(`/api/skills/${builtin.id}`, {
       method: 'DELETE',
       headers: { cookie },
     })
     expect(removed.status).toBe(403)
-    expect(repos.skills.get(BUILTIN_WRITE_SKILL_ID)?.archivedAt).toBeNull()
+    expect(repos.skills.get(builtin.id)?.archivedAt).toBeNull()
 
     const normal = repos.skills.create({ workspaceId: DEFAULT_WORKSPACE_ID, name: '普通技能', body: '正文' })
     expect(

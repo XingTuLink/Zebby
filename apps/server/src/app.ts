@@ -128,7 +128,7 @@ import {
   sniffVideo,
   VIDEO_MAX_BYTES,
 } from './assets.js'
-import { bindBuiltinSkills, DEFAULT_WORKSPACE_ID } from './domain.js'
+import { DEFAULT_WORKSPACE_ID } from './domain.js'
 import { beginRequest, endRequest } from './logging.js'
 import { ResponseError, errorEnvelope, mapConstraint, readJson } from './http.js'
 import {
@@ -953,9 +953,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     }
     assertSeatRoleFree(parsed.data.defaultSeatRole)
     try {
-      const row = repos.personas.create({ workspaceId: DEFAULT_WORKSPACE_ID, ...parsed.data })
-      bindBuiltinSkills(repos, row.id)
-      return c.json(toPersonaDto(row), 201)
+      return c.json(toPersonaDto(repos.personas.create({ workspaceId: DEFAULT_WORKSPACE_ID, ...parsed.data })), 201)
     } catch (err) {
       throw mapConstraint(err)
     }
@@ -998,14 +996,13 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
         let name = spec.name
         for (let i = 2; activeNames.has(name.toLowerCase()); i += 1) name = `${spec.name} ${i}`
         activeNames.add(name.toLowerCase())
-        const row = repos.personas.create({
+        repos.personas.create({
           workspaceId: DEFAULT_WORKSPACE_ID,
           modelConfigId: preferred.id,
           name,
           personality: spec.personality,
           defaultSeatRole: spec.role,
         })
-        bindBuiltinSkills(repos, row.id)
       }
     }
     const crew = crewSpecs
