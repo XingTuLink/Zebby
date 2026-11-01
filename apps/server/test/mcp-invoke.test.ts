@@ -618,4 +618,105 @@ describe('工具调用多轮链路', () => {
     expect(nativeCaptured[2]).not.toContain('"tools"')
     expect(nativeCaptured[2]).toContain('外部工具结果')
   }, 10000)
+
+  test('原生工具回填被端点拒收：去掉 tool 消息重发一次，续答照常产出', async () => {
+    const nativeCaptured: string[] = []
+    const rejectExchangeFetch = (): FetchLike => {
+      let calls = 0
+      return (_input, init) => {
+        nativeCaptured.push(String(init?.body ?? ''))
+        calls += 1
+        // 续答轮（带 assistant(tool_calls) + role:tool）被端点整轮拒收；
+        // 错误文案刻意不含 tools/function 字样，避免命中「不认 tools 声明」的降级分支
+        if (calls === 2) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ error: { message: 'invalid message sequence' } }), {
+              status: 400,
+              headers: { 'content-type': 'application/json' },
+            }),
+          )
+        }
+        const frames =
+          calls === 1
+            ? [
+                { choices: [{ index: 0, delta: { content: '我查一下。' } }] },
+                {
+                  choices: [
+                    {
+                      index: 0,
+                      delta: {
+                        tool_calls: [
+                          {
+                            index: 0,
+                            id: 'call_native_1',
+                            function: {
+                              name: 'mcp_1_search',
+                              arguments: '{"query":"Zebby 是什么"}',
+                            },
+                          },
+                        ],
+                      },
+                    },
+                  ],
+                },
+                { choices: [], usage: { prompt_tokens: 10, completion_tokens: 5 } },
+              ]
+            : [
+                { choices: [{ index: 0, delta: { content: '查到了，Zebby 是一个多模型讨论室。' } }] },
+                { choices: [], usage: { prompt_tokens: 12, completion_tokens: 6 } },
+              ]
+        const body =
+          frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join('') + 'data: [DONE]\n\n'
+        return Promise.resolve(
+          new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+        )
+      }
+    }
+
+    const h = await setup([], {}, 'meeting', rejectExchangeFetch())
+    const server = h.repos.mcpServers.create({
+      workspaceId: DEFAULT_WORKSPACE_ID,
+      name: '搜索服务器',
+      nameKey: '搜索服务器',
+      transport: 'stdio',
+      command: 'bun',
+      argsJson: '[]',
+    })
+    h.repos.mcpServers.replaceTools(server.id, [
+      {
+        name: 'search',
+        description: '联网搜索',
+        inputSchemaJson: JSON.stringify({
+          type: 'object',
+          properties: { query: { type: 'string' } },
+          required: ['query'],
+        }),
+      },
+    ])
+    h.repos.mcpServers.setBindings(h.personaId, [{ serverId: server.id, toolName: 'search' }])
+    await postHuman(h.app, h.roomId, h.personaId)
+
+    const timeline = await waitFor<TimelineMessage[]>(async () => {
+      const messages = await listMessages(h.app, h.roomId)
+      const personaMessages = messages.filter((m) => m.type !== 'tool' && m.senderKind === 'persona')
+      return personaMessages.length >= 2 && messages.every((m) => m.status !== 'streaming')
+        ? messages
+        : null
+    })
+
+    expect(h.executor.executeCalls).toBe(1)
+    expect(timeline.map((m) => m.type)).toEqual(['text', 'text', 'tool', 'text'])
+    // 续答轮不再落空失败消息，而是给出正文
+    const answer = timeline.filter((m) => m.type === 'text' && m.senderKind === 'persona').pop()!
+    expect(answer.status).toBe('done')
+    expect(answer.payload.text).toContain('Zebby 是一个多模型讨论室')
+    // 三次请求：首轮 → 被拒的原生回填 → 去掉 tool 消息重发的同题续答
+    expect(nativeCaptured).toHaveLength(3)
+    expect(nativeCaptured[1]).toContain('"role":"tool"')
+    expect(nativeCaptured[2]).not.toContain('"role":"tool"')
+    expect(nativeCaptured[2]).not.toContain('"tool_calls"')
+    // 工具结果仍以资料块的形式在重发请求里可见
+    expect(nativeCaptured[2]).toContain('Zebby 是一个多模型讨论室')
+  }, 10000)
+
 })

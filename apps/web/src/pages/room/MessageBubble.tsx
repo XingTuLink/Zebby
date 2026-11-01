@@ -505,6 +505,11 @@ export function MessageBubble({
                   </span>
                   {t('rooms.thinking')}…
                 </span>
+              ) : message.status === 'failed' &&
+                message.payload.text.trim().length === 0 &&
+                !(message.payload.reasoning ?? '').trim() ? (
+                // 失败但没有半截正文：以前是一个空泡，看起来像模型自己停了
+                <span className="text-xs">{t('rooms.messageFailed')}</span>
               ) : (
                 <Markdown text={message.payload.text} onCite={onCite} status={message.status} />
               )}

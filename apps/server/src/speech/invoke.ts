@@ -331,6 +331,8 @@ export class InvokeService {
         })
         // 发言收口后按 token 阈值尝试自动压缩（内部判定模式/阈值/在途锁）
         .then(() => this.summarizer?.maybeAutoCompress(room))
+        // 兜底：单轮意外拒绝也不许变成未处理拒绝，否则整个 sidecar 会被带走
+        .catch((err) => console.error('[zebby-server] 单轮发言异常:', err))
       batchSettled.push(settled)
     }
 
@@ -581,6 +583,7 @@ export class InvokeService {
       stopped = true
     })
     void this.runChain(room, targets, () => stopped, options)
+      .catch((err) => console.error('[zebby-server] 接龙链异常退出:', err))
       .finally(() => {
         unregisterChainAbort()
         this.activeChainRooms.delete(room.id)
@@ -685,13 +688,15 @@ export class InvokeService {
       const unregisterChainAbort = session.registerChainAbort(() => {
         stopped = true
       })
-      void this.runDegradedRound(room, targets, () => stopped, options).finally(() => {
-        unregisterChainAbort()
-        this.activeChainRooms.delete(room.id)
-        this.leaveBusy(room.id)
-        this.hub.sinkFor(room.id).emit('chain.typing', { personaId: null })
-        this.resumeDiscussionIfNeeded(room)
-      })
+      void this.runDegradedRound(room, targets, () => stopped, options)
+        .catch((err) => console.error('[zebby-server] 降级轮流发言异常:', err))
+        .finally(() => {
+          unregisterChainAbort()
+          this.activeChainRooms.delete(room.id)
+          this.leaveBusy(room.id)
+          this.hub.sinkFor(room.id).emit('chain.typing', { personaId: null })
+          this.resumeDiscussionIfNeeded(room)
+        })
       return 'degraded'
     }
 
@@ -1399,16 +1404,31 @@ export class InvokeService {
         return 'failed'
       }
     }
-    const provider = createProvider(
-      {
-        protocol: target.config.protocol,
-        baseUrl: target.config.baseUrl,
-        modelName: target.config.modelName,
-        numCtx: target.config.numCtx,
-        ...(apiKey ? { apiKey } : {}),
-      },
-      this.fetchImpl ? { fetchImpl: this.fetchImpl } : {},
-    )
+    /**
+     * 绑错类型的配置（例如分身绑了 custom_http）会让 createProvider 直接抛，
+     * 以前没人接住：整轮发言的 Promise 拒绝 → Bun 退出 → 桌面端「聊着聊着全站加载不出来」。
+     * 这属于用户配置问题，只让本轮失败即可，绝不拖垮进程。
+     */
+    let provider: ReturnType<typeof createProvider>
+    try {
+      provider = createProvider(
+        {
+          protocol: target.config.protocol,
+          baseUrl: target.config.baseUrl,
+          modelName: target.config.modelName,
+          numCtx: target.config.numCtx,
+          ...(apiKey ? { apiKey } : {}),
+        },
+        this.fetchImpl ? { fetchImpl: this.fetchImpl } : {},
+      )
+    } catch (err) {
+      const key = err instanceof GatewayError ? err.errorKey : 'model.config_invalid'
+      console.error(
+        `[zebby-server] 分身「${target.persona.name}」的模型配置不可用（${target.config.protocol}）：${key}`,
+      )
+      this.markFailed(room.id, messageId, key)
+      return 'failed'
+    }
 
     // 原生工具声明：汇总轮/审阅轮不提供工具；额度用尽后也不再发，避免模型继续请求
     const nativeTools =
@@ -1467,6 +1487,8 @@ export class InvokeService {
     let reasoning = ''
     let lastPersist = 0
     let usage: RunningUsage | null = null
+    /** 实际发给端点的上下文；原生回填重试时会退化成不含 tool 消息的版本 */
+    let requestMessages = chatMessages
     /** 本轮原生工具调用：整轮结束后统一映射成宿主请求 */
     const nativeCalls: ToolCallSpec[] = []
 
@@ -1488,15 +1510,19 @@ export class InvokeService {
     // 端点不认原生 tools 的模型按「配置+地址+模型名」记住：降级成功后不再反复试错
     const toolsKey = nativeToolsKey(target.config)
     let withNativeTools = nativeToolsActive && !this.nativeToolsUnsupported.has(toolsKey)
+    /** 已因「端点拒绝 tools 声明」降级重发过一次：跑通后才给该配置打标记 */
+    let toolsDegraded = false
+    /** 原生回填续答失败后，已改用不带 tool 消息的上下文重发过一次 */
+    let nativeContextDropped = false
 
     for (let attempt = 0; ; attempt += 1) {
-      // 第一次按配置发 tools；命中降级后本轮与后续轮次都只发正文
-      const sendingTools = attempt === 0 && withNativeTools ? nativeTools : null
+      // 按当前开关决定是否声明 tools；降级或去回填重发时开关各自变化
+      const sendingTools = withNativeTools ? nativeTools : null
       try {
         for await (const ev of provider.streamChat(
           {
             model: target.config.modelName,
-            messages: chatMessages,
+            messages: requestMessages,
             ...(sendingTools ? { tools: sendingTools.definitions } : {}),
           },
           controller.signal,
@@ -1535,7 +1561,7 @@ export class InvokeService {
           }
         }
         // 降级重试的请求跑完了，说明该模型确实不认 tools，后续不再声明
-        if (attempt > 0) this.nativeToolsUnsupported.add(toolsKey)
+        if (toolsDegraded) this.nativeToolsUnsupported.add(toolsKey)
         break
       } catch (err) {
         if (controller.signal.aborted) {
@@ -1557,6 +1583,30 @@ export class InvokeService {
           isToolsUnsupportedError(err)
         ) {
           withNativeTools = false
+          toolsDegraded = true
+          continue
+        }
+        // 原生工具回填的续答轮对端点形态很敏感：assistant(tool_calls)+tool 消息
+        // 有的端点会整轮拒收（表现为正文一个字没出就失败，前端像"说完工具就停了"）。
+        // 工具结果已经作为【工具执行结果】资料块注入上下文，去掉 tool 消息重发一次即可。
+        if (
+          !nativeContextDropped &&
+          nativeExchange !== null &&
+          text.length === 0 &&
+          reasoning.length === 0 &&
+          nativeCalls.length === 0
+        ) {
+          nativeContextDropped = true
+          requestMessages = chatMessages.filter(
+            (m) => m.role !== 'tool' && !(m.role === 'assistant' && m.toolCalls?.length),
+          )
+          console.warn(
+            `[zebby-server] 分身「${target.persona.name}」的续答轮被端点拒绝（${
+              err instanceof StreamFrameError || err instanceof GatewayError
+                ? err.errorKey
+                : String(err)
+            }），改用不含工具回填的上下文重试（${target.config.modelName}）`,
+          )
           continue
         }
         const key =
@@ -1565,6 +1615,14 @@ export class InvokeService {
             : err instanceof GatewayError
               ? err.errorKey
               : 'model.upstream_error'
+        // 以前失败只落一条空消息、原因不上日志，前端看起来就是「莫名停下」，据此补一条可回溯记录
+        console.error(
+          `[zebby-server] 分身「${target.persona.name}」发言失败（${target.config.modelName}，第 ${
+            attempt + 1
+          } 次请求）：${key}${
+            err instanceof GatewayError && err.status ? ` (HTTP ${err.status})` : ''
+          }`,
+        )
         if (text.trim().length > 0 || reasoning.trim().length > 0) ensureCreated()
         this.markFailed(room.id, messageId, key, text, reasoning)
         return 'failed'
