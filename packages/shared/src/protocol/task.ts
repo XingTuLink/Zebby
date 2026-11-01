@@ -260,7 +260,7 @@ export const taskDraftSchema = z.discriminatedUnion('op', [
 ])
 export type TaskDraft = z.infer<typeof taskDraftSchema>
 
-/** 待真人确认的任务提案：仅驻留内存，确认前不产生任务记录 */
+/** 待真人确认的任务提案：确认前不产生任务记录 */
 export const taskProposalDtoSchema = z
   .object({
     id: z.string().min(1),

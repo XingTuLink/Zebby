@@ -1,6 +1,7 @@
 import { useTranslation } from 'react-i18next'
-import { Bot, UserMinus, UserRound } from 'lucide-react'
-import type { RoomMemberDto } from '@zebby/shared'
+import { Bot, UserMinus, UserPlus, UserRound } from 'lucide-react'
+import type { Persona, RoomMemberDto } from '@zebby/shared'
+import { Avatar } from '../../components/Avatar.js'
 import { cn } from '../../components/ui.js'
 import type { PresenceMap, SeatRole } from './types.js'
 
@@ -22,6 +23,13 @@ export interface MembersPanelProps {
   selfMemberId: string | null
   kickBusyId: string | null
   onKick: (member: RoomMemberDto) => void
+  /** 尚未入席的分身：仅账号会话传入；访客不传则整块隐藏 */
+  inviteCandidates?: Persona[]
+  inviteBusyId?: string | null
+  inviteError?: string | null
+  /** 房间已关闭时不可邀请 */
+  isClosed?: boolean
+  onInvite?: (personaId: string) => void
 }
 
 /** 在线成员列表：真人按在线态展示，分身标注职能；房主可移出在席成员 */
@@ -32,6 +40,11 @@ export function MembersPanel({
   selfMemberId,
   kickBusyId,
   onKick,
+  inviteCandidates,
+  inviteBusyId = null,
+  inviteError = null,
+  isClosed = false,
+  onInvite,
 }: MembersPanelProps) {
   const { t } = useTranslation()
   const statusOf = (m: RoomMemberDto) => presence[m.id] ?? (m.online ? 'online' : 'offline')
@@ -124,6 +137,45 @@ export function MembersPanel({
         <section className="flex flex-col gap-1.5">
           <p className="text-[11px] font-medium text-tertiary">{t('rooms.membersPersonas')}</p>
           {personas.map(renderRow)}
+        </section>
+      ) : null}
+      {inviteCandidates !== undefined && onInvite ? (
+        <section className="flex flex-col gap-1.5 border-t border-line pt-3">
+          <div className="flex items-center gap-1.5">
+            <UserPlus size={14} strokeWidth={1.5} className="text-tertiary" />
+            <p className="text-[11px] font-medium text-tertiary">{t('rooms.configPersonas')}</p>
+          </div>
+          <p className="text-[11px] leading-snug text-tertiary">{t('rooms.configPersonasHint')}</p>
+          {inviteError ? (
+            <p className="rounded-tag bg-danger-soft px-2 py-1 text-[11px] text-danger">
+              {inviteError}
+            </p>
+          ) : null}
+          {inviteCandidates.length === 0 ? (
+            <p className="py-2 text-center text-[11px] text-tertiary">
+              {t('rooms.configPersonasEmpty')}
+            </p>
+          ) : (
+            inviteCandidates.map((persona) => (
+              <div
+                key={persona.id}
+                className="flex items-center gap-2 rounded-card border border-line px-2.5 py-2"
+              >
+                <Avatar avatarRef={persona.avatarRef} size={22} className="rounded-full" />
+                <span className="min-w-0 flex-1 truncate text-[13px]">{persona.name}</span>
+                <button
+                  type="button"
+                  disabled={isClosed || inviteBusyId !== null}
+                  onClick={() => onInvite(persona.id)}
+                  className="flex-none rounded-button border border-line px-2 py-0.5 text-[11px] text-secondary transition-colors hover:border-accent hover:text-accent disabled:opacity-50"
+                >
+                  {inviteBusyId === persona.id
+                    ? t('rooms.configPersonaInviting')
+                    : t('rooms.configPersonaInvite')}
+                </button>
+              </div>
+            ))
+          )}
         </section>
       ) : null}
     </div>

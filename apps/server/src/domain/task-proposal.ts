@@ -1,62 +1,70 @@
-import { randomUUID } from 'node:crypto'
+import type { Repositories } from '@zebby/db'
+import type { TaskProposalRow } from '@zebby/db'
 import type { TaskDraft, TaskProposalDto } from '@zebby/shared'
 
 /**
- * 待确认任务草案：只驻留内存，确认前不写任务表；
- * 取消或确认后立即移除，避免残留弹窗。
+ * 待确认任务草案：确认前不写任务表，但提案本身落库，
+ * 进程重启后弹窗仍在；确认/取消后只改状态，避免残留弹窗。
  */
 export class TaskProposalStore {
-  private readonly proposals = new Map<string, TaskProposalDto>()
-  /**
-   * 去重键 → 提案 id：同一轮人工发言（turnId）或同一条消息只保留一条草案。
-   * 闲聊接龙里多个分身都调 task.create 时，只弹一次确认框，避免建出重复任务。
-   */
-  private readonly byKey = new Map<string, string>()
-  /** 已处理（确认/取消）过的键：同轮后续分身再提议不再打扰真人 */
-  private readonly handled = new Set<string>()
-  /** 提案 → 它占用的去重键，移除时把键标记为已处理 */
-  private readonly keysById = new Map<string, string[]>()
+  constructor(private readonly repos: Repositories) {}
 
-  /** 登记一条草案；同轮或同消息再次登记时复用已有提案，已处理则返回 null */
+  /**
+   * 登记一条草案；同一轮人工发言（turnId）或同一条消息只保留一条。
+   * 闲聊接龙里多个分身都调 task.create 时只弹一次确认框；
+   * 该轮已确认/取消过则返回 null，后续分身不再打扰真人。
+   */
   add(draft: TaskDraft, messageId?: string, turnId?: string): TaskProposalDto | null {
-    const key = turnId ? `turn:${turnId}` : messageId ? `msg:${messageId}` : null
-    if (key) {
-      if (this.handled.has(key)) return null
-      const existingId = this.byKey.get(key)
-      const existing = existingId ? this.proposals.get(existingId) : undefined
-      if (existing) return existing
+    const dedupeKey = turnId ? `turn:${turnId}` : messageId ? `msg:${messageId}` : null
+    if (dedupeKey) {
+      const latest = this.repos.taskProposals.findLatestByKey(draft.roomId, dedupeKey)
+      if (latest) {
+        return latest.status === 'pending' ? this.toDto(latest) : null
+      }
     }
-    const proposal: TaskProposalDto = {
-      id: randomUUID(),
-      roomId: draft.roomId,
-      createdAt: Date.now(),
-      draft,
-    }
-    this.proposals.set(proposal.id, proposal)
-    if (key) {
-      this.byKey.set(key, proposal.id)
-      this.keysById.set(proposal.id, [key])
-    }
-    return proposal
+    return this.toDto(
+      this.repos.taskProposals.create({
+        roomId: draft.roomId,
+        messageId: messageId ?? null,
+        dedupeKey,
+        draftJson: JSON.stringify(draft),
+      }),
+    )
   }
 
+  /** 只返回待确认提案：已确认/取消的提案视为不存在，重复操作自然 404 */
   get(id: string): TaskProposalDto | null {
-    return this.proposals.get(id) ?? null
+    const row = this.repos.taskProposals.get(id)
+    return row && row.status === 'pending' ? this.toDto(row) : null
   }
 
   list(roomId: string): TaskProposalDto[] {
-    return [...this.proposals.values()].filter((proposal) => proposal.roomId === roomId)
+    return this.repos.taskProposals
+      .listPendingByRoom(roomId)
+      .map((row) => this.toDto(row))
+      .filter((dto): dto is TaskProposalDto => dto !== null)
   }
 
-  remove(id: string): TaskProposalDto | null {
-    const proposal = this.proposals.get(id) ?? null
-    if (!proposal) return null
-    this.proposals.delete(id)
-    for (const key of this.keysById.get(id) ?? []) {
-      this.byKey.delete(key)
-      this.handled.add(key)
+  /** 确认/取消提案；返回已决提案，已处理过或被删除时返回 null */
+  resolve(
+    id: string,
+    status: 'confirmed' | 'cancelled',
+    resolvedBy?: string,
+  ): TaskProposalDto | null {
+    const row = this.repos.taskProposals.resolve(id, { status, resolvedBy })
+    return row ? this.toDto(row) : null
+  }
+
+  private toDto(row: TaskProposalRow): TaskProposalDto | null {
+    try {
+      return {
+        id: row.id,
+        roomId: row.roomId,
+        createdAt: row.createdAt.getTime(),
+        draft: JSON.parse(row.draftJson) as TaskDraft,
+      }
+    } catch {
+      return null
     }
-    this.keysById.delete(id)
-    return proposal
   }
 }

@@ -102,6 +102,47 @@ describe('全局配置提案', () => {
     expect(twice.status).toBe(409)
   })
 
+  test('同房同动作同参数的重复提议只保留第一张审批卡', async () => {
+    const { app, repos, adminCookie } = setup()
+    const room = repos.rooms.get(await createRoom(app, adminCookie))!
+    const args = { name: `重复部-${randomUUID().slice(0, 6)}`, sortOrder: 3 }
+
+    const first = configApply(repos, room, 'persona-a', 'dup-1', {
+      action: 'department.create',
+      args,
+    })
+    expect(first.isError).toBe(false)
+
+    // 同一个变更由另一个分身、另一条消息再提一次：不新建卡，也不重复推送
+    let emitted = 0
+    const second = configApply(
+      repos,
+      room,
+      'persona-b',
+      'dup-2',
+      { action: 'department.create', args },
+      () => {
+        emitted += 1
+      },
+    )
+    expect(second.isError).toBe(true)
+    expect(emitted).toBe(0)
+    expect(repos.configProposals.listPendingByRoom(room.id)).toHaveLength(1)
+
+    // 第一张卡处理掉之后，同样的变更允许重新提议
+    const pending = repos.configProposals.listPendingByRoom(room.id)
+    await app.request(`/api/rooms/${room.id}/config-proposals/${pending[0]!.id}/cancel`, {
+      method: 'POST',
+      headers: { cookie: adminCookie },
+    })
+    const again = configApply(repos, room, 'persona-a', 'dup-3', {
+      action: 'department.create',
+      args,
+    })
+    expect(again.isError).toBe(false)
+    expect(repos.configProposals.listPendingByRoom(room.id)).toHaveLength(1)
+  })
+
   test('取消不写入任何配置', async () => {
     const { app, repos, adminCookie } = setup()
     const room = repos.rooms.get(await createRoom(app, adminCookie))!

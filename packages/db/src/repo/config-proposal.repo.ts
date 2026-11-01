@@ -60,6 +60,32 @@ export class ConfigProposalRepository {
     )
   }
 
+  /**
+   * 同房间、同动作、同参数的待审批提案：多个分身对同一变更重复提议时只保留第一张卡，
+   * 避免同一种改动连着弹好几张审批卡。
+   */
+  findPendingBySignature(
+    roomId: string,
+    action: string,
+    inputJson: string,
+  ): ConfigProposalRow | null {
+    return (
+      this.db
+        .select()
+        .from(configProposals)
+        .where(
+          and(
+            eq(configProposals.roomId, roomId),
+            eq(configProposals.action, action),
+            eq(configProposals.inputJson, inputJson),
+            eq(configProposals.status, 'pending'),
+          ),
+        )
+        .orderBy(asc(configProposals.createdAt))
+        .get() ?? null
+    )
+  }
+
   listPendingByRoom(roomId: string): ConfigProposalRow[] {
     return this.db
       .select()

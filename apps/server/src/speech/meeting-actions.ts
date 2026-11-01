@@ -64,7 +64,8 @@ export interface AutoWriteWiring {
   onCommitted: (room: RoomRow) => void
 }
 
-const SEAT_ROLE_KEYWORDS: Record<string, string> = {
+/** 席位职能的中英文别名：模型按职能点名时要能落到具体席位 */
+export const SEAT_ROLE_KEYWORDS: Record<string, string> = {
   facilitator: 'facilitator',
   主持人: 'facilitator',
   clerk: 'clerk',
@@ -471,9 +472,20 @@ export class MeetingActionService {
     room: RoomRow,
     name: string,
   ): { member: RoomMemberRow; persona: PersonaRow; config: ModelConfigRow } | null {
-    const member = this.repos.roomMembers
+    const needle = name.trim()
+    if (!needle) return null
+    const seated = this.repos.roomMembers
       .listByRoom(room.id)
-      .find((m) => m.memberKind === 'persona' && m.displayName === name.trim())
+      .filter((m) => m.memberKind === 'persona' && m.personaId !== null)
+    // 依次按显示名、席位职能别名（秘书/起草人/主持人）、分身真名解析；
+    // 模型常按职能点名而不是成员显示名，只认显示名会让 call_on 静默失效
+    const member =
+      seated.find((m) => m.displayName === needle) ??
+      seated.find((m) => m.seatRole === SEAT_ROLE_KEYWORDS[needle]) ??
+      seated.find((m) => {
+        const persona = this.repos.personas.get(m.personaId!)
+        return persona?.name === needle
+      })
     if (!member?.personaId) return null
     const persona = this.repos.personas.get(member.personaId)
     if (!persona) return null

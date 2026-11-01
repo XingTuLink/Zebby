@@ -533,9 +533,6 @@ export const zhCN = {
     autoRetrievalHint: '资料超出注入预算时，按当前话题检索相关片段；关闭后按上传顺序全量注入',
     toolsEnabled: '外部工具',
     toolsEnabledHint: '关闭后不再向分身注入工具清单，本轮对话不会发起任何外部调用',
-    nativeToolsEnabled: '原生工具调用',
-    nativeToolsEnabledHint:
-      '走端点原生 tool_calls；模型或端点不支持时关闭，回退文本围栏协议（能力不变，只是请求格式更兼容）',
     toolRounds: '轮数',
     toolRoundsHint: '单条发言最多执行几轮工具调用（1-200，缺省 2）',
     toolCalls: '每轮调用',

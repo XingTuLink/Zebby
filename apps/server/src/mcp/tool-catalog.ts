@@ -8,8 +8,8 @@ import { getCapabilityLine } from '../tools/capabilities.js'
 export const TOOL_CATALOG_BUDGET = 2800
 /** 单次最多展开的工具数（含内置工具） */
 export const TOOL_CATALOG_MAX = 20
-/** 溢出工具只列名字的字符上限 */
-const TOOL_NAMES_BUDGET = 600
+/** 溢出工具紧凑行（服务器分组 + 必填参数）的字符上限 */
+const TOOL_OVERFLOW_BUDGET = 600
 /** 工具描述截断长度 */
 const DESCRIPTION_MAX = 120
 /** 参数摘要截断长度 */
@@ -44,24 +44,71 @@ function summarizeSchema(raw: string): string {
   }
 }
 
+/** 紧凑行只保留必填参数（key:type）；没有必填参数时返回空串 */
+function summarizeRequired(raw: string): string {
+  try {
+    const schema = JSON.parse(raw) as {
+      properties?: Record<string, { type?: unknown }>
+      required?: unknown
+    }
+    const properties = schema.properties
+    if (!properties || typeof properties !== 'object') return ''
+    const required = new Set(Array.isArray(schema.required) ? schema.required : [])
+    const parts = Object.entries(properties)
+      .filter(([key]) => required.has(key))
+      .map(([key, value]) => `${key}:${typeof value?.type === 'string' ? value.type : 'any'}`)
+    return parts.join(', ').slice(0, SCHEMA_SUMMARY_MAX)
+  } catch {
+    return ''
+  }
+}
+
+/** 溢出工具的紧凑行：按服务器分组省掉重复前缀，并保留必填参数，保证仍能直接调用 */
+interface OverflowTool {
+  server: string
+  tool: string
+  /** 必填参数摘要，如 query:string；没有必填参数时为空 */
+  required: string
+}
+
+function buildOverflowItem(serverName: string, name: string, inputSchemaJson: string): OverflowTool {
+  return {
+    server: neutralize(serverName),
+    tool: neutralize(name),
+    required: summarizeRequired(inputSchemaJson),
+  }
+}
+
 /**
- * 预算或条数耗尽的已绑定工具：只列 server / tool 名字。
+ * 预算或条数耗尽的已绑定工具：按服务器分组列名字，并附必填参数。
  * 模型仍可直接调用这些工具；只给一句"减少了绑定"会让它以为工具根本不存在。
  */
-function buildOverflowLine(names: string[]): string | null {
-  if (names.length === 0) return null
-  const head = '（另有已绑定工具本轮只列名字，可直接调用：'
+function buildOverflowLine(items: OverflowTool[]): string | null {
+  if (items.length === 0) return null
+  const head = '（其余已绑定工具可直接调用，括号内为必填参数：'
   const tail = '）'
+  /** 给末尾「 等 N 个」预留位置，避免补字数时超出预算 */
+  const reserve = 8
   let body = ''
   let shown = 0
-  for (const name of names) {
-    const next = shown === 0 ? name : `${body}、${name}`
-    if (head.length + next.length + tail.length > TOOL_NAMES_BUDGET) break
-    body = next
+  let lastServer = ''
+  for (const item of items) {
+    const signature = item.required ? `${item.tool}(${item.required})` : item.tool
+    const piece =
+      shown === 0
+        ? `${item.server} / ${signature}`
+        : item.server === lastServer
+          ? `、${signature}`
+          : `；${item.server} / ${signature}`
+    if (head.length + body.length + piece.length + tail.length + reserve > TOOL_OVERFLOW_BUDGET) {
+      break
+    }
+    body += piece
     shown += 1
+    lastServer = item.server
   }
-  const hidden = names.length - shown
-  return `${head}${body}${hidden > 0 ? ` 等 ${names.length} 个` : ''}${tail}`
+  const hidden = items.length - shown
+  return `${head}${body}${hidden > 0 ? ` 等 ${items.length} 个` : ''}${tail}`
 }
 
 /**
@@ -69,7 +116,7 @@ function buildOverflowLine(names: string[]): string | null {
  * - 房间总开关关闭时返回 null（不注入）；
  * - 内置工具（读写房间文件、受限脚本、按需加载技能）始终列出，不依赖 MCP 绑定；
  * - MCP 侧只列未归档且启用的服务器、且缓存里真实存在的已绑定工具；
- * - 超过 20 条或 2800 字符时，其余工具只列名字并说明可直接调用。
+ * - 超过 20 条或 2800 字符时，其余工具进入紧凑行：按服务器分组并带必填参数，仍可直接调用。
  */
 export function buildToolsBlock(
   repos: Repositories,
@@ -110,7 +157,7 @@ export function buildToolsBlock(
       .map(({ server, tools }) => [server.id, { server, tools }]),
   )
 
-  const overflow: string[] = []
+  const overflow: OverflowTool[] = []
   for (const binding of bindings) {
     const entry = available.get(binding.serverId)
     if (!entry || !entry.server.enabled) continue
@@ -121,7 +168,7 @@ export function buildToolsBlock(
     const description = neutralize(tool.description).slice(0, DESCRIPTION_MAX)
     const line = `- ${label}：${description}${schema ? `（${schema}）` : ''}`
     if (lines.length >= TOOL_CATALOG_MAX || used + line.length > TOOL_CATALOG_BUDGET) {
-      overflow.push(label)
+      overflow.push(buildOverflowItem(entry.server.name, tool.name, tool.inputSchemaJson))
       continue
     }
     lines.push(line)

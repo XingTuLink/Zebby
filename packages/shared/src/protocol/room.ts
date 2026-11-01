@@ -57,11 +57,23 @@ export const roomShellSettingsSchema = z
 export type RoomShellSettings = z.infer<typeof roomShellSettingsSchema>
 
 /**
+ * 已下线的设置键：历史房间的 settingsJson 里仍可能带着它们。
+ * 解析前丢弃，避免 strict 校验整袋失败把四处设置一起清空。
+ */
+function dropRetiredSettings(raw: unknown): unknown {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return raw
+  const copy: Record<string, unknown> = { ...(raw as Record<string, unknown>) }
+  delete copy.nativeToolsEnabled
+  return copy
+}
+
+/**
  * 房间设置口袋（settingsJson）。M4 只固化少量字段，
  * 后续番茄策略/超时等直接在此扩展，前端未知键透传。
  */
-export const roomSettingsSchema = z
-  .object({
+export const roomSettingsSchema = z.preprocess(
+  dropRetiredSettings,
+  z.object({
     /** 空闲自动关闭分钟数；null=不自动关闭 */
     idleCloseMinutes: z.number().int().min(1).max(100_000).nullable().optional(),
     /** 会议总时长上限（分钟）；到达即满足客观收尾条件之一 */
@@ -91,19 +103,14 @@ export const roomSettingsSchema = z
      * 缺省开启，由服务器可用性与分身绑定决定实际可调用范围。
      */
     toolsEnabled: z.boolean().optional(),
-    /**
-     * 原生 function calling 开关：关闭后不再向模型声明 tools，
-     * 退回文本围栏协议。缺省开启，仅端点/模型不支持 tool_calls 时关闭。
-     */
-    nativeToolsEnabled: z.boolean().optional(),
     /** 单条发言最多执行的工具轮数（缺省 2，上限 200） */
     toolMaxRounds: z.number().int().min(1).max(200).optional(),
     /** 每轮最多发起的工具调用数（缺省 3，上限 200） */
     toolCallsPerRound: z.number().int().min(1).max(200).optional(),
     /** CLI 执行层开关与安全策略 */
     shell: roomShellSettingsSchema.optional(),
-  })
-  .strict()
+  }).strict(),
+)
 export type RoomSettings = z.infer<typeof roomSettingsSchema>
 
 export const roomDtoSchema = z.object({

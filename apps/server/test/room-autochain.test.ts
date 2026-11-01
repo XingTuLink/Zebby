@@ -16,12 +16,12 @@ import {
 import { createApp } from '../src/app.js'
 import { ensureDefaults } from '../src/domain.js'
 import { RoomHub } from '../src/ws/room-channel.js'
+import { InvokeService } from '../src/speech/invoke.js'
 import {
-  InvokeService,
   hasSpokenSubstance,
   isChainSilence,
   sanitizePersonaOutput,
-} from '../src/speech/invoke.js'
+} from '../src/speech/output.js'
 import type { ToolExecutor } from '../src/mcp/tool-runner.js'
 import { asAuthedApp, seedAccountSession, sessionCookieHeader } from './helpers/auth.js'
 
@@ -595,6 +595,68 @@ describe('自由模式自动接龙', () => {
 
     expect(modelCallCount(h.captured, 'fac')).toBe(2)
     expect(modelCallCount(h.captured, 'clerk')).toBe(1)
+  })
+
+  test('主持人只在正文里点名秘书、漏掉动作块：兜底仍把秘书请出发言', async () => {
+    const h = await setup({
+      fac: '按确认的路径推进：先由秘书把要点逐条列出，暂不给出处置结论。',
+      clerk: '已按要点逐条整理。',
+    })
+    const fac = await makePersona(h.app, 'fac', '主持人')
+    const clerk = await makePersona(h.app, 'clerk', '秘书')
+    const roomId = await openRoom(h.app, [fac.personaId, clerk.personaId], {
+      mode: 'meeting',
+      maxRounds: 1,
+      seatRoles: { facilitator: fac.personaId, clerk: clerk.personaId },
+    })
+
+    await postHuman(h.app, roomId, '请继续推进')
+    await waitFor(async () => {
+      const ms = await listMessages(h.app, roomId)
+      return (
+        ms.some((m) => m.personaId === fac.personaId && m.status === 'done') &&
+        ms.some((m) => m.personaId === clerk.personaId && m.status === 'done')
+      )
+    })
+    expect(modelCallCount(h.captured, 'clerk')).toBe(1)
+  })
+
+  test('主持人同一回合既点名又向真人提问：作答后被点名的人仍然发言', async () => {
+    const h = await setup({
+      fac:
+        '请先选一条路径。\n```zebby-fac\n' +
+        JSON.stringify({
+          actions: [
+            { type: 'call_on', target: '秘书' },
+            { type: 'ask_user', question: '选哪条路径？', options: ['A', 'B'] },
+          ],
+        }) +
+        '\n```',
+      clerk: '已按选定的路径整理要点。',
+    })
+    const fac = await makePersona(h.app, 'fac', '主持人')
+    const clerk = await makePersona(h.app, 'clerk', '秘书')
+    const roomId = await openRoom(h.app, [fac.personaId, clerk.personaId], {
+      mode: 'meeting',
+      maxRounds: 1,
+      seatRoles: { facilitator: fac.personaId, clerk: clerk.personaId },
+    })
+    const watcher = watchEvents(roomId, h.port)
+    await watcher.hello()
+    await waitFor(() => watcher.events.some((e) => e.event === 'snapshot'))
+
+    await postHuman(h.app, roomId, '请继续推进')
+    await waitFor(() => watcher.events.some((e) => e.event === 'discussion.paused'))
+    const paused = watcher.events.find((e) => e.event === 'discussion.paused')
+    watcher.ws.send(
+      JSON.stringify({ op: 'decision.submit', question: paused.payload.question, selected: ['A'] }),
+    )
+
+    await waitFor(async () => {
+      const ms = await listMessages(h.app, roomId)
+      return ms.some((m) => m.personaId === clerk.personaId && m.status === 'done')
+    })
+    watcher.ws.close()
   })
 
   test('真人插话时中断主持人正在进行的思考，并按最新发言重新生成', async () => {

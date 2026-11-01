@@ -139,7 +139,7 @@ describe('MCP 工具清单注入', () => {
     expect(disabledBlock).not.toContain('搜索服务器 / search')
   })
 
-  test('超过工具数上限时，其余工具只列名字', () => {
+  test('超过工具数上限时，其余工具进入紧凑行并保留必填参数', () => {
     const { repos, persona, room } = setup()
     const tools = Array.from({ length: TOOL_CATALOG_MAX + 3 }, (_, i) => ({
       name: `tool_${String(i).padStart(2, '0')}`,
@@ -151,12 +151,14 @@ describe('MCP 工具清单注入', () => {
       tools.map((tool) => ({ serverId: server.id, toolName: tool.name })),
     )
     const block = buildToolsBlock(repos, room, persona)!
-    // 内置工具先占 7 个名额，MCP 展开前 13 个，其余只列名字
-    expect(block).toContain('tool_00')
-    expect(block).toContain('tool_12')
-    expect(block).not.toContain('tool_13：')
-    expect(block).toContain('tool_13')
-    expect(block).toContain('只列名字')
+    // 内置工具先占 7 个名额，其余 MCP 工具按预算展开；超出的进入紧凑行
+    const expanded = TOOL_CATALOG_MAX - 7
+    const lastExpanded = `tool_${String(expanded - 1).padStart(2, '0')}`
+    const firstOverflow = `tool_${String(expanded).padStart(2, '0')}`
+    expect(block).toContain(lastExpanded)
+    expect(block).not.toContain(`${firstOverflow}：`)
+    expect(block).toContain(`${firstOverflow}(query:string)`)
+    expect(block).toContain('必填参数')
   })
 
   test('shell 未开启时不列 shell/fs 工具，开启后列出', () => {
@@ -170,7 +172,7 @@ describe('MCP 工具清单注入', () => {
     expect(on).toContain('fs.write')
   })
 
-  test('超出字符预算的工具只列名字', () => {
+  test('超出字符预算的工具进入紧凑行：服务器分组且带必填参数', () => {
     const { repos, persona, room } = setup()
     const longDescription = '很长的说明'.repeat(200)
     const tools = Array.from({ length: 30 }, (_, i) => ({
@@ -183,9 +185,12 @@ describe('MCP 工具清单注入', () => {
       tools.map((tool) => ({ serverId: server.id, toolName: tool.name })),
     )
     const block = buildToolsBlock(repos, room, persona)!
-    expect(block).toContain('只列名字')
     expect(block).toContain('tool_00')
-    // 清单预算 2800 + 溢出名字清单 600 + 前后固定提示语
+    const compact = block.slice(block.indexOf('（其余已绑定工具'))
+    // 同一服务器只写一次前缀，每个溢出工具都带必填参数
+    expect(compact.match(/搜索服务器 \//g)).toHaveLength(1)
+    expect(compact).toContain('(query:string)')
+    // 清单预算 2800 + 溢出紧凑行 600 + 前后固定提示语
     expect(block.length).toBeLessThan(4200)
   })
 })

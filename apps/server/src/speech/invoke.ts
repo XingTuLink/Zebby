@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { ToolCallSpec } from '@zebby/core'
 import { CHAIN_SILENCE_VARIANTS } from '@zebby/prompts'
-import type { ArtifactRef, ToolCallRecord } from '@zebby/shared'
+import type { ToolCallRecord } from '@zebby/shared'
 import type {
   Repositories,
   MessagePatch,
@@ -26,7 +26,11 @@ import {
   type NativeToolExchange,
   type TaskContextOptions,
 } from './context.js'
-import { MeetingActionService, type AutoWriteWiring } from './meeting-actions.js'
+import {
+  MeetingActionService,
+  SEAT_ROLE_KEYWORDS,
+  type AutoWriteWiring,
+} from './meeting-actions.js'
 import type { SummaryService } from './summarize.js'
 import { RoundCloseTagger } from './close-tag.js'
 import { nextRoundNumber } from './close-criteria.js'
@@ -42,10 +46,25 @@ import { MAX_TOOL_ROUNDS, failureText, type ToolExecutor } from '../mcp/tool-run
 import {
   TOOL_REQUESTS_PER_ROUND,
   extractToolRequests,
-  type ToolBlockExtraction,
   type ToolRequest,
 } from '../mcp/tool-block.js'
 import { buildNativeTools, resolveNativeToolCalls } from '../mcp/native-tools.js'
+import {
+  cutToolFence,
+  describeUnexecutedToolBlocks,
+  extractHumanQuestion,
+  hasSpokenSubstance,
+  isChainSilence,
+  sanitizePersonaOutput,
+  stripRepeatedSpeakerPrefix,
+} from './output.js'
+import {
+  buildPayloadJson,
+  parseTrailingRefBlock,
+  payloadExcerpt,
+  payloadPlainText,
+  toolPayloadJson,
+} from './payload.js'
 
 /** 半截正文落盘节流间隔：断线重连最多看到 250ms 前的内容 */
 const PERSIST_INTERVAL_MS = 250
@@ -55,9 +74,6 @@ const MAX_AI_REFS = 20
 
 /** 预算中止时补落的用量账（半截发言也已被计费） */
 type AbortBilling = Pick<MessagePatch, 'tokensIn' | 'tokensOut' | 'cost' | 'costEstimated'>
-
-/** 引用摘录最大长度（与协议一致） */
-const EXCERPT_MAX = 500
 
 export interface InvokeTarget {
   persona: PersonaRow
@@ -118,195 +134,6 @@ export interface TaskInvokeOptions {
   silent?: boolean
 }
 
-/** 去掉模型常裹的代码围栏与首尾空白，得到待判定的裸输出 */
-function unwrapFence(text: string): string {
-  return text
-    .trim()
-    .replace(/^```[a-zA-Z]*\s*/, '')
-    .replace(/\s*```$/, '')
-    .trim()
-}
-
-/**
- * 判断模型输出是否为本轮静默标记。仅接受整段输出（去首尾空白与 ``` 包裹）
- * 与标记严格相等（大小写不敏感，兼容中文括号/中文词变体），正文中偶然出现不算。
- */
-export function isChainSilence(text: string): boolean {
-  const stripped = unwrapFence(text).toLowerCase()
-  return CHAIN_SILENCE_VARIANTS.some((v) => v.toLowerCase() === stripped)
-}
-
-/** 上游内部通道记号（如 analysis 频道分隔符）：正文不可能合法包含，出现即截断 */
-const INTERNAL_CHANNEL_RE = /<\|/
-
-/** 正文问句里「A（独立对标）」这类带标签的备选写法：标签 + 括号/冒号包裹的短释义 */
-const LABELED_OPTION_RE =
-  /([A-Da-d]|甲|乙|丙|丁|①|②|③|④)\s*[（(：:]\s*([^）)：:，,。；;！!？?\n]{2,40})\s*[）)】\]]?/g
-
-/** 抽出一行里成对出现的带标签备项；不足两个或标签重复时视为主持人没给选项 */
-function extractLabeledOptions(line: string): string[] {
-  const found = new Map<string, string>()
-  for (const m of line.matchAll(LABELED_OPTION_RE)) {
-    const label = m[1]!.toUpperCase()
-    const body = m[2]!.trim()
-    if (body.length === 0 || found.has(label)) continue
-    found.set(label, `${label} ${body}`)
-  }
-  return found.size >= 2 ? [...found.values()] : []
-}
-
-export interface HumanQuestion {
-  /** 决策题正文：正文里最后一处面向真人或征求决定的问句 */
-  question: string
-  /** 问句里能识别出的带标签备项；识别不到时为空，前端只给自由输入框 */
-  options: string[]
-}
-
-/**
- * 从主持人正文里提取面向真人的决策问句与备项。
- * 模型有时把决策题写在正文里而漏掉 ask_user 块，前端就收不到决策卡；
- * 讨论循环识别这种问句后按这里抽出的备项补发决策卡。
- */
-export function extractHumanQuestion(text: string): HumanQuestion | null {
-  const lines = text
-    .split('\n')
-    .map((l) => l.trim())
-    .filter((l) => l.length > 0)
-  // 只看最后一两句：问句通常收尾出现，前面的叙述不当作决策题
-  for (let i = lines.length - 1; i >= Math.max(0, lines.length - 3); i -= 1) {
-    const line = lines[i]!
-    if (!/[?？]/.test(line)) continue
-    // 必须是在问真人（第二人称/称呼）或明确征求决定，避免把自问自答当决策题
-    const addressesHuman = /你|您|各位|大家|房主|host/i.test(line)
-    const asksDecision = /决定|选择|确认|批准|要不要|是否|怎么办|拍板|倾向/.test(line)
-    if (!addressesHuman && !asksDecision) continue
-    return { question: line.slice(0, 300), options: extractLabeledOptions(line) }
-  }
-  return null
-}
-
-/** 弱模型把整段 prompt/对话模板回显时的标志性英文串，出现即截断其后内容 */
-const PROMPT_ECHO_RE =
-  /we have conversation|chatgpt\s*\(|\bthe instruction\s*:|\buser\s*:|\bassistant\s*:/i
-
-/** 是否含任何有意义的字符（文字/数字/emoji）；纯标点、括号、空白不算发言 */
-const SUBSTANCE_RE = /[\p{L}\p{N}\p{Extended_Pictographic}]/u
-
-function escapeRegExp(input: string): string {
-  return input.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-}
-
-export interface SanitizePersonaOptions {
-  /** 当前分身自己的名字（历史复读前缀一定包含它） */
-  personaName: string
-  /** 房间内全部可能出现在历史行里的说话人名字（真人席位 + 在席分身） */
-  speakerNames: readonly string[]
-}
-
-export interface SanitizePersonaResult {
-  text: string
-  /** 出现过内部记号或剥掉过说话人前缀：疑似模型在抄写/续写聊天记录 */
-  tainted: boolean
-}
-
-/**
- * 自由模式发言终态清洗。弱模型会把喂入的「名字：正文」历史当脚本续写，
- * 输出真人原话、给其他分身安排台词、夹带 [silence] 等内部记号，甚至泄漏
- * 厂商的 <|channel|> 分隔符或整段 prompt 模板。统一兜底：
- * 1. 内部通道记号 <| 出现即截断；
- * 2. prompt 回显标志串（We have conversation / user: / assistant: 等）出现即截断；
- * 3. 静默标记（任意变体）出现在正文中即截断（标记只能整段单独输出）；
- * 4. 循环剥离开头的 [id] 与任意房间成员「名字：」前缀；
- * 5. 正文中间再次出现「其他成员名字：」视为脚本续写，截断其后内容。
- * 命中上述情形置 tainted。
- */
-export function sanitizePersonaOutput(
-  raw: string,
-  options: SanitizePersonaOptions,
-): SanitizePersonaResult {
-  let out = raw
-  let tainted = false
-
-  const cutAt = (re: RegExp): void => {
-    const idx = out.search(re)
-    if (idx >= 0) {
-      out = out.slice(0, idx)
-      tainted = true
-    }
-  }
-  cutAt(INTERNAL_CHANNEL_RE)
-  cutAt(PROMPT_ECHO_RE)
-
-  const variants = CHAIN_SILENCE_VARIANTS.map(escapeRegExp)
-  const markerRe = new RegExp(variants.join('|'))
-  const markerHit = markerRe.exec(out)
-  if (markerHit && markerHit.index > 0) {
-    out = out.slice(0, markerHit.index)
-    tainted = true
-  }
-
-  const names = [options.personaName, ...options.speakerNames]
-    .map((n) => n.trim())
-    .filter((n) => n.length > 0)
-    .filter((n, i, arr) => arr.indexOf(n) === i)
-  const nameUnion = names.length > 0 ? names.map(escapeRegExp).join('|') : null
-  // 句中说话人标签：前导空白 + 成员名 + 中英冒号（如「先别。 默默：好」）
-  const inlineSpeakerRe = nameUnion
-    ? new RegExp(`\\s+(?:${nameUnion})\\s*[：:]`, 'u')
-    : null
-
-  // 先剥尽开头的 [id] 与「名字：」前缀（可能多层），再判定句中是否还续着脚本
-  for (let i = 0; i < 6; i++) {
-    const before = out
-    out = out.replace(/^\s*\[[\w-]{1,64}\]\s*/u, () => {
-      tainted = true
-      return ''
-    })
-    if (nameUnion) {
-      out = out.replace(new RegExp(`^\\s*(?:${nameUnion})\\s*[：:]\\s*`, 'u'), () => {
-        tainted = true
-        return ''
-      })
-    }
-    if (out === before) break
-  }
-  // 剥完后整段只剩某个在席成员名（含只写了它的前几个字就停笔）：模型在抄
-  // 说话人标签、没有台词，不算发言
-  const bare = out.trim()
-  if (bare.length > 0 && names.some((n) => n.startsWith(bare))) {
-    out = ''
-    tainted = true
-  }
-  if (inlineSpeakerRe) {
-    const hit = inlineSpeakerRe.exec(out)
-    if (hit && hit.index > 0) {
-      out = out.slice(0, hit.index)
-      tainted = true
-    }
-  }
-
-  return { text: out.trim(), tainted }
-}
-
-/** 清洗后的文本是否具备上墙的实质内容（至少一个文字/数字/emoji，纯标点不算） */
-export function hasSpokenSubstance(text: string): boolean {
-  return SUBSTANCE_RE.test(text)
-}
-
-/**
- * 截掉正文里的工具围栏（含正在逐字拼出的围栏开头）。
- * 流式阶段若把工具块原文推上墙，终审剥离后正文会变短，违反"只增不减"。
- */
-function cutToolFence(text: string): string {
-  const full = /```[ \t]*zebby[-\u2010-\u2015\u2212\uFF0D]?tool/i
-  const at = text.search(full)
-  if (at >= 0) return text.slice(0, at)
-  const partial =
-    /```[ \t]*z?(?:e(?:b(?:b(?:y(?:[-\u2010-\u2015\u2212\uFF0D]?(?:t(?:o(?:o(?:l)?)?)?)?)?)?)?)?)?$/i
-  const match = partial.exec(text)
-  return match ? text.slice(0, match.index) : text
-}
-
 interface RunningUsage {
   tokensIn: number
   tokensOut: number
@@ -319,6 +146,22 @@ class StreamFrameError extends Error {
     super(errorKey)
     this.name = 'StreamFrameError'
   }
+}
+
+/** 原生 tools 兼容性缓存的键：换地址或换模型名后重新尝试声明 */
+function nativeToolsKey(config: ModelConfigRow): string {
+  return `${config.id}|${config.baseUrl}|${config.modelName}`
+}
+
+/**
+ * 端点是否在连接期直接拒绝了 tools 声明。
+ * 只认 400/422 加上游片段里提到 tools/function/schema：
+ * 404 多半是地址写错，去掉声明重发也只会再失败一次，不做降级。
+ */
+function isToolsUnsupportedError(err: unknown): boolean {
+  if (!(err instanceof GatewayError)) return false
+  if (err.status !== 400 && err.status !== 422) return false
+  return /tools?|functions?|schema|工具/i.test(`${err.message} ${err.upstreamDetail ?? ''}`)
 }
 
 /**
@@ -362,9 +205,11 @@ export class InvokeService {
   /** 进行中的自动接龙房间（每房至多一条链，AI 消息不再触发链，天然一轮即停） */
   private readonly activeChainRooms = new Set<string>()
   /** 真人插话打断讨论后待重开的房间：等上一轮循环退场再起新讨论，并沿用本次发言的配置权限 */
-  private readonly discussionRestart = new Map<string, { configAccess?: boolean }>()
+  private readonly discussionRestart = new Map<string, { configAccess?: boolean; turnId?: string }>()
   /** 正在生成并行批次总结帖的房间：同批只允许一个汇总在跑，失败不重试 */
   private readonly summaryRooms = new Set<string>()
+  /** 不认原生 tools 的模型（配置+地址+模型名）：命中后只发正文，靠文本围栏协议兜底 */
+  private readonly nativeToolsUnsupported = new Set<string>()
   /** 主持人 ask_user 后等待真人决策的 resolver：WS decision.submit 触发 resolve；null 表示被打断 */
   private readonly userDecisionResolvers = new Map<
     string,
@@ -777,7 +622,7 @@ export class InvokeService {
    */
   startDiscussion(
     room: RoomRow,
-    options: { configAccess?: boolean } = {},
+    options: { configAccess?: boolean; turnId?: string } = {},
   ): 'running' | 'degraded' | 'skipped' {
     const session = this.hub.manager.getOrCreate(room.id)
     if (!session || !session.isOpen()) return 'skipped'
@@ -852,7 +697,7 @@ export class InvokeService {
     room: RoomRow,
     targets: InvokeTarget[],
     isStopped: () => boolean,
-    options: { configAccess?: boolean } = {},
+    options: { configAccess?: boolean; turnId?: string } = {},
   ): Promise<void> {
     for (const target of targets) {
       if (isStopped()) return
@@ -862,6 +707,7 @@ export class InvokeService {
       const turn = await this.runTurn(room, target, {
         typing: true,
         configAccess: options.configAccess,
+        turnId: options.turnId,
       })
       if (turn.outcome === 'aborted') return
     }
@@ -871,13 +717,15 @@ export class InvokeService {
   private async runDiscussion(
     room: RoomRow,
     isStopped: () => boolean,
-    options: { configAccess?: boolean } = {},
+    options: { configAccess?: boolean; turnId?: string } = {},
   ): Promise<void> {
     const maxRounds = room.maxRounds ?? DISCUSSION_DEFAULT_ROUNDS
     const round = this.beginRound(room, Date.now(), this.eligibleTargets(room))
     const roundMessageIds: string[] = []
     const spoken = new Set<string>()
     let lastCallSig: string | null = null
+    /** 收场原因：落审计，用于排查“主持人点了名却没有后续”这类静默停摆 */
+    let endReason = 'round_limit'
     // 只有主持人一个人的房间不构成讨论：一轮即收，避免空转
     const others = this.eligibleTargets(room).filter(
       (t) => t.persona.id !== room.facilitatorPersonaId,
@@ -885,22 +733,38 @@ export class InvokeService {
     const effectiveMaxRounds = others.length === 0 ? 1 : maxRounds
 
     for (let i = 1; i <= effectiveMaxRounds; i += 1) {
-      if (isStopped()) break
+      if (isStopped()) {
+        endReason = 'stopped'
+        break
+      }
       const session = this.hub.manager.get(room.id)
-      if (!session || !session.isOpen()) break
-      if (this.precheck(room) !== null) break
+      if (!session || !session.isOpen()) {
+        endReason = 'session_closed'
+        break
+      }
+      if (this.precheck(room) !== null) {
+        endReason = 'budget'
+        break
+      }
 
       const facilitator = this.resolveSeatTarget(room, 'facilitator')
-      if (!facilitator) break
+      if (!facilitator) {
+        endReason = 'facilitator_unavailable'
+        break
+      }
 
       const lastRound = i >= effectiveMaxRounds
       const facTurn = await this.runTurn(room, facilitator, {
         typing: true,
         allowClose: lastRound,
         configAccess: options.configAccess,
+        turnId: options.turnId,
       })
       roundMessageIds.push(...facTurn.messageIds)
-      if (facTurn.outcome === 'aborted') break
+      if (facTurn.outcome === 'aborted') {
+        endReason = 'aborted'
+        break
+      }
       // 主持人 ask_user：暂停讨论等真人决策，决策落库后下一轮主持人能看到
       if (facTurn.askUser) {
         const sink = this.hub.sinkFor(room.id)
@@ -914,9 +778,13 @@ export class InvokeService {
         })
         const selected = await decision
         sink.emit('discussion.resumed', {})
-        if (selected === null) break // 被真人插话打断
-        // 真人决策已落库为消息，进入下一轮主持人回合
-        continue
+        if (selected === null) {
+          endReason = 'ask_user_cancelled'
+          break // 被真人插话打断
+        }
+        // 已作答：同一回合若还点了名，继续往下把这批人请出来，别把点名吞掉；
+        // 没有点名才进入下一轮主持人回合
+        if (facTurn.callOns.length === 0) continue
       }
       // 兜底：主持人把决策题写成正文却漏掉 ask_user 块，弹窗不会出现、讨论静默停摆。
       // 识别到面向真人的问句后补发一张只有自由输入框的决策卡，避免用户干等。
@@ -938,30 +806,60 @@ export class InvokeService {
           })
           const selected = await decision
           sink.emit('discussion.resumed', {})
-          if (selected === null) break // 被真人插话打断
+          if (selected === null) {
+            endReason = 'ask_user_cancelled'
+            break // 被真人插话打断
+          }
           continue
         }
       }
       // 静默/失败的回合直接收场；只输出职能块没有正文时仍按点名继续
-      if (facTurn.outcome !== 'spoken' && facTurn.callOns.length === 0) break
-      if (this.hasDraftDecision(room)) break
+      if (facTurn.outcome !== 'spoken' && facTurn.callOns.length === 0) {
+        endReason = 'no_content'
+        break
+      }
+      if (this.hasDraftDecision(room)) {
+        endReason = 'draft_decision'
+        break
+      }
 
-      // 主持人重复同一份点名（讨论无推进）视为停滞，直接收场，避免空转到轮次上限
-      if (facTurn.callOns.length > 0) {
-        const sig = facTurn.callOns.map((c) => c.persona.id).sort().join(',')
-        if (sig === lastCallSig) break
+      // 正文点名兜底：主持人把「由某某发言」写进正文却漏掉/写坏动作块，
+      // 以前会静默停摆；这里认出正文里的在席成员或席位别名后照样请人
+      const mentionTargets =
+        facTurn.callOns.length === 0 && facTurn.text.trim().length > 0
+          ? this.mentionedTargets(room, facTurn.text, facilitator.persona.id)
+          : []
+
+      // 同一份点名重复出现：只补请仍未发过言的人，全都说过才算讨论停滞
+      let callOns = facTurn.callOns
+      if (callOns.length > 0) {
+        const sig = callOns.map((c) => c.persona.id).sort().join(',')
+        if (sig === lastCallSig) {
+          callOns = callOns.filter((c) => !spoken.has(c.persona.id))
+          if (callOns.length === 0) {
+            endReason = 'stalled_repeat'
+            break
+          }
+        }
         lastCallSig = sig
       }
 
-      const deduped = facTurn.callOns.filter(
+      const deduped = callOns.filter(
         (c, idx, arr) =>
           c.persona.id !== facilitator.persona.id &&
           arr.findIndex((x) => x.persona.id === c.persona.id) === idx,
       )
-      // 主持人没点名：兜底请一位本轮还没说过的人，避免全场静默
+      // 主持人没点名：先按正文里提到的人兜底，再退到「本轮还没说过的人」
       const queue: Array<InvokeTarget & { task?: string }> =
-        deduped.length > 0 ? deduped : this.nextUnspoken(room, spoken, facilitator.persona.id)
-      if (queue.length === 0) break
+        deduped.length > 0
+          ? deduped
+          : mentionTargets.length > 0
+            ? mentionTargets
+            : this.nextUnspoken(room, spoken, facilitator.persona.id)
+      if (queue.length === 0) {
+        endReason = 'no_queue'
+        break
+      }
 
       // 形态即策略：一次点名多人按并行分工执行；debate 强制逐个，
       // auto 由主持人实际形态决定，split 强制批量
@@ -971,8 +869,14 @@ export class InvokeService {
       if (parallel) {
         const chunkSize = Math.max(1, settings.maxParallelCallOns ?? 3)
         for (let start = 0; start < queue.length; start += chunkSize) {
-          if (isStopped()) break
-          if (this.precheck(room) !== null) break
+          if (isStopped()) {
+            endReason = 'stopped'
+            break
+          }
+          if (this.precheck(room) !== null) {
+            endReason = 'budget'
+            break
+          }
           const chunk = queue.slice(start, start + chunkSize)
           // 同批固定同一触发时刻：worker 只看批次开始前的历史，互相不可见
           const batchTs = Date.now()
@@ -985,6 +889,7 @@ export class InvokeService {
                 triggerTs: batchTs,
                 callOnTask: target.task ?? null,
                 configAccess: options.configAccess,
+                turnId: options.turnId,
                 parallelPeers: chunk.length,
               }),
             })),
@@ -993,34 +898,68 @@ export class InvokeService {
             roundMessageIds.push(...item.turn.messageIds)
             spoken.add(item.target.persona.id)
           }
-          if (turns.some((item) => item.turn.outcome === 'aborted')) break
-          if (this.hasDraftDecision(room)) break
+          if (turns.some((item) => item.turn.outcome === 'aborted')) {
+            endReason = 'aborted'
+            break
+          }
+          if (this.hasDraftDecision(room)) {
+            endReason = 'draft_decision'
+            break
+          }
         }
       } else {
         for (const target of queue) {
-          if (isStopped()) break
-          if (this.precheck(room) !== null) break
+          if (isStopped()) {
+            endReason = 'stopped'
+            break
+          }
+          if (this.precheck(room) !== null) {
+            endReason = 'budget'
+            break
+          }
           const turn = await this.runTurn(room, target, {
             typing: true,
             allowClose: lastRound,
             callOnTask: target.task ?? null,
             configAccess: options.configAccess,
+            turnId: options.turnId,
           })
           roundMessageIds.push(...turn.messageIds)
           spoken.add(target.persona.id)
-          if (turn.outcome === 'aborted') break
-          if (this.hasDraftDecision(room)) break
+          if (turn.outcome === 'aborted') {
+            endReason = 'aborted'
+            break
+          }
+          if (this.hasDraftDecision(room)) {
+            endReason = 'draft_decision'
+            break
+          }
         }
       }
-      if (isStopped() || this.hasDraftDecision(room)) break
+      if (isStopped() || this.hasDraftDecision(room)) {
+        endReason = isStopped() ? 'stopped' : 'draft_decision'
+        break
+      }
       // 兜底点名已把最后一位请完：直接收场，不再多叫一次主持人
       if (
         deduped.length === 0 &&
         this.nextUnspoken(room, spoken, facilitator.persona.id).length === 0
       ) {
+        endReason = 'no_queue'
         break
       }
     }
+
+    this.repos.eventLogs.append({
+      roomId: room.id,
+      kind: 'discussion_ended',
+      payload: {
+        round,
+        reason: endReason,
+        spokenPersonaIds: [...spoken],
+        maxRounds: effectiveMaxRounds,
+      },
+    })
 
     // 整场收口后统一打标，供后续客观收尾判定复用
     void this.closeTagger?.tagRound(room, round, roundMessageIds).catch((err) => {
@@ -1045,15 +984,58 @@ export class InvokeService {
     for (const member of this.repos.roomMembers.listByRoom(room.id)) {
       if (member.memberKind !== 'persona' || !member.personaId) continue
       if (member.seatRole !== role) continue
-      const persona = this.repos.personas.get(member.personaId)
-      if (!persona || persona.archivedAt) return null
-      const config = persona.modelConfigId
-        ? this.repos.modelConfigs.get(persona.modelConfigId)
-        : null
-      if (!config || !config.enabled) return null
-      return { persona, config }
+      return this.targetForPersona(member.personaId)
     }
     return null
+  }
+
+  /** 分身是否可被请出发言：归档或模型停用视为不可用 */
+  private targetForPersona(personaId: string): InvokeTarget | null {
+    const persona = this.repos.personas.get(personaId)
+    if (!persona || persona.archivedAt) return null
+    const config = persona.modelConfigId
+      ? this.repos.modelConfigs.get(persona.modelConfigId)
+      : null
+    if (!config || !config.enabled) return null
+    return { persona, config }
+  }
+
+  /**
+   * 正文点名兜底：主持人把「请某某发言」写进正文却漏掉/写坏 zebby-fac 块时，
+   * 从带邀请语气的分句里认出在席成员显示名或席位职能别名（秘书/起草人），
+   * 补请对应的人，避免讨论无声收场。
+   */
+  private mentionedTargets(
+    room: RoomRow,
+    text: string,
+    facilitatorId: string,
+  ): InvokeTarget[] {
+    const clauses = text
+      .split(/[。！？\n；;]/)
+      .filter((clause) => /请|麻烦|交给|让|由|轮到|接下来|下面|先/.test(clause))
+    if (clauses.length === 0) return []
+    const seated = this.repos.roomMembers
+      .listByRoom(room.id)
+      .filter((m) => m.memberKind === 'persona' && m.personaId !== null)
+    const found: InvokeTarget[] = []
+    const push = (target: InvokeTarget | null) => {
+      if (!target || target.persona.id === facilitatorId) return
+      if (found.some((t) => t.persona.id === target.persona.id)) return
+      if (found.length < 3) found.push(target)
+    }
+    for (const clause of clauses) {
+      if (found.length >= 3) break
+      for (const member of seated) {
+        if (member.displayName && clause.includes(member.displayName)) {
+          push(this.targetForPersona(member.personaId!))
+        }
+      }
+      for (const [alias, role] of Object.entries(SEAT_ROLE_KEYWORDS)) {
+        if (role === 'facilitator' || alias === 'facilitator') continue
+        if (clause.includes(alias)) push(this.resolveSeatTarget(room, role))
+      }
+    }
+    return found
   }
 
   /** 是否已有在途决议（主持人收尾起草成功） */
@@ -1079,6 +1061,8 @@ export class InvokeService {
       parallelPeers?: number
       /** 管理员发言触发：本轮注入并按授权执行全局配置工具 */
       configAccess?: boolean
+      /** 触发本轮的真人消息 id：任务草案按轮去重，整场讨论共享同一轮 */
+      turnId?: string
     } = {},
   ): Promise<{
     outcome: RunOutcome
@@ -1135,7 +1119,7 @@ export class InvokeService {
       this.hub.sinkFor(room.id).emit('chain.typing', { personaId: null })
     }
 
-    const runState = this.newRunState(room, invokeId, messageIds)
+    const runState = this.newRunState(room, invokeId, messageIds, opts.turnId)
     runState.allowClose = opts.allowClose === true
     const outcome = await this.runOne(
       room,
@@ -1467,66 +1451,90 @@ export class InvokeService {
       return { tokensIn, tokensOut, cost, costEstimated: usage?.estimated ?? true }
     }
 
-    try {
-      for await (const ev of provider.streamChat(
-        {
-          model: target.config.modelName,
-          messages: chatMessages,
-          ...(nativeToolsActive && nativeTools ? { tools: nativeTools.definitions } : {}),
-        },
-        controller.signal,
-      )) {
-        if (ev.type === 'chunk') {
-          text += ev.text
-          if (freeMode) {
-            const robust = freeRobustText(text)
-            if (robust !== null) pushFreeDelta(robust, reasoning)
-          } else {
-            if (ev.text.trim().length > 0) ensureCreated()
-            if (createdEmitted && !silent) {
-              sink.emit('message.delta', { messageId, textDelta: ev.text })
+    // 端点不认原生 tools 的模型按「配置+地址+模型名」记住：降级成功后不再反复试错
+    const toolsKey = nativeToolsKey(target.config)
+    let withNativeTools = nativeToolsActive && !this.nativeToolsUnsupported.has(toolsKey)
+
+    for (let attempt = 0; ; attempt += 1) {
+      // 第一次按配置发 tools；命中降级后本轮与后续轮次都只发正文
+      const sendingTools = attempt === 0 && withNativeTools ? nativeTools : null
+      try {
+        for await (const ev of provider.streamChat(
+          {
+            model: target.config.modelName,
+            messages: chatMessages,
+            ...(sendingTools ? { tools: sendingTools.definitions } : {}),
+          },
+          controller.signal,
+        )) {
+          if (ev.type === 'chunk') {
+            text += ev.text
+            if (freeMode) {
+              const robust = freeRobustText(text)
+              if (robust !== null) pushFreeDelta(robust, reasoning)
+            } else {
+              if (ev.text.trim().length > 0) ensureCreated()
+              if (createdEmitted && !silent) {
+                sink.emit('message.delta', { messageId, textDelta: ev.text })
+              }
             }
+            const now = Date.now()
+            if (now - lastPersist >= PERSIST_INTERVAL_MS) {
+              this.persistPartial(messageId, text, reasoning)
+              lastPersist = now
+              checkStreamBudget(text)
+            }
+          } else if (ev.type === 'reasoning') {
+            reasoning += ev.text
+            if (!silent) sink.emit('message.reasoning', { messageId, textDelta: ev.text })
+            const now = Date.now()
+            if (now - lastPersist >= PERSIST_INTERVAL_MS) {
+              this.persistPartial(messageId, text, reasoning)
+              lastPersist = now
+            }
+          } else if (ev.type === 'usage') {
+            usage = { tokensIn: ev.tokensIn, tokensOut: ev.tokensOut, estimated: ev.estimated }
+          } else if (ev.type === 'tool-call') {
+            nativeCalls.push(ev.call)
+          } else if (ev.type === 'error') {
+            throw new StreamFrameError(ev.errorKey)
           }
-          const now = Date.now()
-          if (now - lastPersist >= PERSIST_INTERVAL_MS) {
-            this.persistPartial(messageId, text, reasoning)
-            lastPersist = now
-            checkStreamBudget(text)
-          }
-        } else if (ev.type === 'reasoning') {
-          reasoning += ev.text
-          if (!silent) sink.emit('message.reasoning', { messageId, textDelta: ev.text })
-          const now = Date.now()
-          if (now - lastPersist >= PERSIST_INTERVAL_MS) {
-            this.persistPartial(messageId, text, reasoning)
-            lastPersist = now
-          }
-        } else if (ev.type === 'usage') {
-          usage = { tokensIn: ev.tokensIn, tokensOut: ev.tokensOut, estimated: ev.estimated }
-        } else if (ev.type === 'tool-call') {
-          nativeCalls.push(ev.call)
-        } else if (ev.type === 'error') {
-          throw new StreamFrameError(ev.errorKey)
         }
-      }
-    } catch (err) {
-      if (controller.signal.aborted) {
-        if (text.trim().length > 0 || reasoning.trim().length > 0) ensureCreated()
-        this.markAborted(room.id, messageId, text, reasoning, budgetAbortBilling())
-        if (budgetHitReason) {
-          this.reportBudgetHit(room.id, readBudget(this.repos, room), budgetHitReason, 'stream')
+        // 降级重试的请求跑完了，说明该模型确实不认 tools，后续不再声明
+        if (attempt > 0) this.nativeToolsUnsupported.add(toolsKey)
+        break
+      } catch (err) {
+        if (controller.signal.aborted) {
+          if (text.trim().length > 0 || reasoning.trim().length > 0) ensureCreated()
+          this.markAborted(room.id, messageId, text, reasoning, budgetAbortBilling())
+          if (budgetHitReason) {
+            this.reportBudgetHit(room.id, readBudget(this.repos, room), budgetHitReason, 'stream')
+          }
+          return 'aborted'
         }
-        return 'aborted'
-      }
-      const key =
-        err instanceof StreamFrameError
-          ? err.errorKey
-          : err instanceof GatewayError
+        // 端点直接拒绝 tools、且本轮还没有任何产出：去掉声明原地重发一次，
+        // 由文本围栏协议兜底，不让"不支持 tool_calls"直接毁掉整轮发言
+        if (
+          attempt === 0 &&
+          sendingTools !== null &&
+          text.length === 0 &&
+          reasoning.length === 0 &&
+          nativeCalls.length === 0 &&
+          isToolsUnsupportedError(err)
+        ) {
+          withNativeTools = false
+          continue
+        }
+        const key =
+          err instanceof StreamFrameError
             ? err.errorKey
-            : 'model.upstream_error'
-      if (text.trim().length > 0 || reasoning.trim().length > 0) ensureCreated()
-      this.markFailed(room.id, messageId, key, text, reasoning)
-      return 'failed'
+            : err instanceof GatewayError
+              ? err.errorKey
+              : 'model.upstream_error'
+        if (text.trim().length > 0 || reasoning.trim().length > 0) ensureCreated()
+        this.markFailed(room.id, messageId, key, text, reasoning)
+        return 'failed'
+      }
     }
 
     // 部分适配器在中止时静默结束生成器，这里统一按中止收口
@@ -2186,126 +2194,4 @@ export class InvokeService {
     this.repos.messages.finish(messageId, { status: 'failed' })
     this.hub.sinkFor(roomId).emit('message.failed', { messageId, errorKey })
   }
-}
-
-/**
- * 剥除模型复读的发言前缀：历史行形如「[消息ID] 名字：正文」（会议轨）或
- * 「名字：正文」（自由轨），弱模型常把同一前缀抄进自己的输出。
- * - 方括号内限字母/数字/下划线/短横的短 token，避免误删「[需求】…」这类正文；
- * - 名字前缀只匹配该分身自己的名字（正则转义），不替别人的引文动刀；
- * - 两类前缀各只剥离开头一处。
- */
-export function stripRepeatedSpeakerPrefix(raw: string, personaName: string): string {
-  let out = raw.replace(/^\s*\[[\w-]{1,64}\]\s*/u, '')
-  const trimmedName = personaName.trim()
-  if (trimmedName) {
-    const escaped = trimmedName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    out = out.replace(new RegExp(`^\\s*${escaped}\\s*[：:]\\s*`, 'u'), '')
-  }
-  return out
-}
-
-/** 一个都没执行的工具块 → 一句可见说明；没有失败原因时返回 null 保持静默 */
-function describeUnexecutedToolBlocks(ext: ToolBlockExtraction): string | null {
-  const reasons: string[] = []
-  if (ext.invalid > 0) reasons.push(`${ext.invalid} 个请求的参数或 JSON 不合规`)
-  if (ext.stray > 0) reasons.push(`${ext.stray} 个请求块没有放在正文结尾`)
-  if (ext.dropped > 0) reasons.push(`${ext.dropped} 个请求超过单轮上限`)
-  if (ext.truncated > 0) reasons.push('1 个请求被单次输出上限截断')
-  if (reasons.length === 0) return null
-  return `（这次的工具调用没有被受理：${reasons.join('，')}，所以没有执行。请让我拆成更小的步骤重试。）`
-}
-
-/** 从消息载荷取纯正文（text/quote），坏载荷返回空串 */
-function payloadPlainText(payloadJson: string): string {
-  try {
-    const payload: unknown = JSON.parse(payloadJson)
-    if (payload && typeof payload === 'object' && 'text' in payload) {
-      const value = (payload as { text: unknown }).text
-      return typeof value === 'string' ? value : ''
-    }
-  } catch {
-    // 落库载荷始终合法，坏数据按空串
-  }
-  return ''
-}
-
-/** 工具记录消息载荷；calls 为当前全量快照，artifacts 为本轮新增产物 */
-function toolPayloadJson(
-  round: number,
-  invokeId: string,
-  parentMessageId: string,
-  calls: ToolCallRecord[],
-  artifacts?: ArtifactRef[],
-): string {
-  return JSON.stringify({
-    type: 'tool',
-    round,
-    invokeId,
-    parentMessageId,
-    calls,
-    ...(artifacts && artifacts.length > 0 ? { artifacts } : {}),
-  })
-}
-
-/** 思考过程为空时不写 reasoning 字段，保持载荷简洁 */
-function buildPayloadJson(text: string, reasoning: string): string {
-  return JSON.stringify({
-    type: 'text',
-    text,
-    ...(reasoning.length > 0 ? { reasoning } : {}),
-  })
-}
-
-/**
- * 提取消息载荷正文用于引用摘录（仅 text/quote 有正文）。
- * 摘录一律由服务端重取，模型给的 excerpt 只当占位，不回显。
- */
-function payloadExcerpt(payloadJson: string): string {
-  try {
-    const payload: unknown = JSON.parse(payloadJson)
-    if (payload && typeof payload === 'object' && 'text' in payload) {
-      return String((payload as { text: unknown }).text ?? '').slice(0, EXCERPT_MAX)
-    }
-  } catch {
-    // 落库载荷始终合法，坏数据按空摘录
-  }
-  return ''
-}
-
-/**
- * 解析正文【末尾】唯一一个引用代码块（语言标签 zebby-refs）。
- * 模型常见偏差（连字符替换为 en/em dash 等 Unicode 短横）予以容忍。
- * - 无引用块：返回 null，正文原样保留；
- * - 有引用块但内容损坏（JSON 非法/无有效条目）：仍剥离围栏，避免裸 JSON 泄到终态消息；
- * - 正常：返回剥离后的正文与候选引用。
- */
-function parseTrailingRefBlock(
-  raw: string,
-): { text: string; items: Array<{ messageId: string }> } | null {
-  const trimmed = raw.trimEnd()
-  const match =
-    /```zebby[-\u2010-\u2015\u2212\uFF0D]?refs[ \t]*\r?\n([\s\S]*?)```[ \t]*$/.exec(trimmed)
-  if (!match) return null
-  const text = trimmed.slice(0, match.index)
-  let data: unknown
-  try {
-    data = JSON.parse(match[1]!)
-  } catch {
-    return { text, items: [] }
-  }
-  if (!Array.isArray(data)) return { text, items: [] }
-  const items: Array<{ messageId: string }> = []
-  for (const entry of data) {
-    if (
-      entry &&
-      typeof entry === 'object' &&
-      'messageId' in entry &&
-      typeof (entry as { messageId: unknown }).messageId === 'string' &&
-      (entry as { messageId: string }).messageId.length > 0
-    ) {
-      items.push({ messageId: (entry as { messageId: string }).messageId })
-    }
-  }
-  return { text, items }
 }

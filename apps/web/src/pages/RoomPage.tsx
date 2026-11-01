@@ -905,19 +905,6 @@ export function RoomPage() {
     }
   }
 
-  // 原生 function calling 开关：端点/模型不支持 tool_calls 时关闭，退回文本围栏
-  async function handleNativeToolsEnabledChange() {
-    if (!roomId || !room) return
-    try {
-      const detail = await api.patchRoom(roomId, {
-        settings: { nativeToolsEnabled: room.settings.nativeToolsEnabled === false },
-      })
-      setRoom(detail.room)
-    } catch (err) {
-      flashError(err instanceof ApiError ? err.messageKey : 'error.generic')
-    }
-  }
-
   // 工具额度：单条发言最多几轮、每轮最多几个调用；缺省值由服务端补齐
   async function handleToolLimitChange(patch: { maxRounds?: number; calls?: number }) {
     if (!roomId || !room) return
@@ -2106,6 +2093,11 @@ export function RoomPage() {
                 selfMemberId={selfMemberId}
                 kickBusyId={kickBusy && kickTarget ? kickTarget.id : null}
                 onKick={setKickTarget}
+                inviteCandidates={isVisitor ? undefined : inviteCandidates}
+                inviteBusyId={inviteBusyId}
+                inviteError={inviteError}
+                isClosed={isClosed}
+                onInvite={(personaId) => void invitePersona(personaId)}
               />
             ),
             comments: <CommentPanel comments={comments} />,
@@ -2186,8 +2178,6 @@ export function RoomPage() {
                   onToggleAutoRetrieval={() => void handleAutoRetrievalChange()}
                   toolsEnabled={room.settings.toolsEnabled !== false}
                   onToggleTools={() => void handleToolsEnabledChange()}
-                  nativeToolsEnabled={room.settings.nativeToolsEnabled !== false}
-                  onToggleNativeTools={() => void handleNativeToolsEnabledChange()}
                   toolMaxRounds={room.settings.toolMaxRounds ?? 4}
                   toolCallsPerRound={room.settings.toolCallsPerRound ?? 3}
                   onToolLimitChange={(patch) => void handleToolLimitChange(patch)}
@@ -2200,10 +2190,6 @@ export function RoomPage() {
                   onPickWorkspace={() => void handlePickWorkspace()}
                   onBindWorkspace={(path) => void bindWorkspace(path)}
                   onUnbindWorkspace={() => void handleUnbindWorkspace()}
-                  inviteCandidates={inviteCandidates}
-                  inviteBusyId={inviteBusyId}
-                  inviteError={inviteError}
-                  onInvite={(personaId) => void invitePersona(personaId)}
                 />
               ) : undefined,
             }}

@@ -571,11 +571,34 @@ describe('工具调用多轮链路', () => {
     expect((nativeCaptured[1] ?? '').match(/我查一下。/g) ?? []).toHaveLength(1)
   }, 10000)
 
-  test('关闭原生工具调用：请求体不带 tools，文本围栏照常执行', async () => {
-    const h = await setup(['让我查一下。' + TOOL_BLOCK, '查到了，Zebby 是一个多模型讨论室。'])
-    h.repos.rooms.patch(h.roomId, {
-      settingsJson: JSON.stringify({ nativeToolsEnabled: false }),
-    })
+  test('端点拒绝 tools：自动去掉声明重试一次，文本围栏照常执行且后续轮次不再声明', async () => {
+    const nativeCaptured: string[] = []
+    const incompatibleFetch = (): FetchLike => {
+      let calls = 0
+      return (_input, init) => {
+        nativeCaptured.push(String(init?.body ?? ''))
+        calls += 1
+        if (calls === 1) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({ error: { message: 'tools is not supported by this model' } }),
+              { status: 400, headers: { 'content-type': 'application/json' } },
+            ),
+          )
+        }
+        const content =
+          calls === 2 ? '让我查一下。' + TOOL_BLOCK : '查到了，Zebby 是一个多模型讨论室。'
+        const body =
+          `data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n` +
+          `data: ${JSON.stringify({ usage: { prompt_tokens: 10, completion_tokens: 4 } })}\n\n` +
+          'data: [DONE]\n\n'
+        return Promise.resolve(
+          new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+        )
+      }
+    }
+
+    const h = await setup([], {}, 'meeting', incompatibleFetch())
     await postHuman(h.app, h.roomId, h.personaId)
 
     const timeline = await waitFor<TimelineMessage[]>(async () => {
@@ -588,8 +611,11 @@ describe('工具调用多轮链路', () => {
 
     expect(h.executor.executeCalls).toBe(1)
     expect(timeline.map((m) => m.type)).toEqual(['text', 'text', 'tool', 'text'])
-    // 降级后不回退到原生声明，仍按文本围栏协议完成闭环
-    expect(h.captured[0]).not.toContain('"tools"')
-    expect(h.captured[1]).toContain('外部工具结果')
+    // 第一次带 tools 被 400 拒绝，第二次去掉声明重发；续答轮记住该模型不兼容
+    expect(nativeCaptured).toHaveLength(3)
+    expect(nativeCaptured[0]).toContain('"tools"')
+    expect(nativeCaptured[1]).not.toContain('"tools"')
+    expect(nativeCaptured[2]).not.toContain('"tools"')
+    expect(nativeCaptured[2]).toContain('外部工具结果')
   }, 10000)
 })

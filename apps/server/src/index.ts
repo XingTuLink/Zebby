@@ -175,8 +175,8 @@ async function main() {
   const roomFilesDir = join(dataDir, 'files')
   // 实时枢纽：房间会话注册表 + WS 频道（eventId/事件窗/扇出）
   const hub = new RoomHub(repos)
-  // 定时任务草案只驻留内存：确认后才写任务表，取消后立即移除
-  const taskProposals = new TaskProposalStore()
+  // 定时任务草案落库但确认前不写任务表：重启后弹窗仍在，取消只改状态
+  const taskProposals = new TaskProposalStore(repos)
   hub.setTaskProposals(taskProposals)
   // 发言边界秘书：进出事件合并后由书记席模型出模板播报（无事件/自由模式不调模型）
   const announcer = new BoundaryAnnouncer(repos, cipher, hub)
@@ -199,7 +199,7 @@ async function main() {
     // 配置提案只登记不生效：把审批卡实时推给房间
     hub.sinkFor(room.id).emit('config.proposed', { proposal })
   }, (room, draft, messageId, turnId) => {
-    // 任务草案只登记不落库：把确认弹窗实时推给房间
+    // 任务草案只登记不执行：把确认弹窗实时推给房间
     // 同一轮人工发言里多个分身都提议时，只保留第一条（或已处理过的轮次不再弹）
     const proposal = taskProposals.add(draft, messageId, turnId)
     if (proposal) hub.sinkFor(room.id).emit('task.proposed', { proposal })

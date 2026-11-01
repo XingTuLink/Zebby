@@ -2005,7 +2005,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
       if (!task) throw new ResponseError(404, 'task_not_found', 'task.notFound')
     }
 
-    store.remove(proposal.id)
+    store.resolve(proposal.id, 'confirmed', actor.id)
     if (task) manager?.sink(room.id).emit('task:changed', { task: toTaskDto(task) })
     manager?.sink(room.id).emit('task.resolved', {
       proposalId: proposal.id,
@@ -2014,7 +2014,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     return c.json({ proposalId: proposal.id, status: 'confirmed' as const })
   })
 
-  /** 取消任务提案：只从内存移除，不产生任何任务记录 */
+  /** 取消任务提案：只置为已取消，不产生任何任务记录 */
   app.post('/api/rooms/:id/task-proposals/:proposalId/cancel', (c) => {
     const room = requireRoom(c.req.param('id'))
     const store = requireTaskProposal(room, c)
@@ -2022,7 +2022,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     if (!proposal || proposal.roomId !== room.id) {
       throw new ResponseError(404, 'not_found', 'error.notFound')
     }
-    store.remove(proposal.id)
+    store.resolve(proposal.id, 'cancelled')
     manager?.sink(room.id).emit('task.resolved', {
       proposalId: proposal.id,
       status: 'cancelled',
@@ -3450,7 +3450,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
         } else {
           // 会议模式＝自主讨论：主持人开场并逐轮点名，发言完自动回到主持人；
           // 主持人席位空缺/归档/模型停用时降级为按座次轮流发言，不会静默吞掉真人发言
-          invoker.startDiscussion(room, { configAccess })
+          invoker.startDiscussion(room, { configAccess, turnId: row.id })
         }
       }
       return c.json(toMessageDto(row), 201)

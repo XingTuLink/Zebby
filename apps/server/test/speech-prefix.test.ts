@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { stripRepeatedSpeakerPrefix } from '../src/speech/invoke.js'
+import { stripRepeatedSpeakerPrefix } from '../src/speech/output.js'
 
 describe('stripRepeatedSpeakerPrefix · 模型复读前缀清洗', () => {
   test('剥除会议轨复读的 [消息ID] 自己名字： 前缀', () => {

@@ -1,8 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Cpu, MessagesSquare, Search, Terminal, UserPlus, Wrench } from 'lucide-react'
+import { MessagesSquare, Search, Terminal, Wrench } from 'lucide-react'
 import type { Persona, RoomShellSettings } from '@zebby/shared'
-import { Avatar } from '../../components/Avatar.js'
 import { DirectoryPicker } from '../../components/DirectoryPicker.js'
 import { cn } from '../../components/ui.js'
 import { isTauriRuntime } from '../../lib/tauri.js'
@@ -34,9 +33,6 @@ export interface RoomConfigPanelProps {
   /** 外部工具总开关与单条发言额度 */
   toolsEnabled: boolean
   onToggleTools: () => void
-  /** 原生 function calling 开关：关闭后退回文本围栏协议 */
-  nativeToolsEnabled: boolean
-  onToggleNativeTools: () => void
   toolMaxRounds: number
   toolCallsPerRound: number
   onToolLimitChange: (patch: { maxRounds?: number; calls?: number }) => void
@@ -50,14 +46,9 @@ export interface RoomConfigPanelProps {
   onPickWorkspace: () => void
   onBindWorkspace: (path: string) => void
   onUnbindWorkspace: () => void
-  /** 尚未入席的分身 */
-  inviteCandidates: Persona[]
-  inviteBusyId: string | null
-  inviteError: string | null
-  onInvite: (personaId: string) => void
 }
 
-/** 右栏「这桌配置」：把应答方式、资料检索、外部工具与邀请入席收在一处 */
+/** 右栏「这桌配置」：把应答方式、资料检索与外部工具收在一处 */
 export function RoomConfigPanel({
   isMeetingRoom,
   isClosed,
@@ -76,8 +67,6 @@ export function RoomConfigPanel({
   onToggleAutoRetrieval,
   toolsEnabled,
   onToggleTools,
-  nativeToolsEnabled,
-  onToggleNativeTools,
   toolMaxRounds,
   toolCallsPerRound,
   onToolLimitChange,
@@ -90,10 +79,6 @@ export function RoomConfigPanel({
   onPickWorkspace,
   onBindWorkspace,
   onUnbindWorkspace,
-  inviteCandidates,
-  inviteBusyId,
-  inviteError,
-  onInvite,
 }: RoomConfigPanelProps) {
   const { t } = useTranslation()
   const [roundsDraft, setRoundsDraft] = useState(String(toolMaxRounds))
@@ -311,16 +296,6 @@ export function RoomConfigPanel({
                 />
               </label>
             </div>
-            <div className="mt-2 border-t border-line pt-2">
-              <SwitchRow
-                icon={<Cpu size={15} strokeWidth={1.5} />}
-                label={t('rooms.nativeToolsEnabled')}
-                hint={t('rooms.nativeToolsEnabledHint')}
-                active={nativeToolsEnabled}
-                disabled={isClosed}
-                onToggle={onToggleNativeTools}
-              />
-            </div>
           </>
         ) : null}
       </section>
@@ -374,44 +349,6 @@ export function RoomConfigPanel({
             <p className="text-[11px] leading-snug text-tertiary">{t('rooms.shellWarning')}</p>
           </div>
         ) : null}
-      </section>
-
-      <section className="rounded-card border border-line p-2.5">
-        <div className="flex items-center gap-1.5">
-          <UserPlus size={15} strokeWidth={1.5} className="text-tertiary" />
-          <p className="text-[12px] font-medium text-primary">{t('rooms.configPersonas')}</p>
-        </div>
-        <p className="mt-0.5 text-[11px] text-tertiary">{t('rooms.configPersonasHint')}</p>
-        {inviteError ? (
-          <p className="mt-1.5 rounded-tag bg-danger-soft px-2 py-1 text-[11px] text-danger">
-            {inviteError}
-          </p>
-        ) : null}
-        {inviteCandidates.length === 0 ? (
-          <p className="py-3 text-center text-[11px] text-tertiary">{t('rooms.configPersonasEmpty')}</p>
-        ) : (
-          <div className="mt-2 flex flex-col gap-1">
-            {inviteCandidates.map((persona) => (
-              <div
-                key={persona.id}
-                className="flex items-center gap-2 rounded-tag border border-line px-2 py-1.5"
-              >
-                <Avatar avatarRef={persona.avatarRef} size={22} className="rounded-full" />
-                <span className="min-w-0 flex-1 truncate text-[12px]">{persona.name}</span>
-                <button
-                  type="button"
-                  disabled={isClosed || inviteBusyId !== null}
-                  onClick={() => onInvite(persona.id)}
-                  className="flex-none rounded-button border border-line px-2 py-0.5 text-[11px] text-secondary transition-colors hover:border-accent hover:text-accent disabled:opacity-50"
-                >
-                  {inviteBusyId === persona.id
-                    ? t('rooms.configPersonaInviting')
-                    : t('rooms.configPersonaInvite')}
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
       </section>
 
       <DirectoryPicker

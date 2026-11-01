@@ -44,20 +44,72 @@ const chartNumber = z.number().finite()
 /** 位置类字段：ECharts 允许数字或百分比/关键字字符串 */
 const chartPosition = z.union([chartNumber, chartString])
 
-const chartTitleSchema = z
-  .object({
-    text: chartString.optional(),
-    subtext: chartString.optional(),
-    left: chartPosition.optional(),
-    top: chartPosition.optional(),
-  })
-  .strict()
+/** 只认普通对象，数组/null 等原样交给 schema 判断 */
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** 数据点归一化：{value} 这类简写还原为值本身；{name,value} 交给 schema 保留 */
+function normalizeDatum(datum: unknown): unknown {
+  if (!isPlainObject(datum) || !('value' in datum)) return datum
+  if ('name' in datum) return datum
+  return datum.value
+}
+
+/** 轴归一化：轴数据里的 {value} 简写统一还原，其余字段交给 schema（未知键会被丢弃） */
+function normalizeAxis(axis: unknown): unknown {
+  if (!isPlainObject(axis) || !Array.isArray(axis.data)) return axis
+  return { ...axis, data: axis.data.map(normalizeDatum) }
+}
+
+/**
+ * 宽松归一化：模型输出常带 ECharts 的"习惯写法"（legend.data、tooltip 对象等）。
+ * 前端是从解析结果重建 option 的，这些字段本来就不会透传给 ECharts，
+ * 因此丢弃/降级比整块报错更划算；颜色、位置关键字、类型与数据量仍由 schema 严格把关。
+ */
+export function normalizeChartSpec(input: unknown): unknown {
+  if (!isPlainObject(input)) return input
+  const next: Record<string, unknown> = { ...input }
+
+  // legend.data：图例项自动取自 series.name，模型多写一份反而可能对不上
+  if (isPlainObject(next.legend) && 'data' in next.legend) {
+    const legend = { ...next.legend }
+    delete legend.data
+    next.legend = legend
+  }
+  // tooltip：只支持开关；对象写法降级为 true，trigger 由前端按图表类型决定
+  if (isPlainObject(next.tooltip)) next.tooltip = true
+  // color：单个颜色字符串按一元色板处理
+  if (typeof next.color === 'string') next.color = [next.color]
+
+  for (const key of ['xAxis', 'yAxis'] as const) {
+    const axis = next[key]
+    if (isPlainObject(axis)) next[key] = normalizeAxis(axis)
+    else if (Array.isArray(axis)) next[key] = axis.map(normalizeAxis)
+  }
+
+  if (Array.isArray(next.series)) {
+    next.series = next.series.map((series) =>
+      isPlainObject(series) && Array.isArray(series.data)
+        ? { ...series, data: series.data.map(normalizeDatum) }
+        : series,
+    )
+  }
+  return next
+}
+
+const chartTitleSchema = z.object({
+  text: chartString.optional(),
+  subtext: chartString.optional(),
+  left: chartPosition.optional(),
+  top: chartPosition.optional(),
+})
 
 const chartDatumSchema = z.union([
   chartNumber,
   chartString,
   z.null(),
-  z.object({ name: chartString, value: chartNumber }).strict(),
+  z.object({ name: chartString, value: chartNumber }),
 ])
 
 const chartAxisSchema = z
@@ -75,11 +127,9 @@ const chartAxisSchema = z
         rotate: chartNumber.optional(),
         color: chartColorSchema.optional(),
       })
-      .strict()
       .optional(),
-    splitLine: z.object({ show: z.boolean().optional() }).strict().optional(),
+    splitLine: z.object({ show: z.boolean().optional() }).optional(),
   })
-  .strict()
 
 const chartSeriesSchema = z
   .object({
@@ -98,7 +148,6 @@ const chartSeriesSchema = z
     center: z.array(chartPosition).max(2).optional(),
     itemStyle: z
       .object({ color: chartColorSchema.optional(), borderRadius: chartNumber.optional() })
-      .strict()
       .optional(),
     label: z
       .object({
@@ -109,11 +158,9 @@ const chartSeriesSchema = z
         color: chartColorSchema.optional(),
         fontSize: chartNumber.optional(),
       })
-      .strict()
       .optional(),
-    lineStyle: z.object({ width: chartNumber.optional() }).strict().optional(),
+    lineStyle: z.object({ width: chartNumber.optional() }).optional(),
   })
-  .strict()
 
 const chartLegendSchema = z
   .object({
@@ -124,23 +171,20 @@ const chartLegendSchema = z
     top: chartPosition.optional(),
     bottom: chartPosition.optional(),
   })
-  .strict()
 
-const chartGridSchema = z
-  .object({
-    left: chartPosition.optional(),
-    right: chartPosition.optional(),
-    top: chartPosition.optional(),
-    bottom: chartPosition.optional(),
-    containLabel: z.boolean().optional(),
-  })
-  .strict()
+const chartGridSchema = z.object({
+  left: chartPosition.optional(),
+  right: chartPosition.optional(),
+  top: chartPosition.optional(),
+  bottom: chartPosition.optional(),
+  containLabel: z.boolean().optional(),
+})
 
 /**
- * 顶层只允许这些键；tooltip 只接受布尔值（不接受 formatter 函数/模板）。
+ * 只校验已知字段；未知键在归一化/解析时被丢弃，不会透传给 ECharts。
  * 轴既可直接给对象，也可给长度 ≤2 的数组（双轴）。
  */
-export const chartSpecSchema = z
+const chartSpecObjectSchema = z
   .object({
     title: chartTitleSchema.optional(),
     xAxis: z.union([chartAxisSchema, z.array(chartAxisSchema).max(2)]).optional(),
@@ -151,7 +195,6 @@ export const chartSpecSchema = z
     grid: chartGridSchema.optional(),
     color: z.array(chartColorSchema).max(CHART_COLORS_MAX).optional(),
   })
-  .strict()
   .superRefine((value, ctx) => {
     const points = value.series.reduce((sum, series) => sum + series.data.length, 0)
     if (points > CHART_POINTS_MAX) {
@@ -162,6 +205,9 @@ export const chartSpecSchema = z
       })
     }
   })
+
+/** 入口先做宽松归一化，再按白名单校验；常见 ECharts 习惯字段不再导致整块回退 */
+export const chartSpecSchema = z.preprocess(normalizeChartSpec, chartSpecObjectSchema)
 export type ChartSpec = z.infer<typeof chartSpecSchema>
 
 export type ChartSpecParseResult =

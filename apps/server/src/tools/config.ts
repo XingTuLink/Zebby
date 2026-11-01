@@ -123,12 +123,17 @@ export function configApply(
   }
   try {
     const preview = previewConfigProposal(repos, room.workspaceId, action, payload, room.id)
+    const inputJson = JSON.stringify(preview.args)
+    // 同房同动作同参数的重复提议（多个分身各自发起）只保留第一张审批卡
+    if (repos.configProposals.findPendingBySignature(room.id, action, inputJson)) {
+      return builtinError('同样的配置变更已有一条待审批的提案，请等待管理员处理，不要重复提交')
+    }
     const row = repos.configProposals.create({
       roomId: room.id,
       messageId,
       personaId,
       action,
-      inputJson: JSON.stringify(preview.args),
+      inputJson,
       beforeJson: JSON.stringify(preview.before),
       changesJson: JSON.stringify(preview.changes),
     })
