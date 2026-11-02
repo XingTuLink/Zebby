@@ -138,12 +138,27 @@ export function Composer({
   const typingSent = useRef(false)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  /** 两行时的初始高度：随内容增高，最高到它的三倍 */
+  const baseHeightRef = useRef<number | null>(null)
   /** 语音录制：开始时申请麦克风，停止时把整段音频交给上层上传 */
   const [recording, setRecording] = useState(false)
   const [seconds, setSeconds] = useState(0)
   const recorderRef = useRef<MediaRecorder | null>(null)
   const chunksRef = useRef<Blob[]>([])
   const tickRef = useRef<ReturnType<typeof setInterval> | null>(null)
+
+  /** 输入框随正文增高：最高到两行高度的三倍，再多就在框内滚动 */
+  useEffect(() => {
+    const el = textareaRef.current
+    if (!el) return
+    if (baseHeightRef.current === null && el.offsetHeight > 0) {
+      baseHeightRef.current = el.offsetHeight
+    }
+    const maxHeight = (baseHeightRef.current ?? el.offsetHeight) * 3
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(el.scrollHeight, maxHeight)}px`
+    el.style.overflowY = el.scrollHeight > maxHeight ? 'auto' : 'hidden'
+  }, [draft])
 
   /** 录音计时：让用户看到秒数在走，确认没坏 */
   useEffect(() => {
@@ -537,8 +552,8 @@ export function Composer({
               )}
             </div>
           ) : null}
-          {/* 一整条胶囊：图标、输入框、发送都在这条里，不再各占一个方块 */}
-          <div className="flex items-center gap-1 rounded-[22px] border border-line bg-surface py-1.5 pl-2 pr-1.5 transition-colors duration-[180ms] focus-within:border-accent/60">
+          {/* 一整条胶囊：图标、输入框、发送都在这条里，不再各占一个方块；输入变高时工具贴底 */}
+          <div className="flex items-end gap-1 rounded-[22px] border border-line bg-surface py-1.5 pl-2 pr-1.5 transition-colors duration-[180ms] focus-within:border-accent/60">
             {/* 左侧工具聚成一簇：跟输入框垂直居中，间距一致，不再各占一个方块 */}
             <div className="flex shrink-0 items-center gap-0.5">
             {canAttach && !isClosed ? (

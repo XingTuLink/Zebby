@@ -35,6 +35,7 @@ import {
   type ConfigProposalDto,
   type SystemSettingKey,
 } from '@zebby/shared'
+import { bindDefaultSkillsToPersona } from './default-skills.js'
 
 /** 可由分身提议修改的系统配置键（端口改动需重启，不开放给模型） */
 const AI_SYSTEM_KEYS = [
@@ -701,6 +702,7 @@ const ACTIONS: Readonly<Record<string, ConfigActionDef>> = {
           personality: args.personality ?? '',
           defaultSeatRole: args.defaultSeatRole ?? null,
         })
+        bindDefaultSkillsToPersona(repos, row.id)
         return { name: row.name, model: modelName(repos, row.modelConfigId), seat: row.defaultSeatRole }
       } catch (err) {
         if (err instanceof UniqueViolationError) throw new ConfigActionError('分身名已存在')

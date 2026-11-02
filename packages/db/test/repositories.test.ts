@@ -1104,6 +1104,7 @@ describe('SystemSettingRepository', () => {
       'session.accountTtlDays': 30,
       'room.defaults': { budgetTokens: null, budgetCost: null, maxRounds: null },
       'server.port': 45321,
+      'skills.defaultsSeeded': false,
     })
   })
 })

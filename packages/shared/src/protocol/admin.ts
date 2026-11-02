@@ -155,3 +155,13 @@ export const systemSettingsPatchRequestSchema = z
   })
   .strict()
 export type SystemSettingsPatchRequest = z.infer<typeof systemSettingsPatchRequestSchema>
+
+/**
+ * 恢复出厂设置：必须显式提交确认词，避免误触。
+ * 清空后回到首次启动状态（无账号、无房间、无文件）。
+ */
+export const adminFactoryResetRequestSchema = z.object({ confirm: z.literal('RESET') }).strict()
+export type AdminFactoryResetRequest = z.infer<typeof adminFactoryResetRequestSchema>
+
+export const adminFactoryResetResponseSchema = z.object({ ok: z.literal(true) })
+export type AdminFactoryResetResponse = z.infer<typeof adminFactoryResetResponseSchema>

@@ -32,7 +32,7 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![save_export, pick_directory])
+        .invoke_handler(tauri::generate_handler![save_export, pick_directory, reveal_in_explorer])
         .setup(|app| {
             let handle = app.handle().clone();
             let data_dir = resolve_data_dir(app)?;
@@ -136,11 +136,12 @@ pub fn run() {
         });
 }
 
-/// 系统托盘：打开主窗口 / 退出
+/// 系统托盘：打开主窗口 / 重启 / 退出
 fn build_tray(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let open = MenuItem::with_id(app, "open", "打开 Zebby", true, None::<&str>)?;
+    let restart = MenuItem::with_id(app, "restart", "重启应用", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &quit])?;
+    let menu = Menu::with_items(app, &[&open, &restart, &quit])?;
 
     use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
 
@@ -155,6 +156,7 @@ fn build_tray(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                     let _ = window.set_focus();
                 }
             }
+            "restart" => restart_app(app),
             "quit" => app.exit(0),
             _ => {}
         })
@@ -189,6 +191,15 @@ fn kill_sidecar(app: &tauri::AppHandle) {
             }
         }
     }
+}
+
+/// 托盘「重启应用」：先回收 sidecar，再释放单实例锁，最后让 Tauri 重新拉起自身。
+/// 托盘事件跑在主线程，`restart()` 会跳过 `RunEvent::Exit`，所以 sidecar 必须在这里手动关掉；
+/// 单实例锁也要提前销毁，否则新进程会把自己当成重复实例直接退出。
+fn restart_app(app: &tauri::AppHandle) {
+    kill_sidecar(app);
+    tauri_plugin_single_instance::destroy(app);
+    app.restart();
 }
 
 /// 轮询 runtime-port，直到服务端监听成功；超时回退到默认 45321
@@ -348,4 +359,56 @@ async fn pick_directory(app: tauri::AppHandle) -> Result<Option<String>, String>
     };
     let path = picked.into_path().map_err(|e| e.to_string())?;
     Ok(Some(path.display().to_string()))
+}
+
+/// 桌面端「在文件资源管理器中显示」：打开系统文件管理器并选中目标。
+///
+/// Windows 用 `explorer /select,<path>` 打开父目录并选中该项，文件与文件夹都适用；
+/// 只做唤起，不做任何写操作，因此不额外限制路径。
+#[tauri::command]
+fn reveal_in_explorer(path: String) -> Result<(), String> {
+    let target = PathBuf::from(path);
+    if !target.exists() {
+        return Err("路径不存在".to_string());
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::process::Command;
+        // WebView 传来的路径可能混用 / 与 \，统一成 Windows 分隔符再交给 explorer
+        let normalized = target.to_string_lossy().replace('/', "\\");
+        Command::new("explorer.exe")
+            .arg(format!("/select,{normalized}"))
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        use std::process::Command;
+        Command::new("open")
+            .arg("-R")
+            .arg(&target)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        use std::process::Command;
+        let dir = if target.is_dir() {
+            target.clone()
+        } else {
+            target
+                .parent()
+                .map(Path::to_path_buf)
+                .ok_or("无法获取父目录")?
+        };
+        Command::new("xdg-open")
+            .arg(dir)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+
+    Ok(())
 }

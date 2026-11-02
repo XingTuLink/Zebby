@@ -8,7 +8,14 @@ import { isTauriRuntime } from '../lib/tauri.js'
 export const COMPANY_URL = 'https://zsoftym.com/'
 
 /** 开发方署名标记（未登录页与登录后侧栏底部共用） */
-export function CompanyMark({ className }: { className?: string }) {
+export function CompanyMark({
+  className,
+  showUrl = false,
+}: {
+  className?: string
+  /** 隐私说明等场景需要同时展示官网域名 */
+  showUrl?: boolean
+}) {
   const { t } = useTranslation()
   const cls = cn(
     'inline-flex cursor-pointer items-center gap-1 border-0 bg-transparent p-0 text-[11px] text-tertiary transition-colors hover:text-accent',
@@ -17,6 +24,7 @@ export function CompanyMark({ className }: { className?: string }) {
   const label = (
     <>
       {t('app.company')}
+      {showUrl ? <span className="text-tertiary"> · zsoftym.com</span> : null}
       <ExternalLink size={11} strokeWidth={1.6} />
     </>
   )

@@ -67,8 +67,14 @@ describe('房间文件资源管理器 API', () => {
 
     const tree = await app.request('/api/rooms/room-1/files', { headers: { cookie } })
     expect(tree.status).toBe(200)
-    const list = (await tree.json()) as { entries: { type: string }[]; mode: string }
+    const list = (await tree.json()) as {
+      entries: { type: string }[]
+      mode: string
+      rootPath?: string
+    }
     expect(list.mode).toBe('managed')
+    // 账号会话下发绝对根路径，供桌面端「在文件资源管理器中显示」
+    expect(list.rootPath).toBe(join(filesDir, 'room-1'))
     // 工作区初始化会创建产物目录；初始状态没有任何文件
     expect(list.entries.filter((entry) => entry.type === 'file')).toEqual([])
 
@@ -162,8 +168,14 @@ describe('房间文件资源管理器 API', () => {
       headers: { cookie: visitorCookie },
     })
     expect(visitorTree.status).toBe(200)
-    const payload = (await visitorTree.json()) as { rootLabel: string; entries: { path: string }[] }
+    const payload = (await visitorTree.json()) as {
+      rootLabel: string
+      rootPath?: string
+      entries: { path: string }[]
+    }
     expect(payload.rootLabel).toBe('')
+    // 访客不暴露宿主绝对路径
+    expect(payload.rootPath).toBeUndefined()
     expect(payload.entries.some((entry) => entry.path === 'two-pages.html')).toBe(true)
 
     const visitorCreate = await app.request('/api/rooms/room-1/files/create', {

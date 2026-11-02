@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { CheckCircle2, Info } from 'lucide-react'
+import { CheckCircle2, Info, RotateCcw, ShieldCheck } from 'lucide-react'
 
 import { useTranslation } from 'react-i18next'
 import type { SystemSettingsPatchRequest, SystemSettingsSnapshot } from '@zebby/shared'
 import { api } from '../../lib/api.js'
-import { Button, Card, Field, Input, Spinner, Toggle } from '../../components/ui.js'
+import { Button, Card, Field, Input, Modal, Spinner, Toggle } from '../../components/ui.js'
+import { CompanyMark } from '../../components/CompanyMark.js'
 import { errKey } from './common.js'
 
 /** 可空数值上限：空串 = null（不限） */
@@ -166,12 +167,28 @@ export function AdminSettingsPage() {
   const [state, setState] = useState<FormState | null>(null)
   const [formError, setFormError] = useState<string | null>(null)
   const [saved, setSaved] = useState(false)
+  /** 恢复出厂设置：二次确认必须手输 RESET，防止误点 */
+  const [resetOpen, setResetOpen] = useState(false)
+  const [resetInput, setResetInput] = useState('')
+  const [resetError, setResetError] = useState<string | null>(null)
 
   useEffect(() => {
     if (settingsQuery.data) setState(formFromSnapshot(settingsQuery.data))
   }, [settingsQuery.data])
 
   const saveMutation = useMutation({ mutationFn: api.putAdminSettings })
+  const resetMutation = useMutation({ mutationFn: api.factoryReset })
+
+  async function handleFactoryReset() {
+    setResetError(null)
+    try {
+      await resetMutation.mutateAsync()
+      // 账号与会话都已被清空：刷新后由 auth 状态把界面带到首次启动向导
+      window.location.reload()
+    } catch (e) {
+      setResetError(tt(errKey(e)))
+    }
+  }
 
   async function handleSave() {
     if (!state) return
@@ -348,6 +365,83 @@ export function AdminSettingsPage() {
           </span>
         ) : null}
       </div>
+
+      <Card className="flex flex-col gap-2">
+        <div className="flex items-center gap-1.5 text-[14px] font-medium">
+          <ShieldCheck size={15} strokeWidth={1.6} className="text-accent" />
+          {t('admin.privacyTitle')}
+        </div>
+        <p className="text-xs leading-relaxed text-secondary">{t('admin.privacyBody')}</p>
+        <p className="text-xs leading-relaxed text-secondary">{t('admin.privacyNetwork')}</p>
+        <div className="flex flex-wrap items-center gap-2 text-xs text-tertiary">
+          <span>{t('admin.privacyOpenSource')}</span>
+          <CompanyMark showUrl />
+        </div>
+      </Card>
+
+      <Card className="flex flex-col gap-3">
+        <div>
+          <div className="text-[14px] font-medium text-danger">{t('admin.factoryResetTitle')}</div>
+          <div className="mt-0.5 text-xs text-tertiary">{t('admin.factoryResetHint')}</div>
+        </div>
+        <div>
+          <Button
+            variant="danger"
+            onClick={() => {
+              setResetInput('')
+              setResetError(null)
+              setResetOpen(true)
+            }}
+          >
+            <RotateCcw size={14} strokeWidth={1.6} />
+            {t('admin.factoryResetAction')}
+          </Button>
+        </div>
+      </Card>
+
+      <Modal
+        open={resetOpen}
+        title={t('admin.factoryResetTitle')}
+        onClose={() => {
+          if (!resetMutation.isPending) setResetOpen(false)
+        }}
+        footer={
+          <>
+            <Button
+              variant="secondary"
+              onClick={() => setResetOpen(false)}
+              disabled={resetMutation.isPending}
+            >
+              {t('common.cancel')}
+            </Button>
+            <Button
+              variant="danger"
+              onClick={() => void handleFactoryReset()}
+              disabled={resetInput !== 'RESET' || resetMutation.isPending}
+            >
+              {resetMutation.isPending
+                ? t('admin.factoryResetWorking')
+                : t('admin.factoryResetSubmit')}
+            </Button>
+          </>
+        }
+      >
+        <div className="flex flex-col gap-3">
+          <p className="text-sm leading-relaxed text-secondary">{t('admin.factoryResetHint')}</p>
+          <Field
+            label={t('admin.factoryResetConfirmLabel')}
+            hint={t('admin.factoryResetConfirmHint')}
+          >
+            <Input
+              value={resetInput}
+              placeholder="RESET"
+              autoFocus
+              onChange={(e) => setResetInput(e.target.value)}
+            />
+          </Field>
+          {resetError ? <p className="text-sm text-danger">{resetError}</p> : null}
+        </div>
+      </Modal>
     </div>
   )
 }

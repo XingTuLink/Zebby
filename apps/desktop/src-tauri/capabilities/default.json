@@ -9,6 +9,7 @@
     "core:default",
     "shell:allow-open",
     "allow-save-export",
-    "allow-pick-directory"
+    "allow-pick-directory",
+    "allow-reveal-in-explorer"
   ]
 }

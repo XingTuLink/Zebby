@@ -405,11 +405,24 @@ const MIME_BY_EXT: Record<string, string> = {
   jpeg: 'image/jpeg',
   gif: 'image/gif',
   webp: 'image/webp',
+  bmp: 'image/bmp',
+  ico: 'image/x-icon',
+  avif: 'image/avif',
   pdf: 'application/pdf',
   zip: 'application/zip',
+  // 预览器支持的类型都要有正确 MIME，否则音视频元素会因 octet-stream 拒绝播放
   mp3: 'audio/mpeg',
   wav: 'audio/wav',
+  oga: 'audio/ogg',
+  ogg: 'application/ogg',
+  m4a: 'audio/mp4',
+  aac: 'audio/aac',
+  flac: 'audio/flac',
   mp4: 'video/mp4',
+  m4v: 'video/x-m4v',
+  mov: 'video/quicktime',
+  webm: 'video/webm',
+  ogv: 'video/ogg',
 }
 
 export function mimeOfFileName(name: string): string {

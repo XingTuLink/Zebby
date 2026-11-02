@@ -605,7 +605,7 @@ export const enUS: TranslationDict = {
     workspaceTabDocs: 'Docs',
     workspaceTabFiles: 'Files',
     filesHint:
-      'Maps this table\u2019s workspace directory: create, rename, copy/paste, drag to move and delete; click a text file to edit and save it in place',
+      'Maps this table\u2019s workspace directory: create, rename, copy/paste, drag to move and delete; double-click a file to preview it, or use the context menu to edit text files in place',
     filesRootManaged: 'Table workspace',
     filesNewFile: 'New file',
     filesNewFolder: 'New folder',
@@ -632,6 +632,12 @@ export const enUS: TranslationDict = {
     filesOpFailed: 'File operation failed',
     filesExists: 'A file or folder with that name already exists',
     filesDownloadFailed: 'Download failed, please try again',
+    filesReveal: 'Reveal in File Explorer',
+    filesRevealFailed: 'Could not open the file explorer; please try again',
+    filesPreviewTitle: 'Preview "{{name}}"',
+    filesPreviewUnsupported: 'Preview is not supported for this file type; download it to open it locally',
+    filesPreviewTooLarge: 'File exceeds 1 MB; download it to view it locally',
+    filesPreviewFailed: 'Preview failed to load, please try again',
     filesExpand: 'Expand',
     filesCollapse: 'Collapse',
     workspaceHint:
@@ -830,6 +836,20 @@ export const enUS: TranslationDict = {
     settingsDefaultsInvalid: 'Default limits must be positive numbers, or empty for no limit',
     settingsSave: 'Save settings',
     settingsSaved: 'Saved',
+    factoryResetTitle: 'Factory reset',
+    factoryResetHint:
+      'Erase accounts, rooms, messages, documents, workspace files, skills and model configs, then return to the first-run wizard. This cannot be undone.',
+    factoryResetAction: 'Factory reset',
+    factoryResetConfirmLabel: 'Confirmation word',
+    factoryResetConfirmHint: 'Type RESET (case-sensitive) to enable the confirm button',
+    factoryResetSubmit: 'Erase everything',
+    factoryResetWorking: 'Erasing…',
+    privacyTitle: 'Privacy',
+    privacyBody:
+      'Zebby is a local-first workspace: accounts, rooms, messages, documents and workspace files stay in the local data directory and are never uploaded to the developer\u2019s servers. Only when you configure models, embeddings or MCP tools in a room does related content go to the third-party service you chose; that service\u2019s privacy policy applies.',
+    privacyNetwork:
+      'The app collects no usage analytics or telemetry. LAN invite links expose the service port to peers on the same network, so use them only on trusted networks; files visible to guests still follow workspace permissions.',
+    privacyOpenSource: 'The project will be open sourced; the full notice lives in PRIVACY.md at the repository root.',
   },
   config: {
     proposalTitle: 'A persona wants to change settings',

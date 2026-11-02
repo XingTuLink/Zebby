@@ -130,6 +130,7 @@ import {
   VIDEO_MAX_BYTES,
 } from './assets.js'
 import { DEFAULT_WORKSPACE_ID } from './domain.js'
+import { bindDefaultSkillsToPersona } from './domain/default-skills.js'
 import { beginRequest, endRequest } from './logging.js'
 import { ResponseError, errorEnvelope, mapConstraint, readJson } from './http.js'
 import {
@@ -236,6 +237,8 @@ export interface AppDeps {
   manager?: RoomSessionManager
   /** WS 枢纽提供时，移出席位可即时收线对应连接 */
   kickConnections?: (roomId: string, memberId: string) => void
+  /** 恢复出厂设置：清库、清文件并重新播种默认数据；缺失时后台接口返回 503 */
+  factoryReset?: () => Promise<void> | void
   /** 发言主链路服务；缺失时 invoke 路由返回 503 */
   invoker?: InvokeService
   /** 会议压缩服务；缺失时摘要触发返回 503 */
@@ -332,7 +335,7 @@ function describeProposalOutcome(
   return `【审批结果】管理员已确认配置变更（${action}），变更已生效${summary ? `：${summary}` : ''}。`
 }
 
-export function createApp({ repos, cipher, avatarsDir, manager, kickConnections, invoker, summarizer, drafter, refiner, aiWriter, mcp, roomFilesDir, skillsDir, embedding, vectorIndexer, serverPort, applyTls, getServerPort, getHttpsPort, taskProposals, taskRunner }: AppDeps): AppType {
+export function createApp({ repos, cipher, avatarsDir, manager, kickConnections, invoker, summarizer, drafter, refiner, aiWriter, mcp, roomFilesDir, skillsDir, embedding, vectorIndexer, serverPort, applyTls, getServerPort, getHttpsPort, taskProposals, taskRunner, factoryReset }: AppDeps): AppType {
   const personalityRefiner = refiner ?? new PersonalityRefiner(repos, cipher)
   const aiWriterService = aiWriter ?? new AiWriteService(repos, cipher)
   /** 工作区文档落盘根目录：默认与头像同级的 data/files */
@@ -501,6 +504,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
       if (manager) manager.closeRoom(roomId)
     },
     kickConnections,
+    factoryReset,
   })
 
   app.get('/api/health', (c) =>
@@ -954,7 +958,10 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     }
     assertSeatRoleFree(parsed.data.defaultSeatRole)
     try {
-      return c.json(toPersonaDto(repos.personas.create({ workspaceId: DEFAULT_WORKSPACE_ID, ...parsed.data })), 201)
+      const row = repos.personas.create({ workspaceId: DEFAULT_WORKSPACE_ID, ...parsed.data })
+      // 新分身默认带上系统预置技能；用户之后仍可自行增删
+      bindDefaultSkillsToPersona(repos, row.id)
+      return c.json(toPersonaDto(row), 201)
     } catch (err) {
       throw mapConstraint(err)
     }
@@ -997,13 +1004,14 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
         let name = spec.name
         for (let i = 2; activeNames.has(name.toLowerCase()); i += 1) name = `${spec.name} ${i}`
         activeNames.add(name.toLowerCase())
-        repos.personas.create({
+        const row = repos.personas.create({
           workspaceId: DEFAULT_WORKSPACE_ID,
           modelConfigId: preferred.id,
           name,
           personality: spec.personality,
           defaultSeatRole: spec.role,
         })
+        bindDefaultSkillsToPersona(repos, row.id)
       }
     }
     const crew = crewSpecs
@@ -2912,7 +2920,12 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     const room = requireRoom(c.req.param('id'))
     const workspace = requireRoomWorkspace(room)
     const tree = listWorkspaceTree(workspace)
-    if (c.get('session')?.kind !== 'account') tree.rootLabel = ''
+    if (c.get('session')?.kind === 'account') {
+      // 桌面端「在文件资源管理器中显示」需要绝对路径；访客不下发
+      tree.rootPath = workspace.root
+    } else {
+      tree.rootLabel = ''
+    }
     return c.json(explorerTreeResponseSchema.parse(tree))
   })
 

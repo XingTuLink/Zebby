@@ -3,7 +3,7 @@
  * Bun 单进程：Hono HTTP 面 + 静态托管 web/dist。
  */
 
-import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { serveStatic } from 'hono/bun'
@@ -17,6 +17,7 @@ import {
   ensureDefaults,
   ensureOrgBootstrap,
 } from './domain.js'
+import { seedDefaultSkills } from './domain/default-skills.js'
 import { ensureDocChunkIndex } from './domain/doc-index.js'
 import { TaskScheduler } from './domain/scheduler.js'
 import { TaskRunService } from './domain/task-run.js'
@@ -152,6 +153,8 @@ async function main() {
   ensureAuthBootstrap(repos)
   // 幂等补齐内置角色（admin / member）
   ensureOrgBootstrap(repos)
+  // 只在首次启动播种默认技能；用户删掉后不再回填
+  seedDefaultSkills(repos)
 
   // 重启恢复：进程已死，残留的 streaming 消息一律复位为 aborted
   const resetMessages = repos.messages.resetStreamingOnBoot()
@@ -257,6 +260,50 @@ async function main() {
   /** 当前生效的局域网 HTTPS 端口；/api/network 据此生成分享链接 */
   let currentHttpsPort: number | null = null
 
+  /**
+   * 恢复出厂设置：先收线所有房间，再清空业务表与工作区文件，最后按启动流程重新播种。
+   * 保留 data/config（主密钥与证书）和数据库迁移记录，因此服务无需重启即可回到首次启动状态。
+   */
+  const factoryReset = async () => {
+    for (const workspace of repos.workspaces.list()) {
+      for (const room of repos.rooms.listByWorkspace(workspace.id)) {
+        hub.manager.closeRoom(room.id)
+      }
+    }
+    // 关外键后按表清空：不必逐一推导级联顺序，也不会被残留引用挡住
+    const tables = [
+      'workspaces', 'user_profiles', 'room_tasks', 'room_task_runs', 'task_proposals',
+      'room_docs', 'doc_chunks', 'users', 'sessions', 'invite_links',
+      'persona_tags', 'tag_votes', 'persona_signal_totals', 'reactions',
+      'skills', 'persona_skills', 'file_assets', 'board_items', 'summary_versions',
+      'decisions', 'decision_objections', 'cost_records', 'event_logs',
+      'config_proposals', 'messages', 'message_refs', 'rooms', 'room_members',
+      'departments', 'roles', 'user_roles', 'system_settings', 'model_configs',
+      'personas', 'room_write_proposals', 'embedding_configs', 'doc_chunk_vectors',
+      'mcp_servers', 'mcp_tools', 'persona_mcp_tools', 'room_evidences',
+    ]
+    opened.raw.exec('PRAGMA foreign_keys=OFF')
+    try {
+      opened.raw.exec('BEGIN')
+      for (const table of tables) opened.raw.exec(`DELETE FROM "${table}"`)
+      opened.raw.exec('COMMIT')
+    } catch (err) {
+      opened.raw.exec('ROLLBACK')
+      throw err
+    } finally {
+      opened.raw.exec('PRAGMA foreign_keys=ON')
+    }
+    rmSync(join(dataDir, 'files'), { recursive: true, force: true })
+    rmSync(join(dataDir, 'skills'), { recursive: true, force: true })
+    mkdirSync(join(dataDir, 'files', 'avatars'), { recursive: true })
+    // 与启动时同一套引导：默认工作区、本地资料、无密码管理员、内置角色与默认技能
+    ensureDefaults(repos)
+    ensureAuthBootstrap(repos)
+    ensureOrgBootstrap(repos)
+    seedDefaultSkills(repos)
+    console.log('[zebby-server] 已恢复出厂设置，回到首次启动状态')
+  }
+
   const app = createApp({
     repos,
     cipher,
@@ -271,6 +318,7 @@ async function main() {
     skillsDir: join(dataDir, 'skills'),
     manager: hub.manager,
     kickConnections: (roomId, memberId) => hub.kickMember(roomId, memberId),
+    factoryReset,
     invoker,
     summarizer,
     drafter,

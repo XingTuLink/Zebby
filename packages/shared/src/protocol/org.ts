@@ -84,6 +84,8 @@ export const systemSettingKeySchema = z.enum([
   'session.accountTtlDays',
   'room.defaults',
   'server.port',
+  /** 默认技能是否已播种：只写一次，防止用户删掉后重启又被塞回来 */
+  'skills.defaultsSeeded',
 ])
 export type SystemSettingKey = z.infer<typeof systemSettingKeySchema>
 
@@ -109,6 +111,7 @@ export const systemSettingValueSchemas = {
   'session.accountTtlDays': z.number().int().min(1).max(365),
   'room.defaults': roomDefaultsSchema,
   'server.port': z.number().int().min(1).max(65_535),
+  'skills.defaultsSeeded': z.boolean(),
 } satisfies Record<SystemSettingKey, z.ZodTypeAny>
 
 export type SystemSettingValue<K extends SystemSettingKey> = z.infer<
@@ -122,4 +125,5 @@ export const SYSTEM_SETTING_DEFAULTS = {
   'session.accountTtlDays': 30,
   'room.defaults': { budgetTokens: null, budgetCost: null, maxRounds: null },
   'server.port': DEFAULT_SERVER_PORT,
+  'skills.defaultsSeeded': false,
 } satisfies { [K in SystemSettingKey]: z.infer<(typeof systemSettingValueSchemas)[K]> }

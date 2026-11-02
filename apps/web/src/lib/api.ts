@@ -429,6 +429,12 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(patch),
     }),
+  /** 恢复出厂设置：清空全部数据并回到首次启动状态（需管理员，且提交确认词） */
+  factoryReset: () =>
+    request<{ ok: boolean }>('/api/admin/factory-reset', {
+      method: 'POST',
+      body: JSON.stringify({ confirm: 'RESET' }),
+    }),
 
   listRooms: () => request<RoomList>('/api/rooms'),
   createRoom: (input: RoomCreate) =>

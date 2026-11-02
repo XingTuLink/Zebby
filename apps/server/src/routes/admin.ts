@@ -6,6 +6,7 @@ import {
   adminAccountCreateRequestSchema,
   adminAccountListResponseSchema,
   adminAccountPatchRequestSchema,
+  adminFactoryResetRequestSchema,
   adminPasswordResetRequestSchema,
   adminRoomListResponseSchema,
   departmentCreateRequestSchema,
@@ -43,6 +44,8 @@ export interface AdminRoomDeps {
   closeRoom?: (roomId: string) => void
   /** 断开某席位连接 */
   kickConnections?: (roomId: string, memberId: string) => void
+  /** 恢复出厂设置：清库、清文件并重新播种默认数据；测试环境可省略 */
+  factoryReset?: () => Promise<void> | void
 }
 
 /**
@@ -363,6 +366,22 @@ export function registerAdminRoutes(
       }
     }
     return c.json(systemSettingsResponseSchema.parse({ settings: repos.systemSettings.snapshot() }))
+  })
+
+  /* ------------------------------ 恢复出厂设置 ------------------------------ */
+
+  guard('admin.settings', '/api/admin/factory-reset')
+
+  app.post('/api/admin/factory-reset', async (c) => {
+    const parsed = adminFactoryResetRequestSchema.safeParse(await readJson(c))
+    if (!parsed.success) {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
+    }
+    if (!roomDeps.factoryReset) {
+      return errorEnvelope(c, 503, 'unavailable', 'error.generic')
+    }
+    await roomDeps.factoryReset()
+    return c.json({ ok: true as const })
   })
 }
 

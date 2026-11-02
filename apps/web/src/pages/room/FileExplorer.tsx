@@ -16,8 +16,14 @@ import {
   Trash2,
 } from 'lucide-react'
 import CodeMirror from '@uiw/react-codemirror'
-import { EXPLORER_MAX_ENTRIES, type ExplorerEntry, type ExplorerTreeResponse } from '@zebby/shared'
+import {
+  EXPLORER_MAX_ENTRIES,
+  EXPLORER_TEXT_MAX_BYTES,
+  type ExplorerEntry,
+  type ExplorerTreeResponse,
+} from '@zebby/shared'
 import { extensionsForFile, extOf } from '../../components/richtext/code-lang.js'
+import { Markdown } from '../../components/Markdown.js'
 import { ApiError, api } from '../../lib/api.js'
 import { downloadUrl } from '../../lib/download.js'
 import { isTauriRuntime } from '../../lib/tauri.js'
@@ -34,6 +40,24 @@ const TEXT_EXTS = new Set([
 ])
 const TEXT_MAX_BYTES = 1024 * 1024
 const ROW_INDENT = 12
+
+/** 双击预览支持的常规格式：图片、音视频、PDF 与文本；其余显示「不支持」 */
+const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'avif', 'svg'])
+const VIDEO_EXTS = new Set(['mp4', 'webm', 'ogv', 'ogg', 'm4v', 'mov'])
+const AUDIO_EXTS = new Set(['mp3', 'wav', 'ogg', 'oga', 'm4a', 'aac', 'flac'])
+
+type PreviewKind = 'image' | 'video' | 'audio' | 'pdf' | 'markdown' | 'text'
+
+function previewKindOf(name: string): PreviewKind | null {
+  const ext = extOf(name)
+  if (IMAGE_EXTS.has(ext)) return 'image'
+  if (VIDEO_EXTS.has(ext)) return 'video'
+  if (AUDIO_EXTS.has(ext)) return 'audio'
+  if (ext === 'pdf') return 'pdf'
+  if (ext === 'md' || ext === 'markdown') return 'markdown'
+  if (isTextName(name)) return 'text'
+  return null
+}
 
 function isTextName(name: string): boolean {
   return TEXT_EXTS.has(extOf(name))
@@ -93,6 +117,10 @@ export function FileExplorer({ roomId, canEdit }: FileExplorerProps) {
   const [editor, setEditor] = useState<EditorState | null>(null)
   const [editorText, setEditorText] = useState('')
   const [saving, setSaving] = useState(false)
+  /** 双击预览：文本类需要先取回正文，其余走 inline 地址 */
+  const [preview, setPreview] = useState<{ entry: ExplorerEntry; kind: PreviewKind | null } | null>(null)
+  const [previewText, setPreviewText] = useState<string | null>(null)
+  const [previewError, setPreviewError] = useState<string | null>(null)
   const renameInputRef = useRef<HTMLInputElement>(null)
   const createInputRef = useRef<HTMLInputElement>(null)
 
@@ -191,10 +219,6 @@ export function FileExplorer({ roomId, canEdit }: FileExplorerProps) {
 
   const openEditor = async (entry: ExplorerEntry) => {
     if (!canEdit) return
-    if (!isTextName(entry.name)) {
-      await download(entry.path)
-      return
-    }
     if ((entry.size ?? 0) > TEXT_MAX_BYTES) {
       setError(t('rooms.filesTooLarge'))
       return
@@ -206,6 +230,41 @@ export function FileExplorer({ roomId, canEdit }: FileExplorerProps) {
       setEditorText(file.text)
     } catch (err) {
       setError(describeError(err))
+    }
+  }
+
+  /** 双击文件：常规格式就地预览，不支持的只提示；下载仍走右键菜单 */
+  const openPreview = async (entry: ExplorerEntry) => {
+    const kind = previewKindOf(entry.name)
+    setPreview({ entry, kind })
+    setPreviewText(null)
+    setPreviewError(null)
+    if (!kind) return
+    if (kind !== 'text' && kind !== 'markdown') return
+    if ((entry.size ?? 0) > EXPLORER_TEXT_MAX_BYTES) {
+      setPreviewError(t('rooms.filesPreviewTooLarge'))
+      return
+    }
+    try {
+      // 下载接口本身不要求账号，访客也能预览文本
+      const res = await fetch(api.roomFileDownloadUrl(roomId, entry.path, true))
+      if (!res.ok) throw new Error(`preview failed: ${res.status}`)
+      setPreviewText(await res.text())
+    } catch {
+      setPreviewError(t('rooms.filesPreviewFailed'))
+    }
+  }
+
+  /** 桌面端在系统文件资源管理器中选中该文件/目录；web 端不显示该入口 */
+  const revealInExplorer = async (entry: ExplorerEntry) => {
+    const root = tree?.rootPath
+    if (!root) return
+    try {
+      const { invoke } = await import('@tauri-apps/api/core')
+      await invoke('reveal_in_explorer', { path: `${root}/${entry.path}` })
+    } catch (err) {
+      console.error('[files] reveal failed', err)
+      setError(t('rooms.filesRevealFailed'))
     }
   }
 
@@ -439,7 +498,7 @@ export function FileExplorer({ roomId, canEdit }: FileExplorerProps) {
                 void moveTo(from, entry.path)
               }}
               onClick={() => setSelected(entry.path)}
-              onDoubleClick={() => (isDir ? toggleDir(entry.path) : void openEditor(entry))}
+              onDoubleClick={() => (isDir ? toggleDir(entry.path) : void openPreview(entry))}
               onContextMenu={(event) => {
                 if (!canEdit) return
                 event.preventDefault()
@@ -616,6 +675,17 @@ export function FileExplorer({ roomId, canEdit }: FileExplorerProps) {
                   {t('rooms.filesDownload')}
                 </MenuItem>
               ) : null}
+              {isTauriRuntime() && tree?.rootPath ? (
+                <MenuItem
+                  onClick={() => {
+                    void revealInExplorer(currentMenuEntry)
+                    setMenu(null)
+                  }}
+                  icon={<FolderOpen size={13} strokeWidth={1.5} />}
+                >
+                  {t('rooms.filesReveal')}
+                </MenuItem>
+              ) : null}
               <MenuItem
                 onClick={() => {
                   void remove(currentMenuEntry)
@@ -692,6 +762,57 @@ export function FileExplorer({ roomId, canEdit }: FileExplorerProps) {
               </Button>
             </div>
           </div>
+        </Modal>
+      ) : null}
+
+      {preview ? (
+        <Modal
+          open
+          wide
+          title={t('rooms.filesPreviewTitle', { name: baseName(preview.entry.path) })}
+          onClose={() => setPreview(null)}
+        >
+          {preview.kind === null ? (
+            <p className="py-8 text-center text-xs text-tertiary">
+              {t('rooms.filesPreviewUnsupported')}
+            </p>
+          ) : previewError ? (
+            <p className="py-8 text-center text-xs text-tertiary">{previewError}</p>
+          ) : preview.kind === 'image' ? (
+            <img
+              src={api.roomFileDownloadUrl(roomId, preview.entry.path, true)}
+              alt={preview.entry.name}
+              className="mx-auto max-h-[70vh] max-w-full object-contain"
+            />
+          ) : preview.kind === 'video' ? (
+            <video
+              src={api.roomFileDownloadUrl(roomId, preview.entry.path, true)}
+              controls
+              className="mx-auto max-h-[70vh] max-w-full rounded-card bg-black"
+            />
+          ) : preview.kind === 'audio' ? (
+            <audio
+              src={api.roomFileDownloadUrl(roomId, preview.entry.path, true)}
+              controls
+              className="w-full"
+            />
+          ) : preview.kind === 'pdf' ? (
+            <iframe
+              src={api.roomFileDownloadUrl(roomId, preview.entry.path, true)}
+              title={preview.entry.name}
+              className="h-[70vh] w-full rounded-card border border-line bg-white"
+            />
+          ) : previewText === null ? (
+            <p className="py-8 text-center text-xs text-tertiary">{t('common.loading')}</p>
+          ) : preview.kind === 'markdown' ? (
+            <div className="max-h-[70vh] overflow-y-auto pr-1">
+              <Markdown text={previewText} />
+            </div>
+          ) : (
+            <pre className="max-h-[70vh] overflow-auto whitespace-pre-wrap break-words font-mono text-xs leading-5 text-content">
+              {previewText}
+            </pre>
+          )}
         </Modal>
       ) : null}
     </div>

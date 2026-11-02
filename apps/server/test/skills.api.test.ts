@@ -14,6 +14,7 @@ import {
 } from '../src/domain.js'
 import { SESSION_TTL_MS, hashSessionToken, newSessionToken } from '../src/auth/session.js'
 import { sessionCookieHeader } from './helpers/auth.js'
+import { DEFAULT_SKILLS, seedDefaultSkills } from '../src/domain/default-skills.js'
 
 let opened: OpenedDatabase | null = null
 let dbPath = ''
@@ -545,5 +546,58 @@ describe('技能库 · 分身绑定', () => {
     })
     const plainSkill = (await plain.json()) as { id: string }
     expect(repos.skills.listIdsForPersona(first.id)).not.toContain(plainSkill.id)
+  })
+})
+
+describe('默认技能播种', () => {
+  test('首次启动写入默认技能并挂到已有分身，重复调用不重复写入', () => {
+    const { repos } = setup()
+    const personaId = seedPersona(repos)
+
+    seedDefaultSkills(repos)
+    const seeded = repos.skills.list(DEFAULT_WORKSPACE_ID)
+    expect(seeded).toHaveLength(DEFAULT_SKILLS.length)
+    // 可改可删：不是 builtin
+    expect(seeded.every((skill) => skill.builtin === false)).toBe(true)
+    expect(repos.skills.listIdsForPersona(personaId)).toHaveLength(DEFAULT_SKILLS.length)
+
+    seedDefaultSkills(repos)
+    expect(repos.skills.list(DEFAULT_WORKSPACE_ID)).toHaveLength(DEFAULT_SKILLS.length)
+  })
+
+  test('用户删光默认技能后，重启不会再回填', () => {
+    const { repos } = setup()
+    seedDefaultSkills(repos)
+    for (const skill of repos.skills.list(DEFAULT_WORKSPACE_ID)) {
+      repos.skills.remove(skill.id)
+    }
+    expect(repos.skills.list(DEFAULT_WORKSPACE_ID)).toHaveLength(0)
+
+    // 模拟下一次启动
+    seedDefaultSkills(repos)
+    expect(repos.skills.list(DEFAULT_WORKSPACE_ID)).toHaveLength(0)
+  })
+
+  test('新建分身自动带上默认技能', async () => {
+    const { app, repos } = setup()
+    seedUser(repos, 'host')
+    const cookie = accountCookie(repos, 'host')
+    seedDefaultSkills(repos)
+    const cfg = repos.modelConfigs.create({
+      workspaceId: DEFAULT_WORKSPACE_ID,
+      name: '本地 Ollama',
+      protocol: 'ollama',
+      baseUrl: 'http://127.0.0.1:11434',
+      modelName: 'qwen2.5:7b',
+    })
+
+    const res = await app.request('/api/personas', {
+      method: 'POST',
+      headers: { cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ name: '新分身', modelConfigId: cfg.id }),
+    })
+    expect(res.status).toBe(201)
+    const persona = (await res.json()) as { id: string }
+    expect(repos.skills.listIdsForPersona(persona.id)).toHaveLength(DEFAULT_SKILLS.length)
   })
 })

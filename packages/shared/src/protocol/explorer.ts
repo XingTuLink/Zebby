@@ -24,6 +24,8 @@ export const explorerTreeResponseSchema = z
     mode: z.enum(['managed', 'linked']),
     /** 绑定项目时的真实根路径；托管工作区为空串，由前端展示固定文案 */
     rootLabel: z.string(),
+    /** 工作区绝对根路径：仅登录账号返回，桌面端「在文件资源管理器中显示」使用 */
+    rootPath: z.string().optional(),
     entries: z.array(explorerEntrySchema),
     truncated: z.boolean(),
   })
