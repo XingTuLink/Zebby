@@ -194,6 +194,50 @@ describe('SummaryService 压缩', () => {
     expect(calls).toHaveLength(0)
   })
 
+  test('摘要后只追加一两句不重压，新发言滑出逐字保留区且攒够积压才再压', async () => {
+    const { repos, room, hub, cipher } = setup()
+    const calls: unknown[] = []
+    const svc = new SummaryService(repos, cipher, hub, mockFetch([GOOD_JSON], calls))
+
+    say(repos, room.id, '压'.repeat(6_000))
+    await svc.maybeAutoCompress(room)
+    expect(calls).toHaveLength(1)
+
+    // 摘要时间与后续消息要能区分先后：同毫秒写入会被当成"摘要之前"
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    say(repos, room.id, '再补一句：把第 3 页换成架构图')
+    say(repos, room.id, '好的，已调整。', 'persona')
+    await svc.maybeAutoCompress(room)
+    expect(calls).toHaveLength(1)
+
+    // 再攒 6 条共 2400 字：全在逐字保留区里，不触发压缩
+    for (let i = 0; i < 6; i++) say(repos, room.id, '新'.repeat(400))
+    await svc.maybeAutoCompress(room)
+    expect(calls).toHaveLength(1)
+
+    // 后面 5 条把它挤出保留区，积压达 2000 字，才压第二轮
+    for (let i = 0; i < 5; i++) say(repos, room.id, '新'.repeat(400))
+    await svc.maybeAutoCompress(room)
+    expect(calls).toHaveLength(2)
+  })
+
+  test('压缩失败后不逐回合重试，等新发言攒够再试', async () => {
+    const { repos, room, hub, cipher } = setup()
+    const calls: unknown[] = []
+    const svc = new SummaryService(repos, cipher, hub, mockFetch(['不是 JSON'], calls))
+
+    say(repos, room.id, '压'.repeat(6_000))
+    await svc.maybeAutoCompress(room)
+    // 当场重试一次后放弃
+    expect(calls).toHaveLength(2)
+
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    calls.length = 0
+    say(repos, room.id, '再补一句')
+    await svc.maybeAutoCompress(room)
+    expect(calls).toHaveLength(0)
+  })
+
   test('房主手动编辑：source=manual、createdBy=local、版本立即为当前', () => {
     const { repos, room, persona, hub, cipher } = setup()
     say(repos, room.id, '讨论')

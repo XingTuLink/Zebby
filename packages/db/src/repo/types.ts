@@ -27,6 +27,8 @@ import type {
   docChunkVectors,
   roomTasks,
   roomTaskRuns,
+  roomPlans,
+  planSteps,
 } from '../schema/index.js'
 
 export type WorkspaceRow = typeof workspaces.$inferSelect
@@ -78,6 +80,16 @@ export type RoomTaskRunPatch = Partial<
     | 'degradedReason'
     | 'reviewNote'
   >
+>
+
+export type RoomPlanRow = typeof roomPlans.$inferSelect
+export type NewRoomPlan = typeof roomPlans.$inferInsert
+export type RoomPlanPatch = Partial<Pick<RoomPlanRow, 'status' | 'reason' | 'finishedAt'>>
+
+export type PlanStepRow = typeof planSteps.$inferSelect
+export type NewPlanStep = typeof planSteps.$inferInsert
+export type PlanStepPatch = Partial<
+  Pick<PlanStepRow, 'status' | 'outputSummary' | 'error' | 'startedAt' | 'finishedAt'>
 >
 
 export type PersonaRow = typeof personas.$inferSelect

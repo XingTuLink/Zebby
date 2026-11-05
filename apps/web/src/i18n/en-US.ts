@@ -998,6 +998,16 @@ export const enUS: TranslationDict = {
       reportUnavailable: 'Could not read the report',
       openPanel: 'Open task',
       disabled: 'This task is disabled; enable it first',
+      plan: 'Execution plan',
+      planSteps: '{{total}} steps',
+      planRevision: 'Revision {{revision}}',
+      step: {
+        pending: 'Pending',
+        running: 'Running',
+        succeeded: 'Done',
+        failed: 'Failed',
+        skipped: 'Skipped',
+      },
     },
     panel: {
       empty: 'No scheduled tasks yet',
@@ -1304,6 +1314,8 @@ export const enUS: TranslationDict = {
     manageSkills: 'Create skills',
     tools: 'External tools',
     toolsHint: 'Checked tools can be called by this persona when needed; anything unchecked is denied',
+    toolsSelectAll: 'Select all',
+    toolsClearAll: 'Clear all',
     noTools: 'No external tools available.',
     manageTools: 'Connect tools',
     tpl: {

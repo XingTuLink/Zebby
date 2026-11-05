@@ -7,6 +7,7 @@ import { createRepositories, openDatabase, type OpenedDatabase, type Repositorie
 import { DEFAULT_WORKSPACE_ID } from '../src/domain.js'
 import { TOOL_CATALOG_MAX, buildToolsBlock } from '../src/mcp/tool-catalog.js'
 import { ToolRunner } from '../src/mcp/tool-runner.js'
+import { BuiltinTools } from '../src/tools/builtin.js'
 
 let opened: OpenedDatabase | null = null
 let dbPath = ''
@@ -151,8 +152,8 @@ describe('MCP 工具清单注入', () => {
       tools.map((tool) => ({ serverId: server.id, toolName: tool.name })),
     )
     const block = buildToolsBlock(repos, room, persona)!
-    // 内置工具先占 7 个名额，其余 MCP 工具按预算展开；超出的进入紧凑行
-    const expanded = TOOL_CATALOG_MAX - 7
+    // 内置工具先占名额，其余 MCP 工具按预算展开；超出的进入紧凑行
+    const expanded = TOOL_CATALOG_MAX - 8
     const lastExpanded = `tool_${String(expanded - 1).padStart(2, '0')}`
     const firstOverflow = `tool_${String(expanded).padStart(2, '0')}`
     expect(block).toContain(lastExpanded)
@@ -190,8 +191,8 @@ describe('MCP 工具清单注入', () => {
     // 同一服务器只写一次前缀，每个溢出工具都带必填参数
     expect(compact.match(/搜索服务器 \//g)).toHaveLength(1)
     expect(compact).toContain('(query:string)')
-    // 清单预算 2800 + 溢出紧凑行 600 + 前后固定提示语
-    expect(block.length).toBeLessThan(4200)
+    // 清单预算 2800 + 溢出紧凑行 600 + 前后固定提示语（内置工具增多时随之上浮）
+    expect(block.length).toBeLessThan(4350)
   })
 })
 
@@ -252,5 +253,130 @@ describe('MCP 工具授权解析', () => {
       { server: 'z-search（0.2.9）', tool: 'web_search', arguments: {} },
     ])
     expect(prepared!.record.status).toBe('denied')
+  })
+})
+
+describe('外部工具目录检索', () => {
+  /** 直接建服务器并写入带自定义 schema 的工具，用于检索与详情断言 */
+  function addWecomServer(repos: Repositories) {
+    const server = repos.mcpServers.create({
+      workspaceId: DEFAULT_WORKSPACE_ID,
+      name: '企业微信',
+      nameKey: '企业微信',
+      transport: 'stdio',
+      command: 'bun',
+      argsJson: '[]',
+    })
+    repos.mcpServers.replaceTools(server.id, [
+      {
+        name: 'send_message',
+        description: '发送企业微信消息',
+        inputSchemaJson: JSON.stringify({
+          type: 'object',
+          properties: { user: { type: 'string' }, text: { type: 'string' } },
+          required: ['user', 'text'],
+        }),
+      },
+      {
+        name: 'list_departments',
+        description: '列出部门',
+        inputSchemaJson: JSON.stringify({ type: 'object', properties: {} }),
+      },
+    ])
+    return server
+  }
+
+  test('tool.search 命中未绑定工具，给出服务器 id、必填参数与绑定提示', async () => {
+    const { repos, persona, room } = setup()
+    const server = addWecomServer(repos)
+    const builtin = new BuiltinTools(repos, tmpdir())
+    const result = await builtin.run(
+      'tool.search',
+      { query: '消息' },
+      { room, personaId: persona.id },
+    )
+    expect(result.isError).toBe(false)
+    expect(result.text).toContain('企业微信')
+    expect(result.text).toContain(server.id)
+    expect(result.text).toContain('send_message')
+    expect(result.text).toContain('必填：user:string, text:string')
+    expect(result.text).toContain('未绑定的工具无法直接调用')
+    expect(result.text).not.toContain('list_departments')
+  })
+
+  test('tool.search 支持分页，并提示下一页 offset', async () => {
+    const { repos, persona, room } = setup()
+    const server = addServer(
+      repos,
+      Array.from({ length: 5 }, (_, index) => ({
+        name: `tool_${index}`,
+        description: `第 ${index} 个工具`,
+      })),
+    )
+    repos.mcpServers.setBindings(persona.id, [{ serverId: server.id, toolName: 'tool_0' }])
+    const builtin = new BuiltinTools(repos, tmpdir())
+    const result = await builtin.run(
+      'tool.search',
+      { limit: 2, offset: 2 },
+      { room, personaId: persona.id },
+    )
+    expect(result.text).toContain('命中 5 个')
+    expect(result.text).toContain('本次返回 3—4 个')
+    expect(result.text).toContain('还有 1 个，用 offset=4 继续')
+  })
+
+  test('tool.search 的 bound 范围只看本分身已绑定的工具', async () => {
+    const { repos, persona, room } = setup()
+    const server = addWecomServer(repos)
+    repos.mcpServers.setBindings(persona.id, [
+      { serverId: server.id, toolName: 'send_message' },
+    ])
+    const builtin = new BuiltinTools(repos, tmpdir())
+    const result = await builtin.run(
+      'tool.search',
+      { scope: 'bound' },
+      { room, personaId: persona.id },
+    )
+    expect(result.text).toContain('send_message')
+    expect(result.text).not.toContain('list_departments')
+  })
+
+  test('tool.describe 返回完整说明与参数，未绑定时明确不能调用', async () => {
+    const { repos, persona, room } = setup()
+    addWecomServer(repos)
+    const builtin = new BuiltinTools(repos, tmpdir())
+    const result = await builtin.run(
+      'tool.describe',
+      { server: '企业微信', tool: 'send_message' },
+      { room, personaId: persona.id },
+    )
+    expect(result.isError).toBe(false)
+    expect(result.text).toContain('发送企业微信消息')
+    expect(result.text).toContain('未绑定')
+    expect(result.text).toContain('"required":["user","text"]')
+  })
+
+  test('tool.describe 找不到工具时列出可用工具名', async () => {
+    const { repos, persona, room } = setup()
+    addWecomServer(repos)
+    const builtin = new BuiltinTools(repos, tmpdir())
+    const result = await builtin.run(
+      'tool.describe',
+      { server: '企业微信', tool: '不存在' },
+      { room, personaId: persona.id },
+    )
+    expect(result.isError).toBe(true)
+    expect(result.text).toContain('send_message')
+    expect(result.text).toContain('list_departments')
+  })
+
+  test('工具清单附带连接器目录：给出服务器 id、工具数并指路 tool.search', () => {
+    const { repos, persona, room } = setup()
+    const server = addWecomServer(repos)
+    const block = buildToolsBlock(repos, room, persona)!
+    expect(block).toContain('外部工具服务器')
+    expect(block).toContain(`企业微信（id: ${server.id}）：2 个工具，已绑定 0 个`)
+    expect(block).toContain('tool.search')
+    expect(block).toContain('内置工具 / tool.describe')
   })
 })

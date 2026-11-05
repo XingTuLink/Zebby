@@ -79,9 +79,10 @@ export class OpenAICompatibleProvider implements ModelProvider {
     if (this.opts.apiKey) {
       headers.authorization = `Bearer ${this.opts.apiKey}`
     }
+    const toolsDeclared = (req.tools?.length ?? 0) > 0
     const body = JSON.stringify({
       model: this.opts.modelName,
-      messages: req.messages.map(toOpenAIMessage),
+      messages: req.messages.map((message) => toOpenAIMessage(message, toolsDeclared)),
       temperature: req.temperature,
       max_tokens: req.maxTokens,
       stream: true,
@@ -243,18 +244,31 @@ export class OpenAICompatibleProvider implements ModelProvider {
  * 内部 ChatMessage → OpenAI messages。
  * assistant 的工具调用必须用 tool_calls 字段带回，结果用 role:'tool' + tool_call_id 对齐，
  * 否则端点会判定"tool 消息缺少前置调用"而直接 400。
+ *
+ * reasoning_content：思考模式端点在声明 tools 时要求把上一轮的思考回传，
+ * 缺失会被 400 拒收（DeepSeek thinking："The reasoning_content in the thinking mode
+ * must be passed back to the API."）。校验范围是「所有 assistant 消息」而不只是最后一条：
+ * 分身连续发多条正文时历史里会出现连续的 assistant，只要前一条缺字段整轮就被拒收。
+ * 因此声明 tools 时统一补字段，没有真实思考可回传就补空串（端点接受空串），
+ * 其余端点会忽略这个扩展字段。
  */
-function toOpenAIMessage(message: ChatMessage): Record<string, unknown> {
-  if (message.role === 'assistant' && message.toolCalls?.length) {
-    return {
-      role: 'assistant',
-      content: message.content,
-      tool_calls: message.toolCalls.map((call) => ({
+function toOpenAIMessage(
+  message: ChatMessage,
+  toolsDeclared: boolean,
+): Record<string, unknown> {
+  if (message.role === 'assistant') {
+    const out: Record<string, unknown> = { role: 'assistant', content: message.content }
+    if (message.toolCalls?.length) {
+      out.tool_calls = message.toolCalls.map((call) => ({
         id: call.id,
         type: 'function',
         function: { name: call.name, arguments: call.arguments },
-      })),
+      }))
     }
+    if (message.reasoningContent !== undefined || toolsDeclared) {
+      out.reasoning_content = message.reasoningContent ?? ''
+    }
+    return out
   }
   if (message.role === 'tool') {
     return {

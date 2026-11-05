@@ -35,7 +35,7 @@ import {
   type ConfigProposalDto,
   type SystemSettingKey,
 } from '@zebby/shared'
-import { bindDefaultSkillsToPersona } from './default-skills.js'
+import { defaultSkillIds } from './default-skills.js'
 
 /** 可由分身提议修改的系统配置键（端口改动需重启，不开放给模型） */
 const AI_SYSTEM_KEYS = [
@@ -652,47 +652,73 @@ const ACTIONS: Readonly<Record<string, ConfigActionDef>> = {
   'persona.create': {
     id: 'persona.create',
     group: 'personas',
-    description: '新建一个分身（自动挂载全部内置技能）',
-    usage: 'name: 分身名；modelConfigId: 模型配置 id；personality?: 性格设定；defaultSeatRole?: 默认议事席位',
+    description: '新建一个分身（默认挂载全部内置技能，可同时绑定外部工具与追加技能）',
+    usage:
+      'name: 分身名；modelConfigId: 模型配置 id；personality?: 性格设定；defaultSeatRole?: 默认议事席位；' +
+      'tools?: [{server, tools?}]（server 为服务器名或 id，tools 省略或 "*" 表示整台服务器的全部工具，先用 tool.search 查）；' +
+      'skills?: 额外挂载的技能名数组（在内置默认技能之外追加）',
     schema: z
       .object({
         name: z.string().trim().min(1).max(NAME_MAX),
         modelConfigId: z.string().min(1),
         personality: z.string().max(PERSONALITY_MAX).optional(),
         defaultSeatRole: seatRoleSchema.nullable().optional(),
+        tools: z
+          .array(
+            z
+              .object({
+                server: z.string().trim().min(1).max(MCP_NAME_MAX),
+                tools: z
+                  .union([
+                    z.literal('*'),
+                    z.array(z.string().trim().min(1).max(200)).max(MCP_BINDINGS_MAX),
+                  ])
+                  .optional(),
+              })
+              .strict(),
+          )
+          .max(MCP_SERVERS_MAX)
+          .optional(),
+        skills: z
+          .array(z.string().trim().min(1).max(SKILL_NAME_MAX))
+          .max(PERSONA_SKILL_MAX)
+          .optional(),
       })
       .strict(),
     before() {
-      return { name: null, model: null, seat: null }
+      return { name: null, model: null, seat: null, tools: null, skills: null }
     },
     after(repos, workspaceId, raw) {
-      const args = raw as {
-        name: string
-        modelConfigId: string
-        defaultSeatRole?: PersonaRow['defaultSeatRole'] | null
-      }
+      const args = raw as PersonaCreateArgs
       assertModelUsable(repos, workspaceId, args.modelConfigId)
       assertSeatRoleFree(repos, workspaceId, args.defaultSeatRole)
       if (repos.personas.list(workspaceId).length >= PERSONAS_MAX) {
         throw new ConfigActionError(`分身数量已达上限（${PERSONAS_MAX}）`)
       }
+      // 提议阶段就把工具名与技能名校验掉，审批卡里看到的必须是能落库的参数
+      resolveToolGroups(repos, workspaceId, args.tools)
+      resolveSkillIds(repos, workspaceId, args.skills)
       return {
         name: args.name,
         model: modelName(repos, args.modelConfigId),
         seat: args.defaultSeatRole ?? null,
+        tools: toolGroupsLabel(repos, workspaceId, args.tools),
+        skills: args.skills?.length ? args.skills.join(', ') : '内置默认技能',
       }
     },
     apply(repos, workspaceId, raw) {
-      const args = raw as {
-        name: string
-        modelConfigId: string
-        personality?: string
-        defaultSeatRole?: PersonaRow['defaultSeatRole'] | null
-      }
+      const args = raw as PersonaCreateArgs
       assertModelUsable(repos, workspaceId, args.modelConfigId)
       assertSeatRoleFree(repos, workspaceId, args.defaultSeatRole)
       if (repos.personas.list(workspaceId).length >= PERSONAS_MAX) {
         throw new ConfigActionError(`分身数量已达上限（${PERSONAS_MAX}）`)
+      }
+      // 建分身之前的校验全部做完：工具与技能解析失败时不能留下一个半成品分身
+      const bindings = resolveToolGroups(repos, workspaceId, args.tools)
+      const extraSkillIds = resolveSkillIds(repos, workspaceId, args.skills)
+      const initialSkillIds = [...new Set([...defaultSkillIds(repos), ...extraSkillIds])]
+      if (initialSkillIds.length > PERSONA_SKILL_MAX) {
+        throw new ConfigActionError(`单个分身技能数已达上限（${PERSONA_SKILL_MAX}）`)
       }
       try {
         const row = repos.personas.create({
@@ -702,8 +728,15 @@ const ACTIONS: Readonly<Record<string, ConfigActionDef>> = {
           personality: args.personality ?? '',
           defaultSeatRole: args.defaultSeatRole ?? null,
         })
-        bindDefaultSkillsToPersona(repos, row.id)
-        return { name: row.name, model: modelName(repos, row.modelConfigId), seat: row.defaultSeatRole }
+        repos.skills.setForPersona(row.id, initialSkillIds)
+        if (bindings.length > 0) repos.mcpServers.setBindings(row.id, bindings)
+        return {
+          name: row.name,
+          model: modelName(repos, row.modelConfigId),
+          seat: row.defaultSeatRole,
+          tools: mcpBindingLabel(repos, bindings),
+          skills: skillNames(repos, repos.skills.listIdsForPersona(row.id)),
+        }
       } catch (err) {
         if (err instanceof UniqueViolationError) throw new ConfigActionError('分身名已存在')
         throw err
@@ -1627,6 +1660,96 @@ function assertMcpTransport(args: Record<string, unknown>): void {
 function skillNames(repos: Repositories, ids: string[]): string | null {
   if (ids.length === 0) return null
   return ids.map((id) => repos.skills.get(id)?.name ?? id).join(', ')
+}
+
+/** persona.create 的入参：除基础字段外可一并挂工具与追加技能 */
+type PersonaCreateArgs = {
+  name: string
+  modelConfigId: string
+  personality?: string
+  defaultSeatRole?: PersonaRow['defaultSeatRole'] | null
+  tools?: Array<{ server: string; tools?: '*' | string[] }>
+  skills?: string[]
+}
+
+/** 按 id 或名字（忽略大小写）找启用中的外部工具服务器 */
+function findMcpServerEntry(repos: Repositories, workspaceId: string, key: string) {
+  const wanted = key.trim().toLowerCase()
+  return (
+    repos.mcpServers
+      .listActiveWithTools(workspaceId)
+      .find(({ server }) => server.id === key || server.name.trim().toLowerCase() === wanted) ??
+    null
+  )
+}
+
+/** 把「服务器名 + 工具名或 *」展开成具体绑定；解析失败在建分身之前就报错 */
+function resolveToolGroups(
+  repos: Repositories,
+  workspaceId: string,
+  groups: Array<{ server: string; tools?: '*' | string[] }> | undefined,
+): Array<{ serverId: string; toolName: string }> {
+  if (!groups?.length) return []
+  const bindings: Array<{ serverId: string; toolName: string }> = []
+  const seen = new Set<string>()
+  for (const group of groups) {
+    const entry = findMcpServerEntry(repos, workspaceId, group.server)
+    if (!entry) {
+      throw new ConfigActionError(`外部工具服务器不存在或未启用：${group.server}`)
+    }
+    const available = entry.tools.map((tool) => tool.name)
+    const wanted = group.tools && group.tools !== '*' ? group.tools : available
+    for (const name of wanted) {
+      if (!available.includes(name)) {
+        throw new ConfigActionError(`服务器「${entry.server.name}」没有工具：${name}`)
+      }
+      const key = `${entry.server.id}\u0000${name}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      bindings.push({ serverId: entry.server.id, toolName: name })
+    }
+  }
+  if (bindings.length === 0) throw new ConfigActionError('选中的服务器没有发现任何工具')
+  if (bindings.length > MCP_BINDINGS_MAX) {
+    throw new ConfigActionError(`单个分身最多绑定 ${MCP_BINDINGS_MAX} 个工具`)
+  }
+  return bindings
+}
+
+/** 审批卡里的工具摘要：服务器名 + 全部/指定工具名 */
+function toolGroupsLabel(
+  repos: Repositories,
+  workspaceId: string,
+  groups: Array<{ server: string; tools?: '*' | string[] }> | undefined,
+): string | null {
+  if (!groups?.length) return null
+  return groups
+    .map((group) => {
+      const entry = findMcpServerEntry(repos, workspaceId, group.server)
+      if (!entry) return `${group.server}（未找到）`
+      return group.tools && group.tools !== '*'
+        ? `${entry.server.name}：${group.tools.join('、')}`
+        : `${entry.server.name}：全部 ${entry.tools.length} 个`
+    })
+    .join('；')
+}
+
+/** 技能名 → id：接受工作区内的技能名，忽略大小写 */
+function resolveSkillIds(
+  repos: Repositories,
+  workspaceId: string,
+  names: string[] | undefined,
+): string[] {
+  if (!names?.length) return []
+  const available = repos.skills.list(workspaceId)
+  const ids: string[] = []
+  for (const name of names) {
+    const wanted = name.trim().toLowerCase()
+    const hit = available.find((skill) => skill.name.trim().toLowerCase() === wanted)
+    if (!hit) throw new ConfigActionError(`技能不存在或已归档：${name}`)
+    if (!ids.includes(hit.id)) ids.push(hit.id)
+  }
+  return ids
 }
 
 function mcpBindingLabel(repos: Repositories, bindings: Array<{ serverId: string; toolName: string }>): string | null {

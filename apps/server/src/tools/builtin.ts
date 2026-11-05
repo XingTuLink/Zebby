@@ -10,6 +10,7 @@ import { pdfWrite } from './pdf-write.js'
 import { shellRun } from './shell/run.js'
 import { fsRead, fsWrite } from './fs/tools.js'
 import { configApply, configGet } from './config.js'
+import { toolDescribe, toolSearch } from './catalog.js'
 import { mediaGenerate } from './media.js'
 
 export { ARTIFACT_DIR, builtinError } from './common.js'
@@ -143,6 +144,36 @@ export const BUILTIN_TOOLS: readonly BuiltinToolDef[] = [
     },
   },
   {
+    name: 'tool.search',
+    availability: 'always',
+    description:
+      '检索外部工具（MCP）目录：按关键词或服务器查工具名、说明与必填参数，支持 offset 翻页。上下文里只展开了部分工具，工具很多时先用它找到工具名；scope=bound 只看本分身已绑定的工具',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: '关键词，匹配服务器名、工具名与说明；省略则列出全部' },
+        server: { type: 'string', description: '只看某台服务器（服务器名或 id，可选）' },
+        scope: { type: 'string', description: 'all（缺省，含未绑定工具）或 bound（只看已绑定）' },
+        limit: { type: 'number', description: '返回条数，缺省 20，上限 50' },
+        offset: { type: 'number', description: '翻页偏移，缺省 0' },
+      },
+    },
+  },
+  {
+    name: 'tool.describe',
+    availability: 'always',
+    description:
+      '查看某个外部工具的完整说明与参数 schema（先用 tool.search 拿到服务器与工具名）；未绑定的工具会说明需要管理员勾选，或在 persona.create 提案里带上',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        server: { type: 'string', description: '服务器名或 id' },
+        tool: { type: 'string', description: '工具名' },
+      },
+      required: ['server', 'tool'],
+    },
+  },
+  {
     name: 'config.get',
     availability: 'always',
     description:
@@ -177,6 +208,20 @@ export const BUILTIN_TOOLS: readonly BuiltinToolDef[] = [
         args: { type: 'object', description: '动作参数对象，字段见 config.get 的动作清单' },
       },
       required: ['action', 'args'],
+    },
+  },
+  {
+    name: 'room.delegate',
+    availability: 'always',
+    description:
+      '把任务转派给本房间另一个分身：在席立即接手一轮；task 要自包含（目标、输入、验收），不能转给自己或真人',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        target: { type: 'string', description: '目标分身的名字或 id' },
+        task: { type: 'string', description: '完整任务说明：要交付什么、边界、输入在哪、验收标准' },
+      },
+      required: ['target', 'task'],
     },
   },
   {
@@ -441,6 +486,20 @@ export class BuiltinTools {
           return await pdfWrite(this.repos, this.filesDir, context, args, artifact)
         case 'skill.load':
           return skillLoad(this.repos, context, args)
+        case 'tool.search':
+          return toolSearch(this.repos, context, args)
+        case 'tool.describe':
+          return toolDescribe(this.repos, context, args)
+        case 'room.delegate': {
+          if (!context.delegate) {
+            return builtinError('当前回合不支持转派：请在发言里写清分工，让真人点名')
+          }
+          const target = typeof args.target === 'string' ? args.target.trim() : ''
+          const task = typeof args.task === 'string' ? args.task.trim() : ''
+          if (!target) return builtinError('必须给出目标分身（target：名字或 id）')
+          if (!task) return builtinError('必须给出任务说明（task）')
+          return context.delegate(target, task)
+        }
         case 'shell.run':
           return await shellRun(this.repos, this.filesDir, context, args, artifact)
         case 'fs.read':

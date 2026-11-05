@@ -372,4 +372,41 @@ describe('OpenAI 兼容适配：错误归一化', () => {
       content: '结果正文',
     })
   })
+
+  test('思考模式续答：声明 tools 时回填 reasoning_content，缺失按空串补', async () => {
+    let bodySeen: any = null
+    const fx = track(async (req) => {
+      bodySeen = await req.json()
+      return new Response(sseFrame(openaiChunk('好')) + 'data: [DONE]\n\n', {
+        headers: SSE_HEADERS,
+      })
+    })
+    const prov = new OpenAICompatibleProvider({ baseUrl: fx.url, modelName: 'deepseek-flash' })
+    await collect(
+      prov.streamChat(
+        {
+          ...REQ,
+          messages: [
+            { role: 'user', content: '查一下' },
+            {
+              role: 'assistant',
+              content: '我查一下。',
+              reasoningContent: '需要联网搜索。',
+              toolCalls: [{ id: 'call_1', name: 'web_search', arguments: '{"q":"zebby"}' }],
+            },
+            { role: 'tool', content: '结果正文', toolCallId: 'call_1', toolName: 'web_search' },
+            // 分身连续发多条正文时历史里会出现连续的 assistant：只要前一条缺字段整轮就 400，
+            // 所以声明 tools 时每一条都要补（没有思考可回传时补空串）
+            { role: 'assistant', content: '上一轮发言' },
+            { role: 'assistant', content: '这一轮发言' },
+          ],
+          tools: [{ name: 'web_search', description: '搜索', parameters: { type: 'object' } }],
+        },
+        new AbortController().signal,
+      ),
+    )
+    expect(bodySeen.messages[1].reasoning_content).toBe('需要联网搜索。')
+    expect(bodySeen.messages[3].reasoning_content).toBe('')
+    expect(bodySeen.messages[4].reasoning_content).toBe('')
+  })
 })

@@ -25,8 +25,12 @@ import {
   buildPersonaContext,
   payloadText,
   type NativeToolExchange,
+  type PlanStepSummary,
   type TaskContextOptions,
+  type TaskPlanOptions,
+  type TaskPlanStepOptions,
 } from './context.js'
+import { PlanService } from '../domain/plan.js'
 import {
   MeetingActionService,
   SEAT_ROLE_KEYWORDS,
@@ -66,9 +70,35 @@ import {
   payloadPlainText,
   toolPayloadJson,
 } from './payload.js'
+import { builtinError, type BuiltinToolResult } from '../tools/common.js'
 
 /** 半截正文落盘节流间隔：断线重连最多看到 250ms 前的内容 */
 const PERSIST_INTERVAL_MS = 250
+
+/** 群聊计划：步骤产出注入后续步骤的上限 */
+const CHAT_PLAN_STEP_OUTPUT_MAX = 1_200
+/** 群聊计划：一次发言最多重规划次数，防止失败循环烧预算 */
+const MAX_CHAT_PLAN_REPLANS = 1
+
+/** 转派链上限：A 转 B、B 转 C 之后不再允许继续转，防止分身之间互相踢皮球 */
+const MAX_DELEGATE_DEPTH = 2
+
+/** 群聊请求里值得先规划的信号：明显的多步线索 */
+const CHAT_PLAN_CLUES =
+  /先.{0,30}再|第一步|第二步|步骤|依次|分别|然后|最后(?:汇总|整理|给出|输出)|梳理|调研|对比|汇总|整理|列出|输出一份|写一份/
+
+/** 太短的寒暄或单句问答不规划：至少 40 字，或足够长 / 带多步线索 */
+function shouldPlanChat(text: string): boolean {
+  const normalized = text.trim()
+  if (normalized.length < 40) return false
+  if (normalized.length >= 120) return true
+  return CHAT_PLAN_CLUES.test(normalized)
+}
+
+/** 步骤摘要：压成一行，够后续步骤定位产出即可 */
+function compactForSummary(text: string): string {
+  return text.replace(/\s+/g, ' ').trim().slice(0, 160)
+}
 
 /** AI 单条消息最多挂的引用条数 */
 const MAX_AI_REFS = 20
@@ -122,10 +152,41 @@ interface InvokeRunState {
   nativeExchange: NativeToolExchange | null
   /** 触发本次受理的真人消息 id：任务草案按轮去重 */
   turnId?: string
+  /** 当前转派层数：由 room.delegate 带入，用于掐断互相转派的循环 */
+  delegationDepth: number
 }
 
 /** 触发来源：人工批次计轮；主持人点名产生的批次不计轮 */
 export type InvokeSource = 'human' | 'facilitator_call_on'
+
+/** 单轮发言的附加选项：静默/隐藏/任务上下文与群聊计划都从这里进 */
+interface RunInvokeOptions {
+  mentioned?: boolean
+  toolResultsBlock?: string | null
+  toolsExhausted?: boolean
+  /** 管理员发言触发：本轮可提议修改全局配置 */
+  configAccess?: boolean
+  /** 定时任务触发：注入任务上下文，替代闲聊历史 */
+  taskContext?: TaskContextOptions
+  /** 并行分工：本轮只做这一份子任务（会议批量点名） */
+  callOnTask?: string | null
+  /** 汇总轮：带作者标注的本批原帖全文 */
+  summaryBlock?: string | null
+  /** 自由模式并行批次：同批同时在答的分身数量（含自己） */
+  parallelPeers?: number
+  /** 汇总帖：指向被汇总的原帖 id，落库时写入载荷供前端折叠 */
+  summaryOf?: string[]
+  /** 静默调用（审阅）：不广播任何消息事件，也不执行职能动作 */
+  silent?: boolean
+  /** 计划中间步骤：不广播消息与动作，但保留工具能力 */
+  quiet?: boolean
+  /** 群聊复杂请求：允许在人工首轮先规划再分步执行 */
+  plan?: boolean
+  /** 规划调用：本轮只产出计划 JSON */
+  chatPlan?: TaskPlanOptions | null
+  /** 计划中的一步：只完成本步，最后一步直接给出答复 */
+  chatPlanStep?: TaskPlanStepOptions | null
+}
 
 /** 单人生成收口结果（接龙链据此决定是否继续） */
 type RunOutcome = 'spoken' | 'silenced' | 'aborted' | 'failed'
@@ -144,6 +205,11 @@ export interface TaskInvokeResult {
 export interface TaskInvokeOptions {
   /** 审阅等内部调用：不生成时间线消息、不执行职能动作与工具，只取文本 */
   silent?: boolean
+  /**
+   * 计划中的中间步骤：保留工具能力与真实产出，但不作为正文上墙。
+   * 与 silent 的区别是工具仍然可用，只隐藏消息广播与职能动作。
+   */
+  quiet?: boolean
 }
 
 interface RunningUsage {
@@ -206,9 +272,12 @@ export class InvokeService {
     this.filesDir = autoWrite?.filesDir
     // T-04：职能动作提议经白名单校验后才由代码执行；点名目标交回讨论循环串行编排
     this.meetingActions = new MeetingActionService(repos, hub, drafter, autoWrite)
+    this.plans = new PlanService(repos)
   }
 
   private readonly meetingActions: MeetingActionService
+  /** 群聊计划层：复杂请求先拆步，再按步执行 */
+  private readonly plans: PlanService
   /** 房间文档落盘根目录；未接入自动落盘时为空，技能包不做物化 */
   private readonly filesDir: string | undefined
   /** 工具执行器：只在 MCP 接入后存在 */
@@ -269,6 +338,10 @@ export class InvokeService {
       turnId?: string
       /** 自由模式并行批次：注入分工提示，并在批次归集后收口 */
       parallel?: boolean
+      /** 转派任务：把这份说明作为本轮的独立任务注入 */
+      callOnTask?: string
+      /** 转派层数：room.delegate 发起时递增，非转派场景为 0 */
+      delegationDepth?: number
     } = {},
   ): Array<{ personaId: string; invokeId: string }> {
     const session = this.hub.manager.getOrCreate(room.id)
@@ -322,8 +395,21 @@ export class InvokeService {
         controller,
         triggerTs,
         false,
-        { mentioned: options.mentioned, configAccess: options.configAccess, parallelPeers: options.parallel ? targets.length : undefined },
-        this.newRunState(room, invokeId, messageIds, options.turnId),
+        {
+          mentioned: options.mentioned,
+          configAccess: options.configAccess,
+          parallelPeers: options.parallel ? targets.length : undefined,
+          callOnTask: options.callOnTask ?? null,
+          // 自由模式的单人人工提问才规划：并行批次各答各的，不再重复拆步
+          plan: room.mode === 'free' && source === 'human' && !options.parallel,
+        },
+        this.newRunState(
+          room,
+          invokeId,
+          messageIds,
+          options.turnId,
+          options.delegationDepth ?? 0,
+        ),
       )
         .finally(() => {
           session.unregisterInvoke(invokeId)
@@ -465,6 +551,7 @@ export class InvokeService {
     }
 
     const silent = options.silent === true
+    const quiet = silent || options.quiet === true
     const invokeId = randomUUID()
     const controller = new AbortController()
     // 静默调用落 status 记账行：即使进程重启也不会出现在时间线与模型上下文里
@@ -474,7 +561,7 @@ export class InvokeService {
       senderId: target.persona.id,
       personaId: target.persona.id,
       modelConfigId: target.config.id,
-      type: silent ? 'status' : 'text',
+      type: quiet ? 'status' : 'text',
       status: 'streaming',
       payloadJson: JSON.stringify({ type: 'text', text: '' }),
     })
@@ -504,7 +591,7 @@ export class InvokeService {
         controller,
         Date.now(),
         false,
-        { taskContext, silent },
+        { taskContext, silent, quiet: options.quiet === true },
         runState,
       )
       const finalId = runState.messageIds[runState.messageIds.length - 1] ?? message.id
@@ -556,6 +643,82 @@ export class InvokeService {
       return [{ ...targets[0]!, mediaUnavailable: needs.video ? 'video' : 'image' }]
     }
     return []
+  }
+
+  /**
+   * 分身转派（room.delegate）：把任务交给本房间的另一个分身。
+   * 在席则立即以点名方式请对方接手一轮（不计会议轮次）；
+   * 不在席则给出拉人指引——先走 room.addPersona 审批，拿到确认回执后再转派。
+   */
+  private delegateTask(
+    room: RoomRow,
+    fromPersonaId: string,
+    targetName: string,
+    task: string,
+    depth: number,
+  ): BuiltinToolResult {
+    if (depth >= MAX_DELEGATE_DEPTH) {
+      return builtinError(
+        `转派链已达上限（${MAX_DELEGATE_DEPTH} 层）：请在发言里写清分工，让真人决定由谁继续`,
+      )
+    }
+    const fresh = this.repos.rooms.get(room.id)
+    if (!fresh || fresh.status !== 'open') return builtinError('房间已结束，无法转派')
+    const raw = targetName.trim()
+    const key = raw.toLowerCase()
+    const personas = this.repos.personas.list(fresh.workspaceId)
+    const persona =
+      personas.find((item) => item.id === raw) ??
+      personas.find((item) => item.name.trim().toLowerCase() === key) ??
+      personas.find((item) => item.name.toLowerCase().includes(key))
+    if (!persona) {
+      const names = personas.map((item) => item.name)
+      return builtinError(
+        `没有找到名为「${raw}」的分身。现有分身：${names.slice(0, 30).join('、')}${
+          names.length > 30 ? ' 等' : ''
+        }（可先用 config.get 的 personas 区段核对）`,
+      )
+    }
+    if (persona.id === fromPersonaId) return builtinError('不能把任务转派给自己')
+    if (fresh.mode === 'meeting') {
+      const facilitator = this.resolveSeatTarget(fresh, 'facilitator')
+      if (facilitator && facilitator.persona.id !== fromPersonaId) {
+        return builtinError(
+          '会议模式下只有主持人可以点名/转派：请在发言里把需求说清楚，建议主持人安排',
+        )
+      }
+    }
+
+    const target = this.eligibleTargets(fresh).find((item) => item.persona.id === persona.id)
+    if (!target) {
+      const seated = this.repos.roomMembers.findActiveByPersona(fresh.id, persona.id)
+      if (seated) {
+        return builtinError(
+          `「${persona.name}」在房间里，但模型配置不可用（已停用或缺失），无法接手`,
+        )
+      }
+      return {
+        text:
+          `「${persona.name}」不在本房间。先调用 config.requestApproval（action=room.addPersona，` +
+          `args={"personaId":"${persona.id}"}）请真人确认入席；` +
+          '确认后你会收到回执并自动续说一轮，届时再用 room.delegate 把任务交给它。',
+        isError: false,
+      }
+    }
+
+    const accepted = this.start(fresh, [target], 'facilitator_call_on', {
+      callOnTask: task,
+      delegationDepth: depth + 1,
+    })
+    if (accepted.length === 0) {
+      return builtinError('房间已关闭、正在处理或预算触顶，暂时无法请对方接手；请稍后再转派')
+    }
+    return {
+      text:
+        `已把任务转派给「${persona.name}」，对方会带着这份说明单独发言一轮。` +
+        '不要替它作答，也不要重复它的工作；后续基于对方的发言继续即可。',
+      isError: false,
+    }
   }
 
   /**
@@ -760,6 +923,9 @@ export class InvokeService {
     const roundMessageIds: string[] = []
     const spoken = new Set<string>()
     let lastCallSig: string | null = null
+    // 开场前已存在的决议草案不算本次讨论的产出：否则房间一旦起过草案，
+    // 之后每次真人续聊都会在主持人说完第一句就静默收场
+    const knownDecisions = this.activeDecisionIds(room)
     /** 收场原因：落审计，用于排查“主持人点了名却没有后续”这类静默停摆 */
     let endReason = 'round_limit'
     // 只有主持人一个人的房间不构成讨论：一轮即收，避免空转
@@ -828,7 +994,7 @@ export class InvokeService {
         facTurn.outcome === 'spoken' &&
         facTurn.callOns.length === 0 &&
         !facTurn.hadFacBlock &&
-        !this.hasDraftDecision(room)
+        !this.hasDraftDecision(room, knownDecisions)
       ) {
         const ask = extractHumanQuestion(facTurn.text)
         if (ask) {
@@ -854,7 +1020,7 @@ export class InvokeService {
         endReason = 'no_content'
         break
       }
-      if (this.hasDraftDecision(room)) {
+      if (this.hasDraftDecision(room, knownDecisions)) {
         endReason = 'draft_decision'
         break
       }
@@ -938,7 +1104,7 @@ export class InvokeService {
             endReason = 'aborted'
             break
           }
-          if (this.hasDraftDecision(room)) {
+          if (this.hasDraftDecision(room, knownDecisions)) {
             endReason = 'draft_decision'
             break
           }
@@ -966,13 +1132,13 @@ export class InvokeService {
             endReason = 'aborted'
             break
           }
-          if (this.hasDraftDecision(room)) {
+          if (this.hasDraftDecision(room, knownDecisions)) {
             endReason = 'draft_decision'
             break
           }
         }
       }
-      if (isStopped() || this.hasDraftDecision(room)) {
+      if (isStopped() || this.hasDraftDecision(room, knownDecisions)) {
         endReason = isStopped() ? 'stopped' : 'draft_decision'
         break
       }
@@ -1074,9 +1240,21 @@ export class InvokeService {
     return found
   }
 
-  /** 是否已有在途决议（主持人收尾起草成功） */
-  private hasDraftDecision(room: RoomRow): boolean {
-    return this.repos.decisions.listByRoom(room.id).some((d) => !d.archived)
+  /** 房间当前未归档的决议 id 快照：用于区分「本次讨论刚起草」与「历史遗留草案」 */
+  private activeDecisionIds(room: RoomRow): Set<string> {
+    return new Set(
+      this.repos.decisions
+        .listByRoom(room.id)
+        .filter((d) => !d.archived)
+        .map((d) => d.id),
+    )
+  }
+
+  /** 本次讨论期间是否新起草了决议（历史草案不算，否则续聊永远只有主持人开场一句） */
+  private hasDraftDecision(room: RoomRow, known: Set<string>): boolean {
+    return this.repos.decisions
+      .listByRoom(room.id)
+      .some((d) => !d.archived && !known.has(d.id))
   }
 
   /**
@@ -1241,12 +1419,14 @@ export class InvokeService {
     invokeId: string,
     messageIds: string[],
     turnId?: string,
+    delegationDepth = 0,
   ): InvokeRunState {
     const settings = parseRoomSettingsJson(room.settingsJson)
     return {
       invokeId,
       messageIds,
       turnId,
+      delegationDepth,
       toolRound: 0,
       maxToolRounds: settings.toolMaxRounds ?? MAX_TOOL_ROUNDS,
       maxToolCalls: settings.toolCallsPerRound ?? TOOL_REQUESTS_PER_ROUND,
@@ -1258,6 +1438,227 @@ export class InvokeService {
       lastVisibleMessageId: null,
       nativeExchange: null,
     }
+  }
+
+  /**
+   * 群聊复杂请求：先规划再执行。
+   * 中间步骤用 quiet 调用（保留工具、不上墙），最后一步写回原消息并正常对话；
+   * 某步失败或没有产出时带证据重规划一次，仍不行就退回普通单次回答。
+   */
+  private async runChatPlan(
+    room: RoomRow,
+    target: InvokeTarget,
+    messageId: string,
+    controller: AbortController,
+    triggerTs: number,
+    autoChain: boolean,
+    invokeOptions: RunInvokeOptions,
+    runState: InvokeRunState,
+    preCreated: boolean,
+  ): Promise<RunOutcome> {
+    const goal = this.latestDoneHumanText(room.id, triggerTs)
+    const fallback = (): Promise<RunOutcome> =>
+      this.runOne(
+        room,
+        target,
+        messageId,
+        controller,
+        triggerTs,
+        autoChain,
+        { ...invokeOptions, plan: false, chatPlan: null },
+        runState,
+        preCreated,
+      )
+    if (!goal || !shouldPlanChat(goal) || controller.signal.aborted) return fallback()
+
+    const invokePlanner = (plan: TaskPlanOptions) =>
+      this.invokePlanPhase(room, target, triggerTs, plan, controller)
+    let bundle = await this.plans.start({ roomId: room.id, goal }, invokePlanner)
+    // 拆不出两步就按原样回答，不把规划失败变成发言失败
+    if (!bundle) return fallback()
+
+    let priorSteps: PlanStepSummary[] = []
+    let replans = 0
+
+    for (;;) {
+      let failure: string | null = null
+      let lastOutcome: RunOutcome = 'spoken'
+      // 最后一步是否已经尝试过：尝试过就不再退回单次回答，避免同一气泡二次生成
+      let finalAttempted = false
+
+      for (const step of bundle.steps) {
+        if (step.status !== 'pending') continue
+        if (controller.signal.aborted) {
+          this.plans.finish(bundle, 'abandoned', 'aborted')
+          return 'aborted'
+        }
+        const isFinal = step.ordinal === bundle.steps.length
+        this.plans.markStep(step, 'running', { startedAt: new Date() })
+        const result = await this.runChatStep(
+          room,
+          target,
+          messageId,
+          controller,
+          triggerTs,
+          autoChain,
+          invokeOptions,
+          runState,
+          preCreated,
+          {
+            index: step.ordinal,
+            total: bundle.steps.length,
+            title: step.title,
+            instruction: step.instruction,
+            priorSteps,
+            isFinal,
+          },
+        )
+        lastOutcome = result.outcome
+        if (isFinal) finalAttempted = true
+        const text = result.outcome === 'spoken' ? result.text.trim() : ''
+        if (text.length === 0) {
+          failure = `step-${step.ordinal}-${result.outcome}`
+          this.plans.markStep(step, 'failed', { error: failure, finishedAt: new Date() })
+          break
+        }
+        const summary = compactForSummary(text)
+        this.plans.markStep(step, 'succeeded', {
+          outputSummary: summary,
+          finishedAt: new Date(),
+        })
+        priorSteps.push({
+          title: step.title,
+          status: 'succeeded',
+          outputSummary: summary,
+          outputText: text.slice(0, CHAT_PLAN_STEP_OUTPUT_MAX),
+        })
+      }
+
+      if (failure === null) {
+        this.plans.finish(bundle, 'succeeded')
+        return lastOutcome
+      }
+
+      // 重规划：把已完成步骤与失败证据交给规划人，只补剩余步骤
+      if (replans < MAX_CHAT_PLAN_REPLANS) {
+        const next = await this.plans.replan(
+          { roomId: room.id, goal },
+          bundle,
+          priorSteps,
+          failure,
+          invokePlanner,
+        )
+        if (next) {
+          bundle = next
+          replans += 1
+          continue
+        }
+      }
+
+      this.plans.finish(bundle, 'failed', failure)
+      // 最终答复还没开始生成：退回普通单次回答，至少让用户得到回应
+      if (!finalAttempted) return fallback()
+      return lastOutcome
+    }
+  }
+
+  /** 规划调用：静默发一次请求，只读回模型输出的计划 JSON */
+  private async invokePlanPhase(
+    room: RoomRow,
+    target: InvokeTarget,
+    triggerTs: number,
+    plan: TaskPlanOptions,
+    controller: AbortController,
+  ): Promise<TaskInvokeResult | null> {
+    const message = this.repos.messages.create({
+      roomId: room.id,
+      senderKind: 'persona',
+      senderId: target.persona.id,
+      personaId: target.persona.id,
+      modelConfigId: target.config.id,
+      type: 'status',
+      status: 'streaming',
+      payloadJson: JSON.stringify({ type: 'status', text: '' }),
+    })
+    const state = this.newRunState(room, randomUUID(), [message.id])
+    state.maxToolRounds = 0
+    state.maxToolCalls = 0
+    const outcome = await this.runOne(
+      room,
+      target,
+      message.id,
+      controller,
+      triggerTs,
+      false,
+      { silent: true, chatPlan: plan },
+      state,
+    )
+    const row = this.repos.messages.get(message.id)
+    return {
+      messageId: message.id,
+      outcome,
+      text: row ? payloadText(row.payloadJson) : '',
+    }
+  }
+
+  /**
+   * 执行计划中的一步：最后一步写进原消息并正常上墙，
+   * 其余步骤各用一条隐藏消息，工具照常可用但不打断聊天。
+   */
+  private async runChatStep(
+    room: RoomRow,
+    target: InvokeTarget,
+    messageId: string,
+    controller: AbortController,
+    triggerTs: number,
+    autoChain: boolean,
+    invokeOptions: RunInvokeOptions,
+    runState: InvokeRunState,
+    preCreated: boolean,
+    step: TaskPlanStepOptions,
+  ): Promise<{ outcome: RunOutcome; text: string }> {
+    let stepMessageId = messageId
+    let stepState = runState
+    if (!step.isFinal) {
+      const row = this.repos.messages.create({
+        roomId: room.id,
+        senderKind: 'persona',
+        senderId: target.persona.id,
+        personaId: target.persona.id,
+        modelConfigId: target.config.id,
+        type: 'status',
+        status: 'streaming',
+        payloadJson: JSON.stringify({ type: 'status', text: '' }),
+      })
+      stepMessageId = row.id
+      stepState = this.newRunState(room, runState.invokeId, [row.id], runState.turnId)
+    }
+
+    const outcome = await this.runOne(
+      room,
+      target,
+      stepMessageId,
+      controller,
+      triggerTs,
+      autoChain,
+      {
+        ...invokeOptions,
+        plan: false,
+        chatPlan: null,
+        chatPlanStep: step,
+        silent: false,
+        quiet: !step.isFinal,
+        // 中间步骤不再带 @、并行与汇总语义，避免重复分工或提前收口
+        mentioned: step.isFinal ? invokeOptions.mentioned : false,
+        parallelPeers: undefined,
+        summaryBlock: null,
+        summaryOf: undefined,
+        callOnTask: null,
+      },
+      stepState,
+      step.isFinal ? preCreated : false,
+    )
+    return { outcome, text: stepState.finalText }
   }
 
   /** 人工批次开启新一轮，落 round_started 审计事件 */
@@ -1280,25 +1681,7 @@ export class InvokeService {
     triggerTs: number,
     /** 自动接龙链内为 true：仅决定是否注入轮流发言规则；收口策略按房间模式走 */
     autoChain = false,
-    invokeOptions: {
-      mentioned?: boolean
-      toolResultsBlock?: string | null
-      toolsExhausted?: boolean
-      /** 管理员发言触发：本轮可提议修改全局配置 */
-      configAccess?: boolean
-      /** 定时任务触发：注入任务上下文，替代闲聊历史 */
-      taskContext?: TaskContextOptions
-      /** 并行分工：本轮只做这一份子任务（会议批量点名） */
-      callOnTask?: string | null
-      /** 汇总轮：带作者标注的本批原帖全文 */
-      summaryBlock?: string | null
-      /** 自由模式并行批次：同批同时在答的分身数量（含自己） */
-      parallelPeers?: number
-      /** 汇总帖：指向被汇总的原帖 id，落库时写入载荷供前端折叠 */
-      summaryOf?: string[]
-      /** 静默调用（审阅）：不广播任何消息事件，也不执行职能动作 */
-      silent?: boolean
-    } = {},
+    invokeOptions: RunInvokeOptions = {},
     runState: InvokeRunState,
     /** runTurn 已提前 emit 过 message.created（点名缓冲），跳过首次 created 广播 */
     preCreated = false,
@@ -1306,6 +1689,31 @@ export class InvokeService {
     const sink = this.hub.sinkFor(room.id)
     const freeMode = room.mode === 'free'
     const silent = invokeOptions.silent === true
+    // 计划中间步骤：隐藏所有对前端可见的广播与职能动作，但工具轮照常执行
+    const hidden = silent || invokeOptions.quiet === true
+
+    // 群聊复杂请求：人工首轮先规划，再按步执行，只有最后一步上墙。
+    // 步骤内部的递归调用带 chatPlanStep，不会再触发规划。
+    if (
+      invokeOptions.plan === true &&
+      freeMode &&
+      !hidden &&
+      !invokeOptions.taskContext &&
+      !invokeOptions.toolResultsBlock &&
+      runState.toolRound === 0
+    ) {
+      return this.runChatPlan(
+        room,
+        target,
+        messageId,
+        controller,
+        triggerTs,
+        autoChain,
+        invokeOptions,
+        runState,
+        preCreated,
+      )
+    }
     // 占位消息落库但不立即上墙：只有"能活过终审清洗"的正文到达才广播 created，
     // 避免两种闪烁：①整段静默/脏输出上墙后又被 removed；②流了一大段脚本
     // 残料，终审截断成半句导致气泡突然缩水。自由轨因此采用"边流边清洗、
@@ -1315,7 +1723,7 @@ export class InvokeService {
     const ensureCreated = (): void => {
       if (createdEmitted) return
       createdEmitted = true
-      if (silent) return
+      if (hidden) return
       const row = this.repos.messages.get(messageId)
       if (row) sink.emit('message.created', { message: toMessageDto(row) })
     }
@@ -1385,7 +1793,7 @@ export class InvokeService {
         displayedText = robust
         return
       }
-      if (!silent && robust.length > displayedText.length && robust.startsWith(displayedText)) {
+      if (!hidden && robust.length > displayedText.length && robust.startsWith(displayedText)) {
         sink.emit('message.delta', {
           messageId,
           textDelta: robust.slice(displayedText.length),
@@ -1461,6 +1869,8 @@ export class InvokeService {
       callOnTask: invokeOptions.callOnTask ?? null,
       summaryBlock: invokeOptions.summaryBlock ?? null,
       parallelPeers: invokeOptions.parallelPeers,
+      chatPlan: invokeOptions.chatPlan ?? null,
+      chatPlanStep: invokeOptions.chatPlanStep ?? null,
       nativeToolExchange: nativeExchange,
       onEvidence: (row) => sink.emit('evidence.created', { evidence: toEvidenceDto(row) }),
     })
@@ -1534,7 +1944,7 @@ export class InvokeService {
               if (robust !== null) pushFreeDelta(robust, reasoning)
             } else {
               if (ev.text.trim().length > 0) ensureCreated()
-              if (createdEmitted && !silent) {
+              if (createdEmitted && !hidden) {
                 sink.emit('message.delta', { messageId, textDelta: ev.text })
               }
             }
@@ -1546,7 +1956,7 @@ export class InvokeService {
             }
           } else if (ev.type === 'reasoning') {
             reasoning += ev.text
-            if (!silent) sink.emit('message.reasoning', { messageId, textDelta: ev.text })
+            if (!hidden) sink.emit('message.reasoning', { messageId, textDelta: ev.text })
             const now = Date.now()
             if (now - lastPersist >= PERSIST_INTERVAL_MS) {
               this.persistPartial(messageId, text, reasoning)
@@ -1615,13 +2025,15 @@ export class InvokeService {
             : err instanceof GatewayError
               ? err.errorKey
               : 'model.upstream_error'
-        // 以前失败只落一条空消息、原因不上日志，前端看起来就是「莫名停下」，据此补一条可回溯记录
+        // 以前失败只落一条空消息、原因不上日志，前端看起来就是「莫名停下」，据此补一条可回溯记录。
+        // 上游响应体片段（GatewayError.upstreamDetail）是定位 400/422 的唯一线索，一并打出来。
+        const upstream = err instanceof GatewayError ? err.upstreamDetail : undefined
         console.error(
           `[zebby-server] 分身「${target.persona.name}」发言失败（${target.config.modelName}，第 ${
             attempt + 1
           } 次请求）：${key}${
             err instanceof GatewayError && err.status ? ` (HTTP ${err.status})` : ''
-          }`,
+          }${upstream ? `｜上游明细：${upstream}` : ''}`,
         )
         if (text.trim().length > 0 || reasoning.trim().length > 0) ensureCreated()
         this.markFailed(room.id, messageId, key, text, reasoning)
@@ -1656,7 +2068,7 @@ export class InvokeService {
     // JSON 不合规、超过单轮上限都会让请求静默失效。以前只剥块不留话，
     // 界面表现为"它说了要做，然后没有然后"
     // 汇总轮与审阅轮本来就不受理工具，这里不再补说明，避免把记录混进汇总正文
-    if (!silent && !invokeOptions.summaryBlock && requests.length === 0) {
+    if (!hidden && !invokeOptions.summaryBlock && requests.length === 0) {
       const note = describeUnexecutedToolBlocks(toolExtraction)
       if (note) {
         finalizedText =
@@ -1665,7 +2077,7 @@ export class InvokeService {
     }
     // 会议房间按席位执行职能动作；自由房间只受理写作提案，其他职能块仍只剥离不执行。
     // 静默调用（审阅）不执行任何职能动作，只保留清洗后的文本。
-    if (!silent) {
+    if (!hidden) {
       // 动作块是否出现要在剥离前判定：兜底决策卡只针对"只写了正文"的回合
       runState.hadFacBlock = /```\s*zebby[-\u2010-\u2015\u2212\uFF0D]?fac/i.test(finalizedText)
       const seat = this.repos.roomMembers
@@ -1718,6 +2130,7 @@ export class InvokeService {
               usage,
               requests,
               text,
+              reasoning,
             )
           }
           return this.settleSilence(room, messageId, target, usage)
@@ -1750,6 +2163,7 @@ export class InvokeService {
                 usage,
                 requests,
                 text,
+                reasoning,
               )
             }
             return this.settleSilence(room, messageId, target, usage)
@@ -1852,11 +2266,11 @@ export class InvokeService {
       costEstimated,
     })
     // 调度条需要载荷里的 kind，done 事件只改文本，先补一条完整消息快照
-    if (!silent && facilitation) {
+    if (!hidden && facilitation) {
       const row = this.repos.messages.get(messageId)
       if (row) sink.emit('message.updated', { message: toMessageDto(row) })
     }
-    if (!silent) {
+    if (!hidden) {
       sink.emit('message.done', {
         messageId,
         tokensIn,
@@ -1875,7 +2289,14 @@ export class InvokeService {
       this.reportBudgetHit(room.id, settled, settledHit, 'final_settle')
       // 预算已触顶：工具不执行，只落一条 skipped 记录供追溯
       if (requests.length > 0) {
-        this.recordSkippedTools(room, target, runState.lastVisibleMessageId ?? messageId, runState, requests)
+        this.recordSkippedTools(
+          room,
+          target,
+          runState.lastVisibleMessageId ?? messageId,
+          runState,
+          requests,
+          hidden,
+        )
       }
       return 'spoken'
     }
@@ -1891,6 +2312,7 @@ export class InvokeService {
       requests,
       finalizedText,
       messageId,
+      reasoning,
     )
   }
 
@@ -1905,23 +2327,15 @@ export class InvokeService {
     parentMessageId: string,
     controller: AbortController,
     autoChain: boolean,
-    invokeOptions: {
-      mentioned?: boolean
-      toolResultsBlock?: string | null
-      toolsExhausted?: boolean
-      configAccess?: boolean
-      taskContext?: TaskContextOptions
-      callOnTask?: string | null
-      summaryBlock?: string | null
-      parallelPeers?: number
-      silent?: boolean
-    },
+    invokeOptions: RunInvokeOptions,
     runState: InvokeRunState,
     requests: ToolRequest[],
     /** 发起调用的那一轮正文：原生回填时作为 assistant 消息内容 */
     assistantText: string,
     /** 发起调用的那一轮消息 id：回填时替代历史窗口里的同一条消息 */
     assistantMessageId: string,
+    /** 发起调用的那一轮思考内容：思考模式端点要求回填，否则续答轮会被 400 拒收 */
+    assistantReasoning: string,
   ): Promise<RunOutcome> {
     if (invokeOptions.silent) return 'spoken'
     if (!this.toolRunner || requests.length === 0) return 'spoken'
@@ -1931,6 +2345,7 @@ export class InvokeService {
     if (runState.toolRound >= runState.maxToolRounds) return 'spoken'
 
     const sink = this.hub.sinkFor(room.id)
+    const hidden = invokeOptions.quiet === true
     const round = runState.toolRound + 1
     const toolContext = {
       room,
@@ -1938,6 +2353,8 @@ export class InvokeService {
       messageId: parentMessageId,
       turnId: runState.turnId,
       configAccess: invokeOptions.configAccess,
+      delegate: (name: string, task: string) =>
+        this.delegateTask(room, target.persona.id, name, task, runState.delegationDepth),
     }
     const prepared = this.toolRunner.prepare(target.persona, requests, 'running', toolContext)
     const message = this.createToolMessage(
@@ -1949,7 +2366,7 @@ export class InvokeService {
       prepared.map((item) => item.record),
       'streaming',
     )
-    sink.emit('message.created', { message: toMessageDto(message) })
+    if (!hidden) sink.emit('message.created', { message: toMessageDto(message) })
 
     const result = await this.toolRunner.execute(
       prepared,
@@ -1959,7 +2376,7 @@ export class InvokeService {
           status: 'streaming',
           payloadJson: toolPayloadJson(round, runState.invokeId, parentMessageId, calls),
         })
-        if (updated) sink.emit('message.updated', { message: toMessageDto(updated) })
+        if (updated && !hidden) sink.emit('message.updated', { message: toMessageDto(updated) })
       },
       toolContext,
     )
@@ -1975,7 +2392,7 @@ export class InvokeService {
         result.artifacts,
       ),
     })
-    if (finished) sink.emit('message.updated', { message: toMessageDto(finished) })
+    if (finished && !hidden) sink.emit('message.updated', { message: toMessageDto(finished) })
 
     runState.toolRound = round
     // 原生路径：把这一轮交换存给续答轮，按协议回填 assistant(tool_calls) + tool 结果。
@@ -1984,6 +2401,7 @@ export class InvokeService {
       runState.nativeExchange = {
         assistantMessageId,
         assistantText,
+        assistantReasoning: assistantReasoning.trim().length > 0 ? assistantReasoning : undefined,
         calls: requests.map((request) => ({
           id: request.id!,
           // 回填必须用模型当初调用的函数名，不能用还原后的宿主工具名
@@ -2010,7 +2428,7 @@ export class InvokeService {
       senderId: target.persona.id,
       personaId: target.persona.id,
       modelConfigId: target.config.id,
-      type: 'text',
+      type: invokeOptions.quiet === true ? 'status' : 'text',
       status: 'streaming',
       payloadJson: JSON.stringify({ type: 'text', text: '' }),
     })
@@ -2029,6 +2447,9 @@ export class InvokeService {
         toolsExhausted: runState.toolRound >= runState.maxToolRounds,
         configAccess: invokeOptions.configAccess,
         taskContext: invokeOptions.taskContext,
+        quiet: invokeOptions.quiet,
+        // 计划步骤的约束要贯穿工具续答，否则续答会当成独立一轮重新铺开
+        chatPlanStep: invokeOptions.chatPlanStep,
       },
       runState,
     )
@@ -2044,24 +2465,27 @@ export class InvokeService {
     messageId: string,
     controller: AbortController,
     autoChain: boolean,
-    invokeOptions: {
-      mentioned?: boolean
-      toolResultsBlock?: string | null
-      toolsExhausted?: boolean
-      configAccess?: boolean
-      taskContext?: TaskContextOptions
-    },
+    invokeOptions: RunInvokeOptions,
     runState: InvokeRunState,
     usage: RunningUsage | null,
     requests: ToolRequest[],
     /** 本轮原始输出：原生回填时作为 assistant 消息内容（可能为空） */
     assistantText: string,
+    /** 本轮思考内容：思考模式端点要求随工具调用一起回填 */
+    assistantReasoning: string,
   ): Promise<RunOutcome> {
     this.settleSilence(room, messageId, target, usage)
     const settled = readBudget(this.repos, room)
     const settledHit = budgetAlreadyExceeded(settled)
     if (settledHit) {
-      this.recordSkippedTools(room, target, runState.lastVisibleMessageId ?? messageId, runState, requests)
+      this.recordSkippedTools(
+        room,
+        target,
+        runState.lastVisibleMessageId ?? messageId,
+        runState,
+        requests,
+        invokeOptions.silent === true || invokeOptions.quiet === true,
+      )
       return 'silenced'
     }
     // 工具记录挂到本轮上一条真正上墙的消息，保持整条调用链在同一个气泡里；
@@ -2078,6 +2502,7 @@ export class InvokeService {
       requests,
       assistantText,
       messageId,
+      assistantReasoning,
     )
   }
 
@@ -2088,6 +2513,8 @@ export class InvokeService {
     parentMessageId: string,
     runState: InvokeRunState,
     requests: ToolRequest[],
+    /** 计划中间步骤与静默调用：记录照落，但不推给前端 */
+    hidden = false,
   ): void {
     if (!this.toolRunner || requests.length === 0) return
     if (runState.toolRound >= runState.maxToolRounds) return
@@ -2105,7 +2532,9 @@ export class InvokeService {
       prepared.map((item) => item.record),
       'done',
     )
-    this.hub.sinkFor(room.id).emit('message.created', { message: toMessageDto(message) })
+    if (!hidden) {
+      this.hub.sinkFor(room.id).emit('message.created', { message: toMessageDto(message) })
+    }
   }
 
   /** 工具记录消息：挂在发起它的分身名下，但不计入后续对话历史 */

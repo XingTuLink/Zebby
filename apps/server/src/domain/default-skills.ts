@@ -99,10 +99,10 @@ export const DEFAULT_SKILLS: readonly DefaultSkill[] = [
 
 ## 认清你现在的位置
 
-- **自由模式**：真人每发一条消息，在席分身按座次各获得一次发言机会，每位至多一次。你点名别人，对方不会立刻回应，只会在自己那一轮看到。
+- **自由模式**：真人每发一条消息，在席分身按座次各获得一次发言机会，每位至多一次。只在发言里点名别人，对方不会立刻回应。
 - **会议模式**：主持人（facilitator 席位）用 \`zebby-fac\` 动作块控制谁发言、何时向真人提问、何时收束；书记记录，起草人产出决议。没有主持人席位时不要假装在推进流程。
 
-你**无法**直接调用别的分身开一轮对话。能做的只有三类：把需求写清楚让对方在自己那一轮接得上；建议真人点名；通过配置审批卡调整在席人员。
+要让**在席**的另一个分身现在就接手，用 \`room.delegate\`（\`target\` + 自包含的 \`task\`），对方会立刻带着任务单独发言一轮。会议模式下只有主持人席位可以转派，其他席位把需求说清楚即可。它不能转派给真人、不能转派给自己，转派链最多两层；不在席的目标会返回拉人指引，不要硬转。
 
 ## 拉人入席
 
@@ -113,6 +113,8 @@ export const DEFAULT_SKILLS: readonly DefaultSkill[] = [
 - \`room.removePersona\` 属于管理员动作：人太多、角色重复时建议管理员移除。
 
 提审批卡前先说明「为什么需要这个角色、坐哪个位置、负责哪块」，不要一次提一堆。
+
+**拉进来不等于安排好**：收到入席确认回执后（自由模式会自动续说一轮），立刻用 \`room.delegate\` 把第一项任务交给它，写清目标、边界、输入与验收；不要停在「已入席」就没有下文。
 
 ## 分工契约（写进你的发言里）
 
@@ -137,7 +139,7 @@ export const DEFAULT_SKILLS: readonly DefaultSkill[] = [
 ## 绝不越界
 
 - 不替其他分身写台词，不预测他们会说什么，不说「<名字> 已经同意」。
-- 不声称自己执行了「移交/排期/关房」；流程动作只有系统与真人能执行。
+- 转派只能用 \`room.delegate\`；不声称自己执行了「排期/关房」，也不替对方宣布结论。
 - 不因为人多就分活；分身越多，越要先说清总目标。
 
 ## 收尾模板
@@ -283,17 +285,23 @@ zip 里除 \`SKILL.md\` 外的文件会被复制到房间工作区的 \`.work/sk
 /** 默认技能播种标记：写完就再也不回填 */
 const SEEDED_KEY = 'skills.defaultsSeeded'
 
+/** 新建分身默认会挂上的内置技能 id（按配额截断），建分身前的容量校验也用它 */
+export function defaultSkillIds(repos: Repositories): string[] {
+  return repos.skills
+    .list(DEFAULT_WORKSPACE_ID)
+    .filter((skill) => DEFAULT_SKILLS.some((item) => item.name === skill.name))
+    .slice(0, PERSONA_SKILL_MAX)
+    .map((skill) => skill.id)
+}
+
 /** 把默认技能挂到某个分身：追加绑定，配额已满时跳过已存在之外的项 */
 export function bindDefaultSkillsToPersona(repos: Repositories, personaId: string): void {
   const bound = repos.skills.listIdsForPersona(personaId)
-  const defaults = repos.skills
-    .list(DEFAULT_WORKSPACE_ID)
-    .filter((skill) => DEFAULT_SKILLS.some((item) => item.name === skill.name))
-  for (const skill of defaults) {
-    if (bound.includes(skill.id)) continue
+  for (const id of defaultSkillIds(repos)) {
+    if (bound.includes(id)) continue
     if (bound.length >= PERSONA_SKILL_MAX) break
-    repos.skills.bind(personaId, skill.id)
-    bound.push(skill.id)
+    repos.skills.bind(personaId, id)
+    bound.push(id)
   }
 }
 

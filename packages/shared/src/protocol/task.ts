@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { planBriefSchema } from './plan.js'
 
 /** 任务展示名上限 */
 export const TASK_NAME_MAX = 80
@@ -149,6 +150,8 @@ export const taskRunPayloadSchema = z
     reviewNote: z.string().max(TASK_REVIEW_NOTE_MAX).optional(),
     /** 审阅人展示名，由服务端按席位补齐 */
     reviewerName: z.string().max(TASK_NAME_MAX).optional(),
+    /** 本次运行的计划与步骤状态；未启用规划时缺省 */
+    plan: planBriefSchema.optional(),
   })
   .strict()
 export type TaskRunPayload = z.infer<typeof taskRunPayloadSchema>

@@ -1,0 +1,75 @@
+import { z } from 'zod'
+
+/** 规划失败/放弃原因上限；与任务失败原因同一量级，独立声明避免协议文件互相引用 */
+export const PLAN_REASON_MAX = 200
+/** 计划的上下文目标描述上限（任务名 + 执行说明） */
+export const PLAN_GOAL_MAX = 2_200
+/** 单个步骤标题上限 */
+export const PLAN_STEP_TITLE_MAX = 60
+/** 单个步骤指令上限 */
+export const PLAN_STEP_INSTRUCTION_MAX = 400
+/** 步骤产出摘要上限（卡片只展示摘要，完整产出留在运行记录里） */
+export const PLAN_STEP_SUMMARY_MAX = 600
+/** 计划步骤数上限：规划提示词要求 2-6 步，这里留出重规划后的余量 */
+export const PLAN_MAX_STEPS = 8
+
+/** 计划状态机：执行中 → 成功 / 失败 / 被新版本取代 */
+export const planStatusSchema = z.enum(['running', 'succeeded', 'failed', 'abandoned'])
+export type PlanStatus = z.infer<typeof planStatusSchema>
+
+/** 步骤状态机：待执行 → 执行中 → 成功 / 失败 / 跳过 */
+export const planStepStatusSchema = z.enum([
+  'pending',
+  'running',
+  'succeeded',
+  'failed',
+  'skipped',
+])
+export type PlanStepStatus = z.infer<typeof planStepStatusSchema>
+
+/**
+ * 任务卡里的计划简报：只放标题与状态，完整产出不进时间线。
+ * steps 只含当前生效版本，重规划前的旧步骤以 skipped 留在库里但不展示。
+ */
+export const planBriefStepSchema = z
+  .object({
+    ordinal: z.number().int().positive().max(PLAN_MAX_STEPS),
+    title: z.string().min(1).max(PLAN_STEP_TITLE_MAX),
+    status: planStepStatusSchema,
+    /** 已完成步骤的一句话产出；未完成时缺省 */
+    outputSummary: z.string().max(PLAN_STEP_SUMMARY_MAX).optional(),
+  })
+  .strict()
+export type PlanBriefStep = z.infer<typeof planBriefStepSchema>
+
+export const planBriefSchema = z
+  .object({
+    id: z.string().min(1),
+    /** 重规划版本号：首次为 0，每次重规划 +1 */
+    revision: z.number().int().nonnegative(),
+    status: planStatusSchema,
+    steps: z.array(planBriefStepSchema).max(PLAN_MAX_STEPS),
+  })
+  .strict()
+export type PlanBrief = z.infer<typeof planBriefSchema>
+
+/**
+ * 规划模型的结构化产出：只认 steps 与可选 reason。
+ * steps 为空表示目标无法拆分（或信息不足），调用方退回单次执行。
+ */
+export const planDraftSchema = z
+  .object({
+    steps: z
+      .array(
+        z
+          .object({
+            title: z.string().trim().min(1).max(PLAN_STEP_TITLE_MAX),
+            instruction: z.string().trim().min(1).max(PLAN_STEP_INSTRUCTION_MAX),
+          })
+          .strict(),
+      )
+      .max(PLAN_MAX_STEPS),
+    reason: z.string().trim().max(PLAN_REASON_MAX).optional(),
+  })
+  .strict()
+export type PlanDraft = z.infer<typeof planDraftSchema>

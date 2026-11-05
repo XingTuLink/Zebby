@@ -490,6 +490,7 @@ describe('工具调用多轮链路', () => {
         const frames =
           calls === 1
             ? [
+                { choices: [{ index: 0, delta: { reasoning_content: '先查工具。' } }] },
                 { choices: [{ index: 0, delta: { content: '我查一下。' } }] },
                 {
                   choices: [
@@ -567,6 +568,8 @@ describe('工具调用多轮链路', () => {
     expect(nativeCaptured[1]).toContain('"call_native_1"')
     expect(nativeCaptured[1]).toContain('"role":"tool"')
     expect(nativeCaptured[1]).toContain('Zebby 是一个多模型讨论室')
+    // 思考模式端点要求工具续答把上一轮 reasoning_content 原样带回，缺失会被 400 拒收
+    expect(nativeCaptured[1]).toContain('"reasoning_content":"先查工具。"')
     // 同一轮正文不会因为回填出现两次
     expect((nativeCaptured[1] ?? '').match(/我查一下。/g) ?? []).toHaveLength(1)
   }, 10000)

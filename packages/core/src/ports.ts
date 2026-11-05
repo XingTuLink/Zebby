@@ -25,6 +25,11 @@ export interface ChatMessage {
   content: string | ContentPart[]
   /** assistant：本轮发起的原生工具调用；回填结果时必须原样带回 */
   toolCalls?: ToolCallSpec[]
+  /**
+   * assistant：本轮思考内容。思考模式端点（DeepSeek thinking、Kimi K2 等）
+   * 在带工具调用的续答轮要求把上一轮思考原样回传，缺失会被直接 400 拒收。
+   */
+  reasoningContent?: string
   /** tool：对应 assistant 消息里的调用 id（OpenAI 必需） */
   toolCallId?: string
   /** tool：工具名（Ollama 用于对齐，OpenAI 忽略） */

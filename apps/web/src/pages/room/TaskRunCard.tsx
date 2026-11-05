@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ArrowUpRight, CalendarClock, ChevronDown, FileText, Loader2 } from 'lucide-react'
-import type { TaskRunPayload, TaskRunStatus } from '@zebby/shared'
+import type { PlanStepStatus, TaskRunPayload, TaskRunStatus } from '@zebby/shared'
 import { Markdown } from '../../components/Markdown.js'
 import { cn, Modal } from '../../components/ui.js'
 import { api } from '../../lib/api.js'
@@ -14,6 +14,15 @@ export const TASK_STATUS_TONE: Record<TaskRunStatus, string> = {
   failed: 'bg-danger-soft text-danger',
   skipped: 'bg-muted text-tertiary',
   needs_review: 'bg-warning-soft text-warning',
+}
+
+/** 计划步骤状态配色：与任务状态同一套语义色 */
+const PLAN_STEP_TONE: Record<PlanStepStatus, string> = {
+  pending: 'text-tertiary',
+  running: 'text-accent',
+  succeeded: 'text-success',
+  failed: 'text-danger',
+  skipped: 'text-tertiary',
 }
 
 /** 摘要折叠阈值：超过这个长度才给展开按钮，短摘要直接完整显示 */
@@ -32,6 +41,7 @@ export function TaskRunCard({
 }) {
   const { t } = useTranslation()
   const [expanded, setExpanded] = useState(false)
+  const [planOpen, setPlanOpen] = useState(false)
   const [reviewOpen, setReviewOpen] = useState(false)
   const [reportOpen, setReportOpen] = useState(false)
   const [reportText, setReportText] = useState<string | null>(null)
@@ -97,6 +107,53 @@ export function TaskRunCard({
             />
             {expanded ? t('task.card.collapse') : t('task.card.expand')}
           </button>
+        ) : null}
+
+        {payload.plan && payload.plan.steps.length > 0 ? (
+          <div className="mt-2 rounded-tag border border-line bg-muted/40">
+            <button
+              type="button"
+              onClick={() => setPlanOpen((v) => !v)}
+              className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-[11px] text-secondary transition-colors hover:text-content focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              <ChevronDown
+                size={11}
+                strokeWidth={1.6}
+                className={cn('transition-transform duration-[180ms]', planOpen ? '' : '-rotate-90')}
+              />
+              <span>{t('task.card.plan')}</span>
+              <span className="text-tertiary">
+                {t('task.card.planSteps', { total: payload.plan.steps.length })}
+              </span>
+              {payload.plan.revision > 0 ? (
+                <span className="text-tertiary">
+                  {t('task.card.planRevision', { revision: payload.plan.revision + 1 })}
+                </span>
+              ) : null}
+            </button>
+            {planOpen ? (
+              <ol className="space-y-1 px-2.5 pb-2 text-[12px] leading-relaxed">
+                {payload.plan.steps.map((step) => (
+                  <li key={step.ordinal} className="flex items-start gap-1.5">
+                    <span className="shrink-0 tabular-nums text-tertiary">{step.ordinal}.</span>
+                    <span className="min-w-0 flex-1 text-secondary">
+                      {step.title}
+                      {step.outputSummary ? (
+                        <span className="mt-0.5 block text-[11px] text-tertiary">
+                          {step.outputSummary}
+                        </span>
+                      ) : null}
+                    </span>
+                    <span
+                      className={cn('shrink-0 text-[10px]', PLAN_STEP_TONE[step.status])}
+                    >
+                      {t(`task.card.step.${step.status}`)}
+                    </span>
+                  </li>
+                ))}
+              </ol>
+            ) : null}
+          </div>
         ) : null}
 
         {payload.reviewNote ? (

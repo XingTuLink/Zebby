@@ -13,6 +13,10 @@ import type {
 } from '@zebby/db'
 import {
   AUTO_CHAIN_DIRECTIVE,
+  CHAT_PLANNER_PROMPT,
+  CHAT_PLAN_REVISION_PROMPT,
+  PLAN_REVISION_PROMPT,
+  PLANNER_PROMPT,
   SEAT_FUNCTION_PROMPTS,
   SIGNAL_DISCLAIMER,
   buildExpressionDirective,
@@ -580,6 +584,43 @@ export interface SuggestReviewerOptions {
   candidates: string[]
 }
 
+/** 计划步骤的前序产出：规划与步骤执行共用同一形状 */
+export interface PlanStepSummary {
+  title: string
+  status?: string
+  /** 一句话产出摘要（落库字段） */
+  outputSummary?: string | null
+  /** 本步完整产出：只在本次运行的内存中传递，不落库 */
+  outputText?: string | null
+}
+
+/** 规划触发：为任务生成执行计划 */
+export interface TaskPlanOptions {
+  /** 任务目标快照（任务名 + 执行说明） */
+  goal: string
+  /** 0 为首版，每次重规划递增 */
+  revision: number
+  /** 已完成步骤的产出 */
+  priorSteps: PlanStepSummary[]
+  /** 重规划原因或失败证据 */
+  failure?: string | null
+  /** 步骤数上限 */
+  maxSteps: number
+}
+
+/** 计划步骤执行：本步任务与前序产出 */
+export interface TaskPlanStepOptions extends PlanStepSummary {
+  /** 第几步（从 1 开始） */
+  index: number
+  /** 本版计划的总步数 */
+  total: number
+  /** 本步要求 */
+  instruction: string
+  priorSteps: PlanStepSummary[]
+  /** 是否最后一步：最后一步产出即最终交付物 */
+  isFinal: boolean
+}
+
 /** 定时任务的注入信息：执行人只看到任务本身与上次摘要，不读闲聊历史 */
 export interface TaskContextOptions {
   /** 任务展示名 */
@@ -596,6 +637,10 @@ export interface TaskContextOptions {
   review?: TaskReviewOptions | null
   /** 提议审阅人触发：只产出一条建议，不执行任务 */
   suggestReviewer?: SuggestReviewerOptions | null
+  /** 规划触发：产出执行计划，不执行任务 */
+  plan?: TaskPlanOptions | null
+  /** 计划步骤触发：只执行本步，并带上前序步骤产出 */
+  planStep?: TaskPlanStepOptions | null
 }
 
 export interface BuildContextOptions {
@@ -625,6 +670,10 @@ export interface BuildContextOptions {
   summaryBlock?: string | null
   /** 自由模式并行批次：同批同时在答的分身数量（含自己），用于注入分工提示 */
   parallelPeers?: number
+  /** 群聊复杂请求：本轮只产出执行计划，不回答 */
+  chatPlan?: TaskPlanOptions | null
+  /** 群聊计划中的一步：只完成本步，最后一步直接给出答复 */
+  chatPlanStep?: TaskPlanStepOptions | null
   /** 原生 function calling 的上一轮交换：按协议回填 assistant(tool_calls) + tool 结果 */
   nativeToolExchange?: NativeToolExchange | null
   /**
@@ -639,6 +688,8 @@ export interface NativeToolExchange {
   /** 发起调用的那一轮消息 id：历史窗口里用它替代原先的纯文本 assistant 消息 */
   assistantMessageId: string
   assistantText: string
+  /** 发起调用那一轮的思考内容：思考模式端点要求随工具调用一起回传 */
+  assistantReasoning?: string
   calls: ToolCallSpec[]
   results: Array<{ callId: string; name: string; text: string }>
 }
@@ -647,7 +698,12 @@ export interface NativeToolExchange {
 function nativeExchangeMessages(exchange?: NativeToolExchange | null): ChatMessage[] {
   if (!exchange || exchange.calls.length === 0) return []
   return [
-    { role: 'assistant', content: exchange.assistantText, toolCalls: exchange.calls },
+    {
+      role: 'assistant',
+      content: exchange.assistantText,
+      toolCalls: exchange.calls,
+      reasoningContent: exchange.assistantReasoning,
+    },
     ...exchange.results.map((result) => ({
       role: 'tool' as const,
       toolCallId: result.callId,
@@ -816,6 +872,8 @@ export function buildPersonaContext(
         '不要续写聊天记录的格式，也不要只输出一个名字。',
       RICH_CONTENT_RULES,
       ANTI_INJECTION,
+      opts.chatPlan ? buildChatPlanBlock(opts.chatPlan) : '',
+      opts.chatPlanStep ? buildPlanStepBlock(opts.chatPlanStep, true) : '',
     ]
     if (opts.autoChain) systemParts.push(AUTO_CHAIN_DIRECTIVE)
     if (opts.mentioned) systemParts.push(MENTION_DIRECTIVE)
@@ -825,6 +883,14 @@ export function buildPersonaContext(
     if (opts.toolsExhausted) systemParts.push(TOOLS_EXHAUSTED_DIRECTIVE)
     if (opts.parallelPeers && opts.parallelPeers > 1) {
       systemParts.push(PARALLEL_PEERS_DIRECTIVE(opts.parallelPeers))
+    }
+    // 转派/并行点名：这一轮只做这一份子任务
+    if (opts.callOnTask) {
+      systemParts.push(
+        '【本轮的独立任务】这一轮你只负责下面这一份任务（可能是主持人拆分，也可能是其他分身转派）；' +
+          '不要复述别人的任务，也不要假装已经了解他们的结论。\n' +
+          opts.callOnTask,
+      )
     }
     const filteredHistory = repos.messages
       .listLatest(room.id, HISTORY_WINDOW)
@@ -911,7 +977,7 @@ export function buildPersonaContext(
     blocks.push({
       role: 'system',
       content:
-        '【本轮的独立任务】主持人把本轮拆成了多份并行任务，你只负责下面这一份；' +
+        '【本轮的独立任务】这一轮你只负责下面这一份任务（可能是主持人拆分，也可能是其他分身转派）；' +
         '不要复述别人的任务，也不要假装已经了解他们的结论。\n' +
         opts.callOnTask,
     })
@@ -1009,6 +1075,8 @@ function buildTaskContext(
   if (task.suggestReviewer) {
     return buildSuggestReviewerContext(persona, triggerTs, task, task.suggestReviewer)
   }
+  // 规划单独成路：只给目标与前序产出，要求结构化 JSON 计划
+  if (task.plan) return buildPlanContext(persona, triggerTs, task, task.plan)
   const skillsBlock = buildSkillsBlock(
     repos,
     room,
@@ -1047,8 +1115,12 @@ function buildTaskContext(
     task.retryFeedback
       ? `【上次尝试未通过校验】\n${task.retryFeedback}\n请针对缺失项重新产出完整结果。`
       : '',
-    '这是定时触发的一次性执行，不是群聊：只完成本任务并给出产出，' +
-      '不要回应、续写或引用聊天历史，不要点名其他分身，也不要宣布后续计划。',
+    task.planStep ? buildPlanStepBlock(task.planStep) : '',
+    task.planStep
+      ? '这是定时触发的一次性执行中的一步，不是群聊：只完成本步并给出产出，' +
+        '不要回应、续写或引用聊天历史，不要点名其他分身，也不要宣布后续计划。'
+      : '这是定时触发的一次性执行，不是群聊：只完成本任务并给出产出，' +
+        '不要回应、续写或引用聊天历史，不要点名其他分身，也不要宣布后续计划。',
     RICH_CONTENT_RULES,
     ANTI_INJECTION,
   ]
@@ -1108,6 +1180,100 @@ function buildSuggestReviewerContext(
     `【候选审阅人】\n${options.candidates.map((name) => `- ${name}`).join('\n')}`,
     '这是一次建议，不是执行任务：不要产出任务正文，不要调用工具，也不要输出静默标记。',
     '只输出一行「名字：理由」，名字必须来自候选名单，理由不超过 40 字；都不合适时输出「无：理由」。',
+    ANTI_INJECTION,
+  ]
+    .filter(Boolean)
+    .join('\n\n')
+  return [{ role: 'system', content: system }]
+}
+
+/** 前序步骤排版：带标题、状态与产出；outputText 已由调用方截断 */
+function formatPlanSteps(steps: readonly PlanStepSummary[], withOutput: boolean): string {
+  return steps
+    .map((step, index) => {
+      const lines = [`${index + 1}. ${step.title}${step.status ? `（${step.status}）` : ''}`]
+      if (withOutput && step.outputSummary) lines.push(`   摘要：${step.outputSummary}`)
+      if (withOutput && step.outputText) lines.push(`   完整产出：\n${step.outputText}`)
+      return lines.join('\n')
+    })
+    .join('\n')
+}
+
+/** 本步任务区块：让执行人只做这一步，并直接复用前序产出 */
+function buildPlanStepBlock(step: TaskPlanStepOptions, chat = false): string {
+  const lines = [
+    '【本轮执行计划】',
+    chat
+      ? `这个请求被拆成 ${step.total} 步，你正在处理第 ${step.index} 步：${step.title}`
+      : `本任务被拆成 ${step.total} 步，你正在执行第 ${step.index} 步：${step.title}`,
+    `本步要求：${step.instruction}`,
+  ]
+  if (step.priorSteps.length > 0) {
+    lines.push(
+      '【前序步骤产出】（直接使用这些结果，不要重复已有劳动，也不要改写前序结论）',
+      formatPlanSteps(step.priorSteps, true),
+    )
+  }
+  lines.push(
+    step.isFinal
+      ? chat
+        ? '本步是最后一步：直接给出面向群聊用户的完整答复，像平常聊天一样自然；' +
+          '不要提计划、步骤、进度或下一步安排。'
+        : '本步是最后一步：产出就是本次任务的最终交付物，必须满足全部产出要求；' +
+          '直接给出完整结果，不要描述计划、不要写下一步安排。'
+      : chat
+        ? '本步不是最后一步：只完成本步并给出可用产出，不要提前做后续步骤，' +
+          '也不要给出最终答复；你的产出会被下一步直接使用。'
+        : '本步不是最后一步：只完成本步并给出可用产出，不要提前做后续步骤，' +
+          '也不要写最终交付物的标题；你的产出会被下一步直接使用。',
+  )
+  return lines.join('\n')
+}
+
+/**
+ * 群聊规划区块：在正常群聊上下文末尾追加一次"只出计划"的硬指令。
+ * 规划调用能看到聊天历史，但本轮不回答、不调工具，只输出结构化 JSON。
+ */
+function buildChatPlanBlock(plan: TaskPlanOptions): string {
+  const lines = [
+    plan.revision > 0 ? CHAT_PLAN_REVISION_PROMPT : CHAT_PLANNER_PROMPT,
+    `【本次请求】\n${plan.goal}`,
+  ]
+  if (plan.priorSteps.length > 0) {
+    lines.push(`【已完成步骤】\n${formatPlanSteps(plan.priorSteps, true)}`)
+  }
+  if (plan.failure) lines.push(`【上次中断或未通过的原因】\n${plan.failure}`)
+  lines.push(
+    `【步骤数上限】${plan.maxSteps}`,
+    '这是规划环节，不是回答：不要回应用户，不要调用工具，不要输出静默标记或动作块，只输出 JSON。',
+  )
+  return lines.join('\n\n')
+}
+
+/**
+ * 规划上下文：只给目标、产出要求与前序产出，要求结构化 JSON 计划。
+ * 规划人不执行任务、不调工具，避免规划阶段产生副作用或把正文混进计划。
+ */
+function buildPlanContext(
+  persona: PersonaRow,
+  triggerTs: number,
+  task: TaskContextOptions,
+  plan: TaskPlanOptions,
+): ChatMessage[] {
+  const requirements = buildTaskRequirements(task.outputSpec)
+  const system = [
+    `当前时间：${formatDateTime(triggerTs)}`,
+    `你叫${persona.name}，正在为房间定时任务规划执行步骤。`,
+    plan.revision > 0 ? PLAN_REVISION_PROMPT : PLANNER_PROMPT,
+    `【任务目标】\n任务名称：${task.name}`,
+    task.description.trim() ? `执行说明：${task.description.trim()}` : '',
+    requirements,
+    plan.priorSteps.length > 0
+      ? `【已完成步骤】\n${formatPlanSteps(plan.priorSteps, true)}`
+      : '',
+    plan.failure ? `【上次中断或未通过的原因】\n${plan.failure}` : '',
+    `【步骤数上限】${plan.maxSteps}`,
+    '这是规划环节，不是执行：不要产出任务正文，不要调用工具，不要输出静默标记或动作块。',
     ANTI_INJECTION,
   ]
     .filter(Boolean)

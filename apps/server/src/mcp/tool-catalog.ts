@@ -10,6 +10,9 @@ export const TOOL_CATALOG_BUDGET = 2800
 export const TOOL_CATALOG_MAX = 20
 /** 溢出工具紧凑行（服务器分组 + 必填参数）的字符上限 */
 const TOOL_OVERFLOW_BUDGET = 600
+/** 连接器目录（服务器名 + 工具数 + 已绑定数）的字符上限与最多展示台数 */
+const TOOL_SERVERS_BUDGET = 640
+const TOOL_SERVERS_MAX = 10
 /** 工具描述截断长度 */
 const DESCRIPTION_MAX = 120
 /** 参数摘要截断长度 */
@@ -85,7 +88,7 @@ function buildOverflowItem(serverName: string, name: string, inputSchemaJson: st
  */
 function buildOverflowLine(items: OverflowTool[]): string | null {
   if (items.length === 0) return null
-  const head = '（其余已绑定工具可直接调用，括号内为必填参数：'
+  const head = '（其余已绑定工具可直接调用，也可用 内置工具 / tool.search 检索；括号内为必填参数：'
   const tail = '）'
   /** 给末尾「 等 N 个」预留位置，避免补字数时超出预算 */
   const reserve = 8
@@ -190,6 +193,38 @@ export function buildToolsBlock(
     }
     lines.push(line)
     used += line.length + 1
+  }
+
+  // 连接器目录：工具多的服务器不可能全量展开，这里只给服务器名、id、工具数与已绑定数，
+  // 并明确指路 tool.search；否则模型会以为没展开的能力根本不存在。
+  const active = [...available.values()].filter(({ server }) => server.enabled)
+  if (active.length > 0) {
+    const boundCount = new Map<string, number>()
+    for (const binding of bindings) {
+      boundCount.set(binding.serverId, (boundCount.get(binding.serverId) ?? 0) + 1)
+    }
+    const overview: string[] = []
+    let overviewUsed = 0
+    let overviewShown = 0
+    for (const { server, tools } of active) {
+      if (overviewShown >= TOOL_SERVERS_MAX) break
+      const line =
+        `- ${neutralize(server.name)}（id: ${server.id}）：${tools.length} 个工具，` +
+        `已绑定 ${boundCount.get(server.id) ?? 0} 个`
+      if (overviewUsed + line.length > TOOL_SERVERS_BUDGET) break
+      overview.push(line)
+      overviewUsed += line.length + 1
+      overviewShown += 1
+    }
+    if (overview.length > 0) {
+      lines.push(
+        '【外部工具服务器】（未列出的工具用 内置工具 / tool.search 按关键词或服务器检索，tool.describe 看完整参数）',
+      )
+      lines.push(...overview)
+      if (overviewShown < active.length) {
+        lines.push('（其余服务器省略，同样可用 tool.search 检索）')
+      }
+    }
   }
 
   if (lines.length === 0) return null

@@ -369,6 +369,38 @@ describe('内置工具身份', () => {
   })
 })
 
+describe('room.delegate', () => {
+  test('把目标与任务交给发言链路注入的 delegate，并校验必填参数', async () => {
+    const repos = setup()
+    const tools = new BuiltinTools(repos, filesDir)
+    const calls: Array<[string, string]> = []
+    const context = {
+      ...contextOf(repos),
+      delegate: (target: string, task: string) => {
+        calls.push([target, task])
+        return { text: '已转派', isError: false }
+      },
+    }
+
+    const ok = await tools.run(
+      'room.delegate',
+      { target: '企业微信助手', task: '把通讯录导出成 CSV' },
+      context,
+    )
+    expect(ok).toEqual({ text: '已转派', isError: false })
+    expect(calls).toEqual([['企业微信助手', '把通讯录导出成 CSV']])
+
+    expect((await tools.run('room.delegate', { task: '导出通讯录' }, context)).isError).toBe(true)
+    expect((await tools.run('room.delegate', { target: '企业微信助手' }, context)).isError).toBe(
+      true,
+    )
+    // 没有发言链路注入时明确失败，不静默吞掉
+    expect(
+      (await tools.run('room.delegate', { target: 'x', task: 'y' }, contextOf(repos))).isError,
+    ).toBe(true)
+  })
+})
+
 describe('skill.load', () => {
   test('只加载已绑定给本分身的技能，未绑定的拒绝并给出可加载名单', async () => {
     const repos = setup()

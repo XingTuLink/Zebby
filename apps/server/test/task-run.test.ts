@@ -12,6 +12,7 @@ import {
   validateTaskOutput,
   type TaskExecutor,
 } from '../src/domain/task-run.js'
+import { parsePlanDraft } from '../src/domain/plan.js'
 import { taskRunNow, taskUpdate } from '../src/tools/task.js'
 import { BuiltinTools } from '../src/tools/builtin.js'
 
@@ -84,11 +85,13 @@ function setup() {
     reviewMode?: 'none' | 'persona' | 'human'
     reviewerPersonaId?: string | null
     outputSpecJson?: string
+    name?: string
+    description?: string
   } = {}) {
     return repos.roomTasks.create({
       roomId: room.id,
-      name: '每日速递',
-      description: '搜集竞品动态',
+      name: patch.name ?? '每日速递',
+      description: patch.description ?? '搜集竞品动态',
       cronExpr: '30 9 * * *',
       timezone: 'Asia/Shanghai',
       executorPersonaId:
@@ -260,6 +263,132 @@ describe('执行链', () => {
       .listLatest(room.id, 10)
       .find((m) => m.type === 'task_run')
     expect(JSON.parse(card!.payloadJson).reviewerName).toBe('审阅人')
+  })
+})
+
+describe('计划与重规划', () => {
+  /** 多步计划：先检索、再汇总 */
+  const TWO_STEPS = JSON.stringify({
+    steps: [
+      { title: '检索竞品动态', instruction: '搜集近一周的版本与价格变化' },
+      { title: '汇总成日报', instruction: '整理成条目，附来源与日期' },
+    ],
+  })
+  /** 重规划只补一步 */
+  const ONE_STEP = JSON.stringify({
+    steps: [{ title: '补齐来源', instruction: '为已有结论补充可核验的来源链接' }],
+  })
+  /** 足够长且含多步线索，才触发规划门槛 */
+  const COMPLEX_DESCRIPTION =
+    '先检索竞品近一周的版本与价格变化，再核对发布时间是否准确，最后汇总成每日速递并附来源链接'
+
+  /** 记录静默/隐藏调用的假执行器，用来验证规划、步骤与收口顺序 */
+  function makePlannedExecutor(
+    script: (call: { index: number; silent: boolean; quiet: boolean }) => TaskInvokeResult,
+  ) {
+    const calls: { name: string; silent: boolean; quiet: boolean }[] = []
+    const executor: TaskExecutor & { calls: typeof calls } = {
+      calls,
+      precheck: () => null,
+      async runTask(_room, target, _context, opts) {
+        const call = {
+          name: target.persona.name,
+          silent: Boolean(opts?.silent),
+          quiet: Boolean(opts?.quiet),
+        }
+        calls.push(call)
+        return script({ index: calls.length, silent: call.silent, quiet: call.quiet })
+      },
+    }
+    return executor
+  }
+
+  test('复杂任务先规划，再按步执行并落库', async () => {
+    const { repos, room, createTask } = setup()
+    const task = createTask({
+      description: COMPLEX_DESCRIPTION,
+      outputSpecJson: JSON.stringify({ requireSources: true }),
+    })
+    const executor = makePlannedExecutor((call) => {
+      if (call.silent) return spoke(TWO_STEPS)
+      // 中间步骤给可用产出，最后一步给完整交付物
+      return spoke(call.quiet ? '竞品 A 发布了 v2.1，价格下调到 99 元' : VALID_OUTPUT)
+    })
+    const service = new TaskRunService(repos, executor, fakeHub)
+    await service.run(task, 'schedule', task.nextRunAt)
+
+    expect(executor.calls.map((call) => [call.silent, call.quiet])).toEqual([
+      [true, false],
+      [false, true],
+      [false, false],
+    ])
+    const run = repos.roomTaskRuns.latestByTask(task.id)
+    expect(run?.status).toBe('succeeded')
+
+    const plan = repos.plans.latestByTask(task.id)
+    expect(plan?.status).toBe('succeeded')
+    expect(plan?.revision).toBe(0)
+    expect(repos.plans.listSteps(plan!.id).map((step) => step.status)).toEqual([
+      'succeeded',
+      'succeeded',
+    ])
+
+    const card = repos.messages
+      .listLatest(room.id, 10)
+      .find((message) => message.type === 'task_run')
+    const payload = JSON.parse(card!.payloadJson)
+    expect(payload.plan.steps).toHaveLength(2)
+    expect(payload.plan.status).toBe('succeeded')
+  })
+
+  test('步骤失败后带证据重规划一次并完成', async () => {
+    const { repos, createTask } = setup()
+    const task = createTask({
+      description: COMPLEX_DESCRIPTION,
+      outputSpecJson: JSON.stringify({ requireSources: true }),
+    })
+    const executor = makePlannedExecutor((call) => {
+      if (call.silent) return spoke(call.index === 4 ? ONE_STEP : TWO_STEPS)
+      if (call.quiet) return spoke('竞品 A 发布了 v2.1')
+      // 首版最后一步缺少来源 → 触发重规划；重规划后的步骤给完整交付物
+      return spoke(call.index === 3 ? '只有结论，没有来源链接。' : VALID_OUTPUT)
+    })
+    const service = new TaskRunService(repos, executor, fakeHub)
+    await service.run(task, 'schedule', task.nextRunAt)
+
+    // 规划 → 两步 → 重规划 → 补一步
+    expect(executor.calls).toHaveLength(5)
+    const run = repos.roomTaskRuns.latestByTask(task.id)
+    expect(run?.status).toBe('succeeded')
+
+    const plans = repos.plans.latestByTaskRun(run!.id)
+    expect(plans?.revision).toBe(1)
+    expect(plans?.status).toBe('succeeded')
+    expect(repos.plans.listSteps(plans!.id).map((step) => step.status)).toEqual(['succeeded'])
+  })
+
+  test('规划只拆出一步时退回单次执行，不留下空计划', async () => {
+    const { repos, createTask } = setup()
+    const task = createTask({
+      description: COMPLEX_DESCRIPTION,
+      outputSpecJson: JSON.stringify({ requireSources: true }),
+    })
+    const executor = makePlannedExecutor((call) =>
+      spoke(call.silent ? ONE_STEP : VALID_OUTPUT),
+    )
+    const service = new TaskRunService(repos, executor, fakeHub)
+    await service.run(task, 'schedule', task.nextRunAt)
+
+    expect(executor.calls).toHaveLength(2)
+    expect(repos.roomTaskRuns.latestByTask(task.id)?.status).toBe('succeeded')
+    expect(repos.plans.latestByTask(task.id)).toBeNull()
+  })
+
+  test('规划输出容忍代码围栏与非 JSON 前缀', () => {
+    const wrapped = '计划如下：\n```json\n' + TWO_STEPS + '\n```'
+    const draft = parsePlanDraft(wrapped)
+    expect(draft?.steps.map((step) => step.title)).toEqual(['检索竞品动态', '汇总成日报'])
+    expect(parsePlanDraft('这一步无法拆成 JSON')).toBeNull()
   })
 })
 

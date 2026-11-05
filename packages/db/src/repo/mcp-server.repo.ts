@@ -192,7 +192,8 @@ export class McpServerRepository {
       .select()
       .from(personaMcpTools)
       .where(eq(personaMcpTools.personaId, personaId))
-      .orderBy(asc(personaMcpTools.createdAt))
+      // createdAt 相同（同毫秒批量绑定）时按写入顺序兜底，否则原生函数名里的序号会抖动
+      .orderBy(asc(personaMcpTools.createdAt), sql`persona_mcp_tools.rowid`)
       .all()
   }
 
@@ -205,12 +206,24 @@ export class McpServerRepository {
       seen.add(key)
       return true
     })
+    // 保留原有绑定的创建时间：整体删除重写会打乱顺序，进而让原生函数名里的序号漂移
+    const existing = new Map(
+      this.listBindings(personaId).map((row) => [
+        `${row.serverId}\u0000${row.toolName}`,
+        row.createdAt,
+      ]),
+    )
     const now = new Date()
     this.db.transaction((tx) => {
       tx.delete(personaMcpTools).where(eq(personaMcpTools.personaId, personaId)).run()
       if (unique.length === 0) return
       tx.insert(personaMcpTools)
-        .values(unique.map((binding) => ({ personaId, ...binding, createdAt: now })))
+        .values(
+          unique.map((binding) => {
+            const key = `${binding.serverId}\u0000${binding.toolName}`
+            return { personaId, ...binding, createdAt: existing.get(key) ?? now }
+          }),
+        )
         .run()
     })
   }

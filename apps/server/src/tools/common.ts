@@ -25,6 +25,8 @@ export interface BuiltinToolContext {
   signal?: AbortSignal
   /** 执行中实时输出回调（目前只有 shell.run 使用），用于前端进度回显 */
   onOutput?: (stream: 'stdout' | 'stderr', text: string) => void
+  /** 转派任务给另一个分身：由发言链路注入；未注入时 room.delegate 不可用 */
+  delegate?: (target: string, task: string) => BuiltinToolResult
 }
 
 /** 工具失败：统一收敛成模型可读的一行说明 */

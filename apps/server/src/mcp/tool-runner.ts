@@ -6,6 +6,7 @@ import {
   BUILTIN_SERVER_NAME,
   findBuiltinTool,
   isBuiltinServerName,
+  type BuiltinToolResult,
   type BuiltinTools,
 } from '../tools/builtin.js'
 import { McpRuntimeError, type McpClientManager } from './client-manager.js'
@@ -57,6 +58,8 @@ export interface ToolRunContext {
   turnId?: string
   /** 管理员发言触发时放行全局配置工具 */
   configAccess?: boolean
+  /** 转派任务给本房间其他分身；由发言链路注入，未注入时 room.delegate 不可用 */
+  delegate?: (target: string, task: string) => BuiltinToolResult
 }
 
 /** 发言链路依赖的最小执行器接口（测试可注入替身） */
@@ -289,6 +292,7 @@ export class ToolRunner implements ToolExecutor {
             messageId: context.messageId,
             turnId: context.turnId,
             configAccess: context.configAccess,
+            delegate: context.delegate,
             signal,
             onOutput: (_stream, text) => {
               appendProgress(record, text)

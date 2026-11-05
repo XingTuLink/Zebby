@@ -86,6 +86,7 @@ interface Harness {
   app: ReturnType<typeof createApp>
   hub: RoomHub
   repos: Repositories
+  invoker: InvokeService
   port: number
   captured: Array<{ model: string; raw: string }>
 }
@@ -137,7 +138,7 @@ async function setup(
     websocket: hub.handler,
   })
   live = server
-  return { app: asAuthedApp(app, wsToken), hub, repos, port: server.port!, captured }
+  return { app: asAuthedApp(app, wsToken), hub, repos, invoker, port: server.port!, captured }
 }
 
 async function makePersona(
@@ -617,6 +618,35 @@ describe('自由模式自动接龙', () => {
         ms.some((m) => m.personaId === fac.personaId && m.status === 'done') &&
         ms.some((m) => m.personaId === clerk.personaId && m.status === 'done')
       )
+    })
+    expect(modelCallCount(h.captured, 'clerk')).toBe(1)
+  })
+
+  test('房间已有历史草案时，续聊仍按正文点名把秘书请出来', async () => {
+    const h = await setup({
+      fac: '改为 5 页、只讲平台本身。\n秘书，请按此重出 5 页大纲，不要编造产品能力。',
+      clerk: '已按 5 页重出大纲。',
+    })
+    const fac = await makePersona(h.app, 'fac', '主持人')
+    const clerk = await makePersona(h.app, 'clerk', '秘书')
+    const roomId = await openRoom(h.app, [fac.personaId, clerk.personaId], {
+      mode: 'meeting',
+      maxRounds: 1,
+      seatRoles: { facilitator: fac.personaId, clerk: clerk.personaId },
+    })
+    // 上一轮讨论已经起过草案：历史草案不该把本次续聊在主持人说完第一句就掐掉
+    h.repos.decisions.create({
+      roomId,
+      draftspersonPersonaId: fac.personaId,
+      body: '旧版 15 页大纲草案',
+      status: 'draft',
+      windowExpiresAt: new Date(Date.now() + 60_000),
+    })
+
+    await postHuman(h.app, roomId, '简短一点，5 页就行')
+    await waitFor(async () => {
+      const ms = await listMessages(h.app, roomId)
+      return ms.some((m) => m.personaId === clerk.personaId && m.status === 'done')
     })
     expect(modelCallCount(h.captured, 'clerk')).toBe(1)
   })
@@ -1424,5 +1454,53 @@ describe('自由模式自动接龙', () => {
     expect(prepared).toBe(0)
     const ms = await listMessages(h.app, roomId)
     expect(ms.filter((m) => m.personaId === sum.personaId)).toHaveLength(0)
+  })
+})
+
+describe('room.delegate 分身转派', () => {
+  test('在席目标被点名接手一轮，任务说明原样注入它的上下文', async () => {
+    const h = await setup({ m1: '收到，我安排下去', m2: '通讯录我导出成 CSV' })
+    const p1 = await makePersona(h.app, 'm1', '通用助手')
+    const p2 = await makePersona(h.app, 'm2', '企业微信助手')
+    const roomId = await openRoom(h.app, [p1.personaId, p2.personaId])
+
+    const result = (h.invoker as any).delegateTask(
+      h.repos.rooms.get(roomId)!,
+      p1.personaId,
+      '企业微信助手',
+      '把企业微信通讯录导出成 CSV，放在工作区根目录',
+      0,
+    )
+    expect(result.isError).toBe(false)
+
+    await waitFor(async () => {
+      const ms = await listMessages(h.app, roomId)
+      return ms.some((m) => m.personaId === p2.personaId && m.status === 'done')
+    })
+    // 只叫了被转派者，转派者自己不会被额外触发
+    expect(modelCallCount(h.captured, 'm2')).toBe(1)
+    expect(modelCallCount(h.captured, 'm1')).toBe(0)
+    const body = h.captured.find((b) => b.model === 'm2')!.raw
+    expect(body).toContain('本轮的独立任务')
+    expect(body).toContain('把企业微信通讯录导出成 CSV')
+  })
+
+  test('不在席返回拉人指引；转给自己与超出转派层数直接拒绝', async () => {
+    const h = await setup({ m1: '好', m2: '好' })
+    const p1 = await makePersona(h.app, 'm1', '通用助手')
+    const p2 = await makePersona(h.app, 'm2', '企业微信助手')
+    const roomId = await openRoom(h.app, [p1.personaId])
+    const room = h.repos.rooms.get(roomId)!
+    const delegate = (target: string, depth = 0) =>
+      (h.invoker as any).delegateTask(room, p1.personaId, target, '导出通讯录', depth)
+
+    const away = delegate('企业微信助手')
+    expect(away.isError).toBe(false)
+    expect(away.text).toContain('room.addPersona')
+    expect(away.text).toContain(p2.personaId)
+    expect(h.captured).toHaveLength(0)
+
+    expect(delegate('通用助手').isError).toBe(true)
+    expect(delegate('企业微信助手', 2).isError).toBe(true)
   })
 })

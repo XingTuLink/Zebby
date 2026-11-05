@@ -359,12 +359,14 @@ describe('MCP 服务器 · 连接与绑定', () => {
     ).json()
     expect(fetched.bindings).toHaveLength(1)
 
+    // 失效工具不报错也不落盘：避免一条看不见的旧绑定让整次保存失败
     const unknownTool = await app.request(`/api/personas/${personaId}/mcp-tools`, {
       method: 'PUT',
       headers: jsonHeaders(cookie),
       body: JSON.stringify({ bindings: [{ serverId: created.id, toolName: 'missing' }] }),
     })
-    expect(unknownTool.status).toBe(400)
+    expect(unknownTool.status).toBe(200)
+    expect(((await unknownTool.json()) as any).bindings).toEqual([])
   }, 30_000)
 
   test('访客会话无法访问组织级工具资源（403）', async () => {

@@ -20,6 +20,11 @@ export interface NativeToolSet {
   definitions: ToolDefinitionSpec[]
   /** 原生函数名 → 宿主 (server, tool)；调用回来时据此还原 */
   resolve: Map<string, NativeToolTarget>
+  /**
+   * 工具名 token → 宿主工具：函数名里的序号会随绑定顺序变化而漂移，
+   * 模型沿用历史里的旧函数名时按 token 兜底还原；同名工具无法区分时记 null。
+   */
+  aliases: Map<string, NativeToolTarget | null>
 }
 
 /**
@@ -73,6 +78,7 @@ export function buildNativeTools(
   const videoReady = repos.modelConfigs.getDefault(room.workspaceId, 'video') !== null
   const definitions: ToolDefinitionSpec[] = []
   const resolve = new Map<string, NativeToolTarget>()
+  const aliases = new Map<string, NativeToolTarget | null>()
   const usedNames = new Set<string>()
 
   const claimName = (base: string): string => {
@@ -118,18 +124,22 @@ export function buildNativeTools(
     const tool = entry.tools.find((item) => item.name === binding.toolName)
     if (!tool) continue
     mcpIndex += 1
-    const name = claimName(`mcp_${mcpIndex}_${asciiToken(tool.name, 'tool')}`)
+    const token = asciiToken(tool.name, 'tool')
+    const name = claimName(`mcp_${mcpIndex}_${token}`)
     const description = `【${entry.server.name} / ${tool.name}】${tool.description}`
     definitions.push({
       name,
       description: description.slice(0, NATIVE_DESCRIPTION_MAX),
       parameters: parseParameters(tool.inputSchemaJson),
     })
-    resolve.set(name, { server: entry.server.name, tool: tool.name })
+    const target: NativeToolTarget = { server: entry.server.name, tool: tool.name }
+    resolve.set(name, target)
+    // 同一个 token 对应多个服务器/工具时无法唯一还原，置空表示「不猜」
+    aliases.set(token, aliases.has(token) ? null : target)
   }
 
   if (definitions.length === 0) return null
-  return { definitions, resolve }
+  return { definitions, resolve, aliases }
 }
 
 /** 模型回传的 arguments 是 JSON 字符串；容错解析成对象，失败时按空参数执行 */
@@ -142,6 +152,16 @@ function parseCallArguments(raw: string): Record<string, unknown> {
   } catch {
     return {}
   }
+}
+
+/**
+ * 旧函数名兜底：绑定顺序变化后 mcp_<序号>_<工具名> 的序号会漂移，
+ * 模型可能沿用历史里的旧序号。按工具名 token 唯一命中时还原，歧义则维持未绑定。
+ */
+function recoverTarget(set: NativeToolSet, name: string): NativeToolTarget | undefined {
+  const match = /^mcp_\d+_(.+)$/.exec(name)
+  if (!match) return undefined
+  return set.aliases.get(match[1]!) ?? undefined
 }
 
 /**
@@ -161,7 +181,7 @@ export function resolveNativeToolCalls(
       dropped += 1
       continue
     }
-    const target = set.resolve.get(call.name)
+    const target = set.resolve.get(call.name) ?? recoverTarget(set, call.name)
     requests.push({
       id: call.id,
       nativeName: call.name,

@@ -616,3 +616,116 @@ describe('发言主链路', () => {
     client.ws.close()
   })
 })
+
+/* ------------------------------ 群聊计划 ------------------------------ */
+
+/** 按系统提示分流：规划请求回计划 JSON，步骤请求回对应步骤正文，普通请求回默认正文 */
+function planningFetch(reply: {
+  plan: unknown
+  step: string
+  final: string
+  plain: string
+}): { fetchImpl: FetchLike; calls: () => number } {
+  let calls = 0
+  const fetchImpl: FetchLike = (_input, init) => {
+    const body = JSON.parse(String(init?.body ?? '{}'))
+    const system = JSON.stringify(body.messages ?? [])
+    calls += 1
+    const content =
+      system.includes('先规划再执行') || system.includes('重规划模式')
+        ? JSON.stringify(reply.plan)
+        : system.includes('本步是最后一步')
+          ? reply.final
+          : system.includes('本步不是最后一步')
+            ? reply.step
+            : reply.plain
+    const encoder = new TextEncoder()
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode(
+            `data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n`,
+          ),
+        )
+        controller.enqueue(
+          encoder.encode(
+            `data: ${JSON.stringify({ usage: { prompt_tokens: 10, completion_tokens: 4 } })}\n\n`,
+          ),
+        )
+        controller.enqueue(encoder.encode('data: [DONE]\n\n'))
+        controller.close()
+      },
+    })
+    return Promise.resolve(
+      new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+    )
+  }
+  return { fetchImpl, calls: () => calls }
+}
+
+describe('群聊计划', () => {
+  test('复杂请求先规划再执行：中间步骤不上墙，时间线只留最后一步答复', async () => {
+    const { fetchImpl, calls } = planningFetch({
+      plan: {
+        steps: [
+          { title: '归纳价值点', instruction: '找出三个核心价值点' },
+          { title: '给出答复', instruction: '汇总成一段可以直接发到群里的话' },
+        ],
+      },
+      step: '三个核心价值点：甲、乙、丙',
+      final: '最终答复',
+      plain: '普通回复',
+    })
+    const h = await setup(fetchImpl)
+    const { personaId } = await makePersona(h.app, 'planner', '规划者')
+    const roomId = await openRoom(h.app, [personaId], AUTO_CHAIN_OFF)
+
+    const client = watch(roomId, h.port)
+    await client.hello()
+    await waitEvent(client.events, (e) => e.event === 'snapshot')
+
+    const question =
+      '请帮我系统梳理一下这个方案：先归纳三个核心价值点，再对比两种落地路径的投入与风险，' +
+      '然后给出推荐顺序，最后整理成一段能直接发到群里的话，让大家一眼看懂重点和下一步。'
+    await postHuman(h.app, roomId, question)
+    const res = await invoke(h.app, roomId, { target: 'personas', personaIds: [personaId] })
+    expect(res.status).toBe(202)
+
+    const done = await waitEvent(client.events, (e) => e.event === 'message.done')
+    expect(done.payload.text).toBe('最终答复')
+    // 一次规划 + 两步执行
+    expect(calls()).toBe(3)
+
+    // 时间线只保留最后一步：中间步骤落 status 行，不进任何读取面
+    const timeline = h.repos.messages.listLatest(roomId, 10)
+    const personaTexts = timeline
+      .filter((m) => m.senderKind === 'persona')
+      .map((m) => JSON.parse(m.payloadJson).text)
+    expect(personaTexts).toEqual(['最终答复'])
+    expect(JSON.stringify(timeline)).not.toContain('三个核心价值点：甲、乙、丙')
+    client.ws.close()
+  })
+
+  test('短寒暄不规划：一次生成直接回复', async () => {
+    const { fetchImpl, calls } = planningFetch({
+      plan: { steps: [{ title: '不该出现', instruction: '不该出现' }] },
+      step: '不该出现',
+      final: '不该出现',
+      plain: '普通回复',
+    })
+    const h = await setup(fetchImpl)
+    const { personaId } = await makePersona(h.app, 'plain', '闲聊者')
+    const roomId = await openRoom(h.app, [personaId], AUTO_CHAIN_OFF)
+
+    const client = watch(roomId, h.port)
+    await client.hello()
+    await waitEvent(client.events, (e) => e.event === 'snapshot')
+
+    await postHuman(h.app, roomId, '这个方案怎么样？')
+    await invoke(h.app, roomId, { target: 'personas', personaIds: [personaId] })
+    const done = await waitEvent(client.events, (e) => e.event === 'message.done')
+    expect(done.payload.text).toBe('普通回复')
+    expect(calls()).toBe(1)
+    client.ws.close()
+  })
+})

@@ -1554,19 +1554,17 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     if (!parsed.success) {
       return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
     }
-    // 只允许绑定未归档且缓存中确实存在的工具
+    // 只落盘未归档且缓存中确实存在的工具；失效绑定（服务器停用、工具已下线）
+    // 直接丢弃，避免一条看不见的旧绑定让整次保存都失败
     const available = new Map(
       repos.mcpServers
         .listActiveWithTools(DEFAULT_WORKSPACE_ID)
         .map(({ server, tools }) => [server.id, new Set(tools.map((tool) => tool.name))]),
     )
-    const invalid = parsed.data.bindings.some(
-      (binding) => !available.get(binding.serverId)?.has(binding.toolName),
+    const valid = parsed.data.bindings.filter((binding) =>
+      available.get(binding.serverId)?.has(binding.toolName),
     )
-    if (invalid) {
-      return errorEnvelope(c, 400, 'mcp_tool_unavailable', 'mcp.toolUnavailable')
-    }
-    repos.mcpServers.setBindings(personaId, parsed.data.bindings)
+    repos.mcpServers.setBindings(personaId, valid)
     return c.json(boundMcpToolsPayload(personaId))
   })
 

@@ -272,6 +272,99 @@ describe('全局配置提案', () => {
     expect(created).toBeTruthy()
   })
 
+  test('persona.create 可一并绑定外部工具与追加技能', async () => {
+    const { app, repos, adminCookie } = setup()
+    const modelConfigId = await createModel(app, adminCookie)
+    const room = repos.rooms.get(await createRoom(app, adminCookie))!
+    const server = repos.mcpServers.create({
+      workspaceId: DEFAULT_WORKSPACE_ID,
+      name: '企业微信',
+      nameKey: '企业微信',
+      transport: 'stdio',
+      command: 'bun',
+    })
+    repos.mcpServers.replaceTools(server.id, [
+      {
+        name: 'send_message',
+        description: '发送企业微信消息',
+        inputSchemaJson: '{"type":"object","properties":{"text":{"type":"string"}}}',
+      },
+      {
+        name: 'list_departments',
+        description: '列出部门',
+        inputSchemaJson: '{"type":"object","properties":{}}',
+      },
+    ])
+    repos.skills.create({
+      workspaceId: DEFAULT_WORKSPACE_ID,
+      name: '企微话术',
+      description: '企业微信沟通话术',
+      body: '对外沟通使用统一话术。',
+    })
+    const name = `企微分身-${randomUUID().slice(0, 6)}`
+
+    const proposed = configApply(repos, room, 'persona-1', 'pc-tools-1', {
+      action: 'persona.create',
+      args: {
+        name,
+        modelConfigId,
+        tools: [{ server: '企业微信', tools: ['send_message'] }],
+        skills: ['企微话术'],
+      },
+    })
+    expect(proposed.isError).toBe(false)
+    const pending = repos.configProposals.listPendingByRoom(room.id)[0]!
+    const changes = JSON.parse(pending.changesJson) as Array<{ field: string; after: string }>
+    expect(changes.find((c) => c.field === 'tools')?.after).toContain('send_message')
+    expect(changes.find((c) => c.field === 'skills')?.after).toContain('企微话术')
+
+    const adminRes = await app.request(
+      `/api/rooms/${room.id}/config-proposals/${pending.id}/confirm`,
+      { method: 'POST', headers: { cookie: adminCookie } },
+    )
+    expect(adminRes.status).toBe(200)
+
+    const created = repos.personas.list(DEFAULT_WORKSPACE_ID).find((p) => p.name === name)!
+    expect(created).toBeTruthy()
+    expect(
+      repos.mcpServers.listBindings(created.id).map((b) => ({ serverId: b.serverId, toolName: b.toolName })),
+    ).toEqual([{ serverId: server.id, toolName: 'send_message' }])
+    const skill = repos.skills.list(DEFAULT_WORKSPACE_ID).find((s) => s.name === '企微话术')!
+    expect(repos.skills.listIdsForPersona(created.id)).toContain(skill.id)
+  })
+
+  test('persona.create 的工具名写错时在提议阶段就报错，不留下空分身', async () => {
+    const { app, repos, adminCookie } = setup()
+    const modelConfigId = await createModel(app, adminCookie)
+    const room = repos.rooms.get(await createRoom(app, adminCookie))!
+    const server = repos.mcpServers.create({
+      workspaceId: DEFAULT_WORKSPACE_ID,
+      name: '企业微信',
+      nameKey: '企业微信',
+      transport: 'stdio',
+      command: 'bun',
+    })
+    repos.mcpServers.replaceTools(server.id, [
+      {
+        name: 'send_message',
+        description: '发送企业微信消息',
+        inputSchemaJson: '{"type":"object","properties":{}}',
+      },
+    ])
+
+    const proposed = configApply(repos, room, 'persona-1', 'pc-tools-2', {
+      action: 'persona.create',
+      args: {
+        name: '写错工具的分身',
+        modelConfigId,
+        tools: [{ server: '企业微信', tools: ['send_mesage'] }],
+      },
+    })
+    expect(proposed.isError).toBe(true)
+    expect(proposed.text).toContain('send_mesage')
+    expect(repos.configProposals.listPendingByRoom(room.id)).toHaveLength(0)
+  })
+
   test('审批卡确认后写系统回执进时间线，取消也留回执', async () => {
     const { app, repos, adminCookie } = setup()
     const modelConfigId = await createModel(app, adminCookie)

@@ -8,9 +8,11 @@ import type {
   RoomTaskRunRow,
 } from '@zebby/db'
 import {
+  PLAN_STEP_SUMMARY_MAX,
   TASK_REVIEW_NOTE_MAX,
   TASK_SUMMARY_MAX,
   taskOutputSpecSchema,
+  type PlanBrief,
   type TaskOutputSpec,
   type TaskRunStatus,
   type TaskRunTrigger,
@@ -18,7 +20,8 @@ import {
 } from '@zebby/shared'
 import type { RoomHub } from '../ws/room-channel.js'
 import type { InvokeTarget, TaskInvokeOptions, TaskInvokeResult } from '../speech/invoke.js'
-import type { TaskContextOptions } from '../speech/context.js'
+import type { PlanStepSummary, TaskContextOptions, TaskPlanOptions } from '../speech/context.js'
+import { PlanService, type PlanBundle } from './plan.js'
 import { toMessageDto, toTaskDto, toTaskRunDto } from '../serializers.js'
 import {
   ensureWorkspaceDirs,
@@ -39,6 +42,11 @@ export interface TaskExecutor {
   ): Promise<TaskInvokeResult>
 }
 
+/** 步骤产出注入后续步骤的上限：够用又不撑爆上下文 */
+const PLAN_STEP_OUTPUT_MAX = 1_200
+/** 一次运行最多重规划次数：防止失败循环无限烧预算 */
+const MAX_PLAN_REPLANS = 1
+
 /** 跳过原因键：与面板/卡片的状态展示共用 */
 export type TaskSkipReason =
   | 'task-disabled'
@@ -48,16 +56,48 @@ export type TaskSkipReason =
 
 /**
  * 定时任务执行服务：调度器只负责到期与抢占，这里负责校验、执行与运行记录。
- * 单次执行只调用一次执行人，不进入接龙，也不触发其他分身。
+ * 单次执行只调用一次执行人，不进入接龙，也不触发其他分身；
+ * 复杂任务先由规划人拆成步骤，再按步串行执行，失败时带证据重规划一次。
  */
 export class TaskRunService {
+  /** 计划层：复杂任务的拆分、落库与重规划 */
+  private readonly plans: PlanService
+
   constructor(
     private readonly repos: Repositories,
     private readonly executor: TaskExecutor,
     private readonly hub: RoomHub,
     /** 房间文件根目录；提供时完整报告落房间产物目录 */
     private readonly filesDir?: string,
-  ) {}
+  ) {
+    this.plans = new PlanService(repos)
+  }
+
+  /** 计划归属：定时任务挂在运行记录下，界面按运行 id 取当前版本 */
+  private planSource(task: RoomTaskRow, taskRunId: string) {
+    return {
+      roomId: task.roomId,
+      taskId: task.id,
+      taskRunId,
+      goal: `${task.name}\n${task.description}`,
+    }
+  }
+
+  /** 规划调用：静默执行，不产出时间线消息 */
+  private planInvoker(
+    room: RoomRow,
+    target: InvokeTarget,
+    task: RoomTaskRow,
+    spec: TaskOutputSpec,
+  ) {
+    return (plan: TaskPlanOptions) =>
+      this.executor.runTask(
+        room,
+        target,
+        { name: task.name, description: task.description, outputSpec: spec, plan },
+        { silent: true },
+      )
+  }
 
   async run(
     task: RoomTaskRow,
@@ -108,6 +148,30 @@ export class TaskRunService {
       lastSummary: previous?.summaryText ?? null,
     }
 
+    // 明显的多步任务先规划：计划拆出两步以上才按步执行，否则退回单次执行
+    if (shouldPlan(task, spec)) {
+      const bundle = await this.plans.start(
+        this.planSource(task, run.id),
+        this.planInvoker(room, target, task, spec),
+      )
+      if (bundle) {
+        await this.runPlan(task, room, run, target, spec, context, bundle)
+        return
+      }
+    }
+
+    await this.runSingleShot(task, room, run, target, context, spec)
+  }
+
+  /** 单次执行：一次调用 + 校验不过时补跑一次；计划不可用时的兜底路径 */
+  private async runSingleShot(
+    task: RoomTaskRow,
+    room: RoomRow,
+    run: RoomTaskRunRow,
+    target: InvokeTarget,
+    context: TaskContextOptions,
+    spec: TaskOutputSpec,
+  ): Promise<void> {
     const first = await this.execute(task, room, run, target, context)
     if (!first) return
     if (first.outcome !== 'spoken' || first.text.trim().length === 0) {
@@ -141,6 +205,131 @@ export class TaskRunService {
 
     const retryValidation = validateTaskOutput(retry.text, spec)
     await this.complete(task, room, run, target, retry, retryValidation, spec)
+  }
+
+  /**
+   * 按计划执行：步骤串行，后一步直接使用前序产出。
+   * 中间步骤用 quiet 调用（保留工具、不上墙），只有最后一步产出可见；
+   * 某步失败或最终校验不过时，带证据重规划一次，仍不行就按现有产出收口。
+   */
+  private async runPlan(
+    task: RoomTaskRow,
+    room: RoomRow,
+    run: RoomTaskRunRow,
+    target: InvokeTarget,
+    spec: TaskOutputSpec,
+    baseContext: TaskContextOptions,
+    initial: PlanBundle,
+  ): Promise<void> {
+    let bundle = initial
+    let priorSteps: PlanStepSummary[] = []
+    let replans = 0
+    // 只有最后一步的产出才是交付物；中间步骤成功不改变它
+    let product: TaskInvokeResult | null = null
+
+    for (;;) {
+      let failure: string | null = null
+      for (const step of bundle.steps) {
+        if (step.status !== 'pending') continue
+        const isFinal = step.ordinal === bundle.steps.length
+        this.plans.markStep(step, 'running', { startedAt: new Date() })
+        const result = await this.runStep(room, target, {
+          ...baseContext,
+          planStep: {
+            index: step.ordinal,
+            total: bundle.steps.length,
+            title: step.title,
+            instruction: step.instruction,
+            priorSteps,
+            isFinal,
+          },
+        }, !isFinal)
+
+        const text = result && result.outcome === 'spoken' ? result.text.trim() : ''
+        if (!result || text.length === 0) {
+          failure = `step-${step.ordinal}-${result?.outcome ?? 'executor-error'}`
+          this.plans.markStep(step, 'failed', { error: failure, finishedAt: new Date() })
+          break
+        }
+        const summary = extractSummary(text)?.slice(0, PLAN_STEP_SUMMARY_MAX) ?? null
+        this.plans.markStep(step, 'succeeded', { outputSummary: summary, finishedAt: new Date() })
+        priorSteps.push({
+          title: step.title,
+          status: 'succeeded',
+          outputSummary: summary,
+          outputText: text.slice(0, PLAN_STEP_OUTPUT_MAX),
+        })
+        if (isFinal) product = result
+      }
+
+      // 全部步骤走完：最后一步产出就是交付物，按产出要求做确定性校验
+      if (failure === null && product) {
+        const validation = validateTaskOutput(product.text, spec)
+        if (validation.ok) {
+          this.plans.finish(bundle, 'succeeded')
+          await this.complete(task, room, run, target, product, validation, spec)
+          return
+        }
+        failure = `validation:${validation.issues.join(',')}`
+      }
+
+      // 重规划：把已完成步骤与失败证据交给规划人，只补剩余步骤
+      const failureKey = failure ?? 'plan-incomplete'
+      if (replans < MAX_PLAN_REPLANS) {
+        const next = await this.plans.replan(
+          this.planSource(task, run.id),
+          bundle,
+          priorSteps,
+          failureKey.startsWith('validation:')
+            ? `产出未通过校验：${describeValidationIssues(
+                failureKey.slice('validation:'.length).split(','),
+                spec,
+              )}`
+            : `步骤执行失败：${failureKey}`,
+          this.planInvoker(room, target, task, spec),
+        )
+        if (next) {
+          bundle = next
+          replans += 1
+          product = null
+          continue
+        }
+      }
+
+      // 重规划不可用：已有交付物就按校验结论收口，否则进入待审并保留失败原因
+      const validation = product ? validateTaskOutput(product.text, spec) : null
+      this.plans.finish(
+        bundle,
+        failureKey.startsWith('validation:') ? 'succeeded' : 'failed',
+        failureKey,
+      )
+      if (product && validation) {
+        await this.complete(task, room, run, target, product, validation, spec)
+        return
+      }
+      this.finalize(task, run, 'needs_review', {
+        summaryText: priorSteps[priorSteps.length - 1]?.outputSummary ?? null,
+        messageId: null,
+        error: failureKey,
+        finishedAt: new Date(),
+      })
+      return
+    }
+  }
+
+  /** 执行计划中的一步：静默失败不影响其他分支，异常只记日志并返回 null */
+  private async runStep(
+    room: RoomRow,
+    target: InvokeTarget,
+    context: TaskContextOptions,
+    quiet: boolean,
+  ): Promise<TaskInvokeResult | null> {
+    try {
+      return await this.executor.runTask(room, target, context, quiet ? { quiet: true } : undefined)
+    } catch (err) {
+      console.error('[zebby-server] 计划步骤执行异常:', err)
+      return null
+    }
   }
 
   /** 执行一次并吞掉异常：异常时直接落 failed，调用方据此终止 */
@@ -378,11 +567,12 @@ export class TaskRunService {
     }
   }
 
-  /** 时间线任务卡：状态、摘要、审阅意见与报告跳转；不承载正文 */
+  /** 时间线任务卡：状态、摘要、审阅意见、计划步骤与报告跳转；不承载正文 */
   private postCard(task: RoomTaskRow, run: RoomTaskRunRow): MessageRow | null {
     const reviewer = task.reviewerPersonaId
       ? this.repos.personas.get(task.reviewerPersonaId)
       : null
+    const plan = this.buildPlanBrief(run.id)
     const payload = {
       type: 'task_run' as const,
       taskId: task.id,
@@ -394,6 +584,7 @@ export class TaskRunService {
       ...(run.reportPath ? { reportPath: run.reportPath } : {}),
       ...(run.reviewNote ? { reviewNote: run.reviewNote } : {}),
       ...(run.reviewNote && reviewer ? { reviewerName: reviewer.name } : {}),
+      ...(plan ? { plan } : {}),
     }
     try {
       return this.repos.messages.create({
@@ -413,6 +604,23 @@ export class TaskRunService {
     }
   }
 
+  /** 计划简报：只展示当前生效版本的步骤，重规划淘汰的版本不出现 */
+  private buildPlanBrief(taskRunId: string): PlanBrief | null {
+    const plan = this.repos.plans.latestByTaskRun(taskRunId)
+    if (!plan) return null
+    const steps = this.repos.plans
+      .listSteps(plan.id)
+      .filter((step) => step.status !== 'skipped')
+      .map((step) => ({
+        ordinal: step.ordinal,
+        title: step.title,
+        status: step.status,
+        ...(step.outputSummary ? { outputSummary: step.outputSummary } : {}),
+      }))
+    if (steps.length === 0) return null
+    return { id: plan.id, revision: plan.revision, status: plan.status, steps }
+  }
+
   /** 运行记录与任务状态同时推给房间，面板与时间线据此刷新 */
   private broadcast(roomId: string, run: RoomTaskRunRow, taskId: string): void {
     const sink = this.hub.sinkFor(roomId)
@@ -430,6 +638,17 @@ function parseOutputSpec(json: string): TaskOutputSpec {
   } catch {
     return {}
   }
+}
+
+/**
+ * 规划门槛：明显的多步任务才多花一次规划调用。
+ * 短说明 + 单条产出直接走单次执行，避免为"计划"而计划。
+ */
+function shouldPlan(task: RoomTaskRow, spec: TaskOutputSpec): boolean {
+  const text = `${task.name}\n${task.description}`.trim()
+  if (text.length >= 180) return true
+  if ((spec.minItems ?? 0) >= 4) return true
+  return /先.{0,30}再|第一步|第二步|步骤|依次|分别|然后|最后(?:汇总|整理|输出)/.test(text)
 }
 
 /** 摘要取正文第一个非空段落，去掉标题与围栏行后截断到协议上限 */

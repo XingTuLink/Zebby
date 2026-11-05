@@ -28,6 +28,7 @@ import { McpServerRepository } from './mcp-server.repo.js'
 import { EmbeddingConfigRepository } from './embedding-config.repo.js'
 import { DocChunkVectorRepository } from './doc-chunk-vector.repo.js'
 import { RoomTaskRepository, RoomTaskRunRepository } from './task.repo.js'
+import { PlanRepository } from './plan.repo.js'
 import { TaskProposalRepository } from './task-proposal.repo.js'
 
 export interface Repositories {
@@ -61,6 +62,7 @@ export interface Repositories {
   docChunkVectors: DocChunkVectorRepository
   roomTasks: RoomTaskRepository
   roomTaskRuns: RoomTaskRunRepository
+  plans: PlanRepository
   taskProposals: TaskProposalRepository
 }
 
@@ -96,6 +98,7 @@ export function createRepositories(db: Db): Repositories {
     docChunkVectors: new DocChunkVectorRepository(db),
     roomTasks: new RoomTaskRepository(db),
     roomTaskRuns: new RoomTaskRunRepository(db),
+    plans: new PlanRepository(db),
     taskProposals: new TaskProposalRepository(db),
   }
 }
@@ -136,6 +139,7 @@ export {
   unpackVector,
 } from './doc-chunk-vector.repo.js'
 export { RoomTaskRepository, RoomTaskRunRepository } from './task.repo.js'
+export { PlanRepository } from './plan.repo.js'
 export { TaskProposalRepository } from './task-proposal.repo.js'
 export type { TaskProposalRow, NewTaskProposal } from './task-proposal.repo.js'
 export type { SemanticCandidate, PendingVectorChunk } from './doc-chunk-vector.repo.js'

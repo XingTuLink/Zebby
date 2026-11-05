@@ -49,6 +49,8 @@ export function PersonasPage() {
   const invalidate = () => {
     void queryClient.invalidateQueries({ queryKey: ['personas'] })
     void queryClient.invalidateQueries({ queryKey: ['persona-skills'] })
+    // 工具绑定也要失效：否则 30s 内重开弹窗会命中旧缓存，看起来像"没保存成功"
+    void queryClient.invalidateQueries({ queryKey: ['persona-mcp-tools'] })
   }
   const archive = useMutation({ mutationFn: api.archivePersona })
 
@@ -572,57 +574,87 @@ function PersonaFormModal({
               <div className="flex max-h-48 min-w-0 flex-col gap-2 overflow-y-auto rounded-card border border-line p-2">
                 {mcpQuery.data.servers
                   .filter((server) => server.enabled && server.tools.length > 0)
-                  .map((server) => (
-                    <div key={server.id} className="min-w-0">
-                      <div className="px-1 pb-1 break-all text-xs font-medium text-tertiary">
-                        {server.name}
+                  .map((server) => {
+                    const allChecked = server.tools.every((tool) =>
+                      mcpBindings.some(
+                        (binding) =>
+                          binding.serverId === server.id && binding.toolName === tool.name,
+                      ),
+                    )
+                    // 按连接器整组勾选/取消：先清掉该服务器的旧选择再整体写入，避免重复
+                    const toggleServer = () =>
+                      setMcpBindings((prev) =>
+                        allChecked
+                          ? prev.filter((binding) => binding.serverId !== server.id)
+                          : [
+                              ...prev.filter((binding) => binding.serverId !== server.id),
+                              ...server.tools.map((tool) => ({
+                                serverId: server.id,
+                                toolName: tool.name,
+                              })),
+                            ],
+                      )
+                    return (
+                      <div key={server.id} className="min-w-0">
+                        <div className="flex items-center justify-between gap-2 px-1 pb-1">
+                          <div className="min-w-0 break-all text-xs font-medium text-tertiary">
+                            {server.name}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={toggleServer}
+                            className="shrink-0 rounded-button px-1.5 py-0.5 text-xs text-accent transition-colors hover:bg-muted"
+                          >
+                            {allChecked ? t('personas.toolsClearAll') : t('personas.toolsSelectAll')}
+                          </button>
+                        </div>
+                        <div className="flex min-w-0 flex-col gap-0.5">
+                          {server.tools.map((tool) => {
+                            const checked = mcpBindings.some(
+                              (binding) =>
+                                binding.serverId === server.id && binding.toolName === tool.name,
+                            )
+                            return (
+                              <label
+                                key={tool.name}
+                                className="flex min-w-0 items-start gap-2 rounded-button px-1.5 py-1 transition-colors hover:bg-muted"
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() =>
+                                    setMcpBindings((prev) =>
+                                      checked
+                                        ? prev.filter(
+                                            (binding) =>
+                                              !(
+                                                binding.serverId === server.id &&
+                                                binding.toolName === tool.name
+                                              ),
+                                          )
+                                        : [
+                                            ...prev,
+                                            { serverId: server.id, toolName: tool.name },
+                                          ],
+                                    )
+                                  }
+                                  className="mt-0.5 accent-[var(--color-accent)]"
+                                />
+                                <span className="min-w-0 flex-1">
+                                  <span className="block break-all text-[13px]">{tool.name}</span>
+                                  {tool.description ? (
+                                    <span className="block truncate text-xs text-tertiary">
+                                      {tool.description}
+                                    </span>
+                                  ) : null}
+                                </span>
+                              </label>
+                            )
+                          })}
+                        </div>
                       </div>
-                      <div className="flex min-w-0 flex-col gap-0.5">
-                        {server.tools.map((tool) => {
-                          const checked = mcpBindings.some(
-                            (binding) =>
-                              binding.serverId === server.id && binding.toolName === tool.name,
-                          )
-                          return (
-                            <label
-                              key={tool.name}
-                              className="flex min-w-0 items-start gap-2 rounded-button px-1.5 py-1 transition-colors hover:bg-muted"
-                            >
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                onChange={() =>
-                                  setMcpBindings((prev) =>
-                                    checked
-                                      ? prev.filter(
-                                          (binding) =>
-                                            !(
-                                              binding.serverId === server.id &&
-                                              binding.toolName === tool.name
-                                            ),
-                                        )
-                                      : [
-                                          ...prev,
-                                          { serverId: server.id, toolName: tool.name },
-                                        ],
-                                  )
-                                }
-                                className="mt-0.5 accent-[var(--color-accent)]"
-                              />
-                              <span className="min-w-0 flex-1">
-                                <span className="block break-all text-[13px]">{tool.name}</span>
-                                {tool.description ? (
-                                  <span className="block truncate text-xs text-tertiary">
-                                    {tool.description}
-                                  </span>
-                                ) : null}
-                              </span>
-                            </label>
-                          )
-                        })}
-                      </div>
-                    </div>
-                  ))}
+                    )
+                  })}
               </div>
             ) : (
               <div className="rounded-card border border-dashed border-line px-3 py-3 text-xs text-tertiary">

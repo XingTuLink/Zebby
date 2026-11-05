@@ -273,6 +273,7 @@ async function main() {
     // 关外键后按表清空：不必逐一推导级联顺序，也不会被残留引用挡住
     const tables = [
       'workspaces', 'user_profiles', 'room_tasks', 'room_task_runs', 'task_proposals',
+      'room_plans', 'plan_steps',
       'room_docs', 'doc_chunks', 'users', 'sessions', 'invite_links',
       'persona_tags', 'tag_votes', 'persona_signal_totals', 'reactions',
       'skills', 'persona_skills', 'file_assets', 'board_items', 'summary_versions',

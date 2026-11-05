@@ -324,6 +324,8 @@ export const zhCN = {
     manageSkills: '去创建技能',
     tools: '外部工具',
     toolsHint: '勾选后，分身可以在需要时调用这些工具；未勾选的一律拒绝执行',
+    toolsSelectAll: '全选',
+    toolsClearAll: '取消全选',
     noTools: '还没有可用的外部工具。',
     manageTools: '去接入工具',
     tpl: {
@@ -998,6 +1000,16 @@ export const zhCN = {
       reportUnavailable: '报告读取失败',
       openPanel: '查看任务',
       disabled: '任务已停用，请先启用',
+      plan: '执行计划',
+      planSteps: '共 {{total}} 步',
+      planRevision: '第 {{revision}} 版',
+      step: {
+        pending: '待执行',
+        running: '执行中',
+        succeeded: '已完成',
+        failed: '失败',
+        skipped: '已跳过',
+      },
     },
     panel: {
       empty: '还没有定时任务',
