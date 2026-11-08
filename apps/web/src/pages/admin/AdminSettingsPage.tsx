@@ -374,7 +374,7 @@ export function AdminSettingsPage() {
         <p className="text-xs leading-relaxed text-secondary">{t('admin.privacyBody')}</p>
         <p className="text-xs leading-relaxed text-secondary">{t('admin.privacyNetwork')}</p>
         <div className="flex flex-wrap items-center gap-2 text-xs text-tertiary">
-          <span>{t('admin.privacyOpenSource')}</span>
+          <span>{t('admin.privacyContact')}</span>
           <CompanyMark showUrl />
         </div>
       </Card>

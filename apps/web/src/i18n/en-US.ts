@@ -849,7 +849,7 @@ export const enUS: TranslationDict = {
       'Zebby is a local-first workspace: accounts, rooms, messages, documents and workspace files stay in the local data directory and are never uploaded to the developer\u2019s servers. Only when you configure models, embeddings or MCP tools in a room does related content go to the third-party service you chose; that service\u2019s privacy policy applies.',
     privacyNetwork:
       'The app collects no usage analytics or telemetry. LAN invite links expose the service port to peers on the same network, so use them only on trusted networks; files visible to guests still follow workspace permissions.',
-    privacyOpenSource: 'The project will be open sourced; the full notice lives in PRIVACY.md at the repository root.',
+    privacyContact: 'For more detail on how data is handled, contact us via our website.',
   },
   config: {
     proposalTitle: 'A persona wants to change settings',
