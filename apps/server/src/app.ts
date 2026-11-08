@@ -89,6 +89,7 @@ import {
   tagCreateRequestSchema,
   taskListQuerySchema,
   taskRunHistoryQuerySchema,
+  taskRunReviewSchema,
   taskProposalConfirmSchema,
   taskUpdateInputSchema,
   taskOutputSpecSchema,
@@ -2070,6 +2071,53 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     }
     taskRunner(task)
     return c.json({ taskId: task.id, accepted: true as const }, 202)
+  })
+
+  /** 房主结算待审运行：通过转成功、驳回转失败，并同步运行记录、任务卡与面板 */
+  app.post('/api/rooms/:id/task-runs/:runId/review', async (c) => {
+    const room = requireRoom(c.req.param('id'))
+    requireRoomPermission(repos, room, c, 'admin.settings')
+    const run = repos.roomTaskRuns.get(c.req.param('runId'))
+    if (!run || run.roomId !== room.id) {
+      throw new ResponseError(404, 'task_run_not_found', 'task.runNotFound')
+    }
+    const parsed = taskRunReviewSchema.safeParse(await readJson(c))
+    if (!parsed.success) {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
+    }
+    if (run.status !== 'needs_review') {
+      throw new ResponseError(409, 'task_run_not_reviewable', 'task.reviewNotPending')
+    }
+    const now = new Date()
+    const status = parsed.data.decision === 'approve' ? 'succeeded' : 'failed'
+    const updated = repos.roomTaskRuns.patch(run.id, {
+      status,
+      ...(status === 'failed' ? { error: 'rejected-by-owner' } : {}),
+      finishedAt: now,
+    })
+    if (!updated) throw new ResponseError(404, 'task_run_not_found', 'task.runNotFound')
+    repos.roomTasks.recordLastRun(run.taskId, status, now)
+    // 时间线卡片是落库载荷，状态变了要同步改载荷，否则刷新后仍显示待审
+    if (run.messageId) {
+      const card = repos.messages.get(run.messageId)
+      if (card) {
+        try {
+          const payload = JSON.parse(card.payloadJson) as Record<string, unknown>
+          const row = repos.messages.finish(card.id, {
+            payloadJson: JSON.stringify({ ...payload, status }),
+          })
+          if (row) {
+            manager?.sink(room.id).emit('message.updated', { message: toMessageDto(row) })
+          }
+        } catch {
+          // 卡片载荷损坏时只结算运行记录，不影响刷新
+        }
+      }
+    }
+    manager?.sink(room.id).emit('task-run:changed', { run: toTaskRunDto(updated) })
+    const task = repos.roomTasks.get(run.taskId)
+    if (task) manager?.sink(room.id).emit('task:changed', { task: toTaskDto(task) })
+    return c.json({ run: toTaskRunDto(updated) })
   })
 
   /** 读任务既有产出要求；坏 JSON 或结构不符时退回空要求 */

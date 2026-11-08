@@ -96,6 +96,7 @@ import type {
   TaskProposalConfirm,
   TaskReviewerSuggestion,
   TaskRunDto,
+  TaskRunReview,
   TaskUpdateInput,
   ThreadResponse,
 } from '@zebby/shared'
@@ -534,6 +535,12 @@ export const api = {
   runRoomTask: (roomId: string, taskId: string) =>
     request<{ taskId: string; accepted: true }>(`/api/rooms/${roomId}/tasks/${taskId}/run`, {
       method: 'POST',
+    }),
+  /** 房主结算待审运行：通过或驳回 */
+  reviewRoomTaskRun: (roomId: string, runId: string, decision: TaskRunReview['decision']) =>
+    request<{ run: TaskRunDto }>(`/api/rooms/${roomId}/task-runs/${runId}/review`, {
+      method: 'POST',
+      body: JSON.stringify({ decision }),
     }),
   /** 取工作区文档原文：接口返回纯文本而非 JSON 信封 */
   getRoomDocRaw: async (roomId: string, docId: string): Promise<string> => {

@@ -1957,6 +1957,7 @@ export function RoomPage() {
                         : undefined
                     }
                     onOpenTask={canManageTasks ? () => setRightTab('tasks') : undefined}
+                    canReviewTasks={canManageTasks}
                     summarySources={summarySources}
                   />
                 )

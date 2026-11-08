@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ArrowUpRight, CalendarClock, ChevronDown, FileText, Loader2 } from 'lucide-react'
+import { ArrowUpRight, CalendarClock, Check, ChevronDown, FileText, Loader2, X } from 'lucide-react'
 import type { PlanStepStatus, TaskRunPayload, TaskRunStatus } from '@zebby/shared'
 import { Markdown } from '../../components/Markdown.js'
 import { cn, Modal } from '../../components/ui.js'
@@ -32,10 +32,13 @@ const SUMMARY_COLLAPSE_LIMIT = 180
 export function TaskRunCard({
   roomId,
   payload,
+  canReview = false,
   onOpenTask,
 }: {
   roomId: string
   payload: TaskRunPayload
+  /** 房主或持配置权限的账号可结算 needs_review 运行 */
+  canReview?: boolean
   /** 打开任务面板查看配置与历史；无权限时缺省 */
   onOpenTask?: () => void
 }) {
@@ -47,6 +50,8 @@ export function TaskRunCard({
   const [reportText, setReportText] = useState<string | null>(null)
   const [reportBusy, setReportBusy] = useState(false)
   const [reportError, setReportError] = useState(false)
+  const [reviewBusy, setReviewBusy] = useState<'approve' | 'reject' | null>(null)
+  const [reviewError, setReviewError] = useState(false)
 
   const summary = (payload.summaryText ?? '').trim()
   const collapsible = summary.length > SUMMARY_COLLAPSE_LIMIT
@@ -64,6 +69,20 @@ export function TaskRunCard({
       setReportError(true)
     } finally {
       setReportBusy(false)
+    }
+  }
+
+  /** 结算待审运行；状态刷新由服务端广播回写卡片载荷 */
+  async function submitReview(decision: 'approve' | 'reject') {
+    if (!payload.runId || reviewBusy) return
+    setReviewBusy(decision)
+    setReviewError(false)
+    try {
+      await api.reviewRoomTaskRun(roomId, payload.runId, decision)
+    } catch {
+      setReviewError(true)
+    } finally {
+      setReviewBusy(null)
     }
   }
 
@@ -178,6 +197,40 @@ export function TaskRunCard({
               <div className="whitespace-pre-wrap px-2.5 pb-2 text-[12.5px] leading-relaxed text-secondary">
                 {payload.reviewNote}
               </div>
+            ) : null}
+          </div>
+        ) : null}
+
+        {canReview && payload.status === 'needs_review' ? (
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void submitReview('approve')}
+              disabled={reviewBusy !== null}
+              className="flex items-center gap-1 rounded-pill border border-line px-2 py-0.5 text-[11px] text-secondary transition-colors hover:border-success/50 hover:bg-success-soft hover:text-success disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              {reviewBusy === 'approve' ? (
+                <Loader2 size={12} className="animate-spin" />
+              ) : (
+                <Check size={12} />
+              )}
+              {t('task.card.approve')}
+            </button>
+            <button
+              type="button"
+              onClick={() => void submitReview('reject')}
+              disabled={reviewBusy !== null}
+              className="flex items-center gap-1 rounded-pill border border-line px-2 py-0.5 text-[11px] text-secondary transition-colors hover:border-danger/50 hover:bg-danger-soft hover:text-danger disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              {reviewBusy === 'reject' ? (
+                <Loader2 size={12} className="animate-spin" />
+              ) : (
+                <X size={12} />
+              )}
+              {t('task.card.reject')}
+            </button>
+            {reviewError ? (
+              <span className="text-[11px] text-danger">{t('task.card.reviewFailed')}</span>
             ) : null}
           </div>
         ) : null}

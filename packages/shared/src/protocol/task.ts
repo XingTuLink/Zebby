@@ -176,6 +176,12 @@ export const taskRunPageSchema = z
   .strict()
 export type TaskRunPage = z.infer<typeof taskRunPageSchema>
 
+/** 房主结算待审运行：通过 → succeeded，驳回 → failed */
+export const taskRunReviewSchema = z
+  .object({ decision: z.enum(['approve', 'reject']) })
+  .strict()
+export type TaskRunReview = z.infer<typeof taskRunReviewSchema>
+
 /** 创建确认时提交的最终配置：弹窗里改过的执行人/审阅方式也走这里 */
 export const taskCreateInputSchema = z
   .object({

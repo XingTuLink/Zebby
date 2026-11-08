@@ -94,6 +94,8 @@ export interface MessageBubbleProps {
   chainParts?: MessageDto[]
   /** 任务卡跳转任务面板；无权查看面板时缺省 */
   onOpenTask?: () => void
+  /** 任务卡结算待审运行；房主或持配置权限时开启 */
+  canReviewTasks?: boolean
   /** 总结帖汇总的原帖（按 summaryOf 顺序解析，默认收起） */
   summarySources?: SummarySource[]
 }
@@ -122,6 +124,7 @@ export function MessageBubble({
   onCite,
   chainParts,
   onOpenTask,
+  canReviewTasks,
   summarySources,
 }: MessageBubbleProps) {
   const { t } = useTranslation()
@@ -388,7 +391,12 @@ export function MessageBubble({
   if (message.payload.type === 'task_run') {
     return (
       <div id={`msg-${message.id}`} className="min-w-0 flex-1">
-        <TaskRunCard roomId={message.roomId} payload={message.payload} onOpenTask={onOpenTask} />
+        <TaskRunCard
+          roomId={message.roomId}
+          payload={message.payload}
+          canReview={canReviewTasks}
+          onOpenTask={onOpenTask}
+        />
       </div>
     )
   }
