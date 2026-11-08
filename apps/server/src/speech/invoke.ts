@@ -110,7 +110,7 @@ export interface InvokeTarget {
   persona: PersonaRow
   config: ModelConfigRow
   /**
-   * 一对一会话专用：触发消息带了这个分身模型读不了的媒体。
+   * 触发消息带了这个分身模型读不了的媒体（一对一接龙或被 @ 点名）。
    * 目标不会被静默跳过，而是收到「说明限制 + 主动补人」的硬指令。
    */
   mediaUnavailable?: 'image' | 'video'
@@ -605,6 +605,28 @@ export class InvokeService {
       session.unregisterInvoke(invokeId)
       this.leaveBusy(room.id)
     }
+  }
+
+  /**
+   * 点名路径的能力补齐：被点名的分身读不了本条消息的媒体时，
+   * 与自动接龙使用同一套模态判定，给目标补上 mediaUnavailable 提示。
+   */
+  markMediaUnavailable(targets: InvokeTarget[], needs: MediaNeeds): InvokeTarget[] {
+    if (!needs.image && !needs.video) return targets
+    return targets.map((target) => {
+      const modalities = parseInputModalities(
+        target.config.inputModalities,
+        target.config.kind,
+      )
+      const config = { kind: target.config.kind, inputModalities: modalities }
+      if (needs.image && !supportsModality(config, 'image')) {
+        return { ...target, mediaUnavailable: 'image' as const }
+      }
+      if (needs.video && !supportsModality(config, 'video')) {
+        return { ...target, mediaUnavailable: 'video' as const }
+      }
+      return target
+    })
   }
 
   /**

@@ -765,12 +765,15 @@ const TOOLS_EXHAUSTED_DIRECTIVE =
   '也不要只宣布下一步要查什么。'
 
 /**
- * 一对一会话里的媒体能力缺失：群聊可以静默跳过，一对一不能装看不见，
- * 必须把限制说明白，并给出真人不费力的补救路径（拉人/换模型/建分身）。
+ * 媒体能力缺失：一对一与 @ 点名都不能装看不见，必须把限制说明白，
+ * 并给出真人不费力的补救路径（拉人/换模型/建分身）。
  */
-function mediaUnavailableDirective(modality: 'image' | 'video'): string {
+function mediaUnavailableDirective(modality: 'image' | 'video', mentioned = false): string {
   const what = modality === 'image' ? '图片' : '视频'
   const ability = modality === 'image' ? '看图' : '看视频'
+  const appeal = mentioned
+    ? '这条消息直接点了你的名，必须正面回应：'
+    : '这是只有你一位分身在场的会话，必须正面回应：'
   const remedy =
     '1) 先用 config.get 查 personas 区段，看有没有具备' +
     `${ability}能力的分身；有就用 config.requestApproval 提议 room.addPersona 把它拉进本房间；` +
@@ -780,7 +783,7 @@ function mediaUnavailableDirective(modality: 'image' | 'video'): string {
   return (
     `# 媒体能力缺失\n` +
     `你当前绑定的模型不具备${ability}能力，这条消息里的${what}不会交给你，你已经看不到其中内容。\n` +
-    `这是只有你一位分身在场的会话，必须正面回应：先直接告诉真人你看不到这条${what}，不要假装看到了，` +
+    `${appeal}先直接告诉真人你看不到这条${what}，不要假装看到了，` +
     `也不要猜测${what}内容。然后给出补救方案：\n${remedy}`
   )
 }
@@ -878,7 +881,7 @@ export function buildPersonaContext(
     if (opts.autoChain) systemParts.push(AUTO_CHAIN_DIRECTIVE)
     if (opts.mentioned) systemParts.push(MENTION_DIRECTIVE)
     if (opts.mediaUnavailable) {
-      systemParts.push(mediaUnavailableDirective(opts.mediaUnavailable))
+      systemParts.push(mediaUnavailableDirective(opts.mediaUnavailable, opts.mentioned))
     }
     if (opts.toolsExhausted) systemParts.push(TOOLS_EXHAUSTED_DIRECTIVE)
     if (opts.parallelPeers && opts.parallelPeers > 1) {
@@ -949,7 +952,7 @@ export function buildPersonaContext(
     HUMAN_VERBATIM_RULE,
     ...(opts.mentioned ? [MENTION_DIRECTIVE] : []),
     ...(opts.mediaUnavailable
-      ? [mediaUnavailableDirective(opts.mediaUnavailable)]
+      ? [mediaUnavailableDirective(opts.mediaUnavailable, opts.mentioned)]
       : []),
     ...(opts.toolsExhausted ? [TOOLS_EXHAUSTED_DIRECTIVE] : []),
     ...(opts.parallelPeers && opts.parallelPeers > 1

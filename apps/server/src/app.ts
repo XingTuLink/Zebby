@@ -3673,7 +3673,11 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
           })()
         const mentionIds = dedupe(d.mentionPersonaIds ?? [])
         if (mentionIds.length > 0) {
-          const targets = resolveInvokeTargets(room, mentionIds)
+          // 被点名的分身同样要按模态判定：读不了本条媒体时明确告知限制，而不是答非所问
+          const targets = invoker.markMediaUnavailable(resolveInvokeTargets(room, mentionIds), {
+            image: hasImages,
+            video: attachments.some((a) => a.mediaKind === 'video'),
+          })
           invoker.start(room, targets, 'human', { mentioned: true, configAccess, turnId: row.id })
         } else if (room.mode === 'free') {
           const settings = parseRoomSettingsJson(room.settingsJson)
