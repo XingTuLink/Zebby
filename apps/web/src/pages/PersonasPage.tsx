@@ -223,6 +223,11 @@ function PersonaFormModal({
     voiceId: persona?.voiceId ?? null,
   })
   const [errorKey, setErrorKey] = useState<string | null>(null)
+  // 分身只能绑定对话模型：生图/语音等配置不参与候选
+  const chatModels = useMemo(
+    () => (modelsQuery.data ?? []).filter((m) => m.kind === 'llm'),
+    [modelsQuery.data],
+  )
   // 音色候选来自默认 TTS 配置；没有 TTS 配置时整个字段不显示
   const ttsVoices = useMemo(() => {
     const configs = modelsQuery.data ?? []
@@ -250,12 +255,12 @@ function PersonaFormModal({
 
   useEffect(() => {
     if (!persona && !form.modelConfigId) {
-      const preferred = pickDefaultModel(modelsQuery.data ?? [])
+      const preferred = pickDefaultModel(chatModels)
       if (preferred) setForm((f) => ({ ...f, modelConfigId: preferred.id }))
     }
     // 仅在模型列表首次到达时补默认值
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [modelsQuery.data])
+  }, [chatModels])
 
   const set = <K extends keyof PersonaForm>(key: K, value: PersonaForm[K]) =>
     setForm((f) => ({ ...f, [key]: value }))
@@ -352,8 +357,7 @@ function PersonaFormModal({
     }))
   }
 
-  const modelLabel =
-    modelsQuery.data?.find((m) => m.id === form.modelConfigId)?.name ?? ''
+  const modelLabel = chatModels.find((m) => m.id === form.modelConfigId)?.name ?? ''
 
   return (
     <Modal
@@ -405,7 +409,7 @@ function PersonaFormModal({
               <option value="" disabled>
                 {t('personas.modelRequired')}
               </option>
-              {modelsQuery.data?.map((m) => (
+              {chatModels.map((m) => (
                 <option key={m.id} value={m.id}>
                   {m.name}
                 </option>

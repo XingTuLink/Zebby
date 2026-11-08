@@ -1202,6 +1202,7 @@ export const zhCN = {
     'room.passwordInvalid': '密码不正确',
     'room.commentMeetingOnly': '批注仅在议事模式开放',
     'persona.seatRoleTaken': '该议事角色已由其他分身担任，请先更换或归档它',
+    'persona.modelKindInvalid': '分身只能绑定对话模型，请重新选择',
     'signals.tagEmpty': '标签内容不能为空',
     'signals.tagRejected': '该标签含侮辱性词汇，请改用对事不对人的风格描述',
     'auth.unauthorized': '登录状态已失效，请重新登录',

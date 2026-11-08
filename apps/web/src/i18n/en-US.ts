@@ -1049,6 +1049,7 @@ export const enUS: TranslationDict = {
     'room.commentMeetingOnly': 'Comments are only available in meeting mode',
     'persona.seatRoleTaken':
       'Another persona already holds this meeting role. Reassign or archive it first.',
+    'persona.modelKindInvalid': 'A persona can only bind an LLM chat model',
     'signals.tagEmpty': 'Tag text cannot be empty',
     'signals.tagRejected': 'That tag looks abusive. Describe the style, not the person.',
     'auth.unauthorized': 'Your session has expired. Please sign in again.',
