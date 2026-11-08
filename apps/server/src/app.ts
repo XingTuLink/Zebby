@@ -955,11 +955,11 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
   /**
    * 分身只能绑定对话模型：生图/语音等配置会让发言时的 provider 构造直接失败，
    * 因此在写入前拦截，返回统一错误信封而不是留下一条不可用的分身记录。
+   * 不存在的配置不在这里判，沿用外键冲突的 409 语义。
    */
   const assertPersonaModelUsable = (modelConfigId: string) => {
     const config = repos.modelConfigs.get(modelConfigId)
-    if (!config) throw new ResponseError(404, 'not_found', 'error.notFound')
-    if (config.kind !== 'llm') {
+    if (config && config.kind !== 'llm') {
       throw new ResponseError(400, 'invalid_model_kind', 'persona.modelKindInvalid')
     }
   }
