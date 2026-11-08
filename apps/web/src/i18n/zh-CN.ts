@@ -41,6 +41,7 @@ export const zhCN = {
     preview: '预览',
     download: '下载',
     fileUnavailable: '文件不可用',
+    videoUnavailable: '视频加载失败，可尝试下载后播放',
     chartInvalid: '图表规格无效',
     mermaidFailed: '图表渲染失败',
     unsupportedMessage: '不支持的消息',

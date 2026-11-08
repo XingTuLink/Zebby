@@ -43,6 +43,7 @@ export const enUS: TranslationDict = {
     preview: 'Preview',
     download: 'Download',
     fileUnavailable: 'File unavailable',
+    videoUnavailable: 'Video failed to load; try downloading it instead',
     chartInvalid: 'Invalid chart spec',
     mermaidFailed: 'Diagram failed to render',
     unsupportedMessage: 'Unsupported message',

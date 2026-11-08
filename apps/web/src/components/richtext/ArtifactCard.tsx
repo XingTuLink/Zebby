@@ -24,6 +24,9 @@ export function ArtifactCard({ roomId, artifact }: { roomId: string; artifact: A
   const [text, setText] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [unavailable, setUnavailable] = useState(false)
+  const [videoOpen, setVideoOpen] = useState(false)
+  const [videoFailed, setVideoFailed] = useState(false)
+  const isVideo = artifact.mime.startsWith('video/')
 
   async function handleDownload() {
     try {
@@ -40,12 +43,13 @@ export function ArtifactCard({ roomId, artifact }: { roomId: string; artifact: A
       void openExternal(api.roomFileDownloadUrl(roomId, artifact.path, true))
       return
     }
-    // 视频没有内嵌播放器：交给浏览器/系统播放器打开，其余类型直接下载
+    // 视频在卡内展开播放器；其余未知类型交给浏览器下载
+    if (isVideo) {
+      setVideoFailed(false)
+      setVideoOpen((v) => !v)
+      return
+    }
     if (kind === 'other') {
-      if (artifact.mime.startsWith('video/')) {
-        void openExternal(api.roomFileDownloadUrl(roomId, artifact.path, true))
-        return
-      }
       await handleDownload()
       return
     }
@@ -75,7 +79,7 @@ export function ArtifactCard({ roomId, artifact }: { roomId: string; artifact: A
         <span className="shrink-0 text-tertiary">
           {kind === 'image' ? (
             <FileImage size={16} strokeWidth={1.6} />
-          ) : artifact.mime.startsWith('video/') ? (
+          ) : isVideo ? (
             <FileVideo size={16} strokeWidth={1.6} />
           ) : kind === 'text' ? (
             <FileText size={16} strokeWidth={1.6} />
@@ -108,6 +112,24 @@ export function ArtifactCard({ roomId, artifact }: { roomId: string; artifact: A
           {busy ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
         </button>
       </div>
+
+      {isVideo && videoOpen ? (
+        videoFailed ? (
+          <div className="mt-2 rounded-tag border border-line px-2.5 py-1.5 text-[11px] text-danger">
+            {t('richText.videoUnavailable')}
+          </div>
+        ) : (
+          <video
+            src={api.roomFileDownloadUrl(roomId, artifact.path, true)}
+            controls
+            playsInline
+            preload="metadata"
+            aria-label={artifact.name}
+            onError={() => setVideoFailed(true)}
+            className="mt-2 max-h-[320px] w-full rounded-card"
+          />
+        )
+      ) : null}
 
       <Modal open={open} title={artifact.name} onClose={() => setOpen(false)} wide>
         {kind === 'image' ? (
