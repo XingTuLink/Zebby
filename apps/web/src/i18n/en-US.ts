@@ -863,6 +863,11 @@ export const enUS: TranslationDict = {
     tlsFailed: 'Generation failed, try again',
     tlsGeneratedHint: 'Generated and active',
     tlsNotes: 'Notes: (1) LAN-only; a self-signed certificate does not prevent MITM. (2) Phones will warn about an untrusted certificate; continue past it. (3) Files live in data/config/tls; regenerate when your subnet changes. (4) A server restart is required to switch to HTTPS.',
+    webLogTitle: 'Record frontend error logs',
+    webLogHint:
+      'Write UI failures (blank screen, component crash, failed requests) to local logs for troubleshooting',
+    webLogNotice:
+      'Local only: records error messages, stacks, route and app version. Never user input, message bodies, form values, and nothing is uploaded externally. On by default.',
     settingsRegistration: 'Allow self-serve registration',
     settingsRegistrationHint:
       'When on, signed-out visitors can create member accounts themselves from the login page',
@@ -1088,6 +1093,11 @@ export const enUS: TranslationDict = {
     executorMissing: 'The executor is not seated or unavailable',
     noReviewCandidates: 'No other available persona can review this task',
     suggestFailed: 'The persona gave no suggestion; try again',
+  },
+  crash: {
+    title: 'Something went wrong',
+    hint: 'This page hit an error. It has been written to local logs. You can retry or reload the page.',
+    retry: 'Retry',
   },
   errors: {
     'room.speak': 'Read aloud',

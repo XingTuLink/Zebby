@@ -11,6 +11,7 @@ import tailwindcss from '@tailwindcss/vite'
  * 需要真机测试时用 ZEBBY_HTTPS=1 启动，并在手机浏览器里接受自签证书告警。
  */
 const repoRoot = fileURLToPath(new URL('../..', import.meta.url))
+const appVersion = (JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as { version: string }).version
 const certDir = join(repoRoot, 'data', 'certs')
 const certFile = join(certDir, 'cert.pem')
 const keyFile = join(certDir, 'key.pem')
@@ -19,6 +20,8 @@ const httpsEnabled =
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  /** 前端错误日志里记录应用版本，便于区分是哪个构建出的问题 */
+  define: { __APP_VERSION__: JSON.stringify(appVersion) },
   resolve: {},
   server: {
     // 默认只监听 localhost（本机解析为 ::1），显式监听全部网卡以支持 IPv4 访问

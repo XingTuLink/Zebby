@@ -8,6 +8,7 @@ import { api } from '../../lib/api.js'
 import { Button, Card, Field, Input, Modal, Spinner, Toggle } from '../../components/ui.js'
 import { CompanyMark } from '../../components/CompanyMark.js'
 import { errKey } from './common.js'
+import { isWebLogEnabled, setWebLogEnabled } from '../../lib/web-log.js'
 
 /** 可空数值上限：空串 = null（不限） */
 interface NumberField {
@@ -156,6 +157,34 @@ function TlsCard() {
     </Card>
   )
 }
+/** 前端错误日志开关：纯本地偏好，只决定是否把界面故障写进本机 web.log */
+function WebLogCard() {
+  const { t } = useTranslation()
+  const [enabled, setEnabled] = useState(isWebLogEnabled)
+
+  return (
+    <Card className="flex flex-col gap-3">
+      <div className="flex items-center justify-between gap-4">
+        <div>
+          <div className="text-[14px] font-medium">{t('admin.webLogTitle')}</div>
+          <div className="mt-0.5 text-xs text-tertiary">{t('admin.webLogHint')}</div>
+        </div>
+        <Toggle
+          checked={enabled}
+          onChange={(next) => {
+            setWebLogEnabled(next)
+            setEnabled(next)
+          }}
+          label={t('admin.webLogTitle')}
+        />
+      </div>
+      <div className="rounded-button bg-muted px-3 py-2 text-xs leading-relaxed text-secondary">
+        {t('admin.webLogNotice')}
+      </div>
+    </Card>
+  )
+}
+
 export function AdminSettingsPage() {
   const { t } = useTranslation()
   const tt = t as (key: string, options?: Record<string, unknown>) => string
@@ -352,6 +381,8 @@ export function AdminSettingsPage() {
       </Card>
 
       <TlsCard />
+
+      <WebLogCard />
 
       {formError ? <p className="text-sm text-danger">{formError}</p> : null}
       <div className="flex items-center gap-3">

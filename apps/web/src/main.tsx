@@ -6,6 +6,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import './i18n/index.js'
 import './styles/tokens.css'
 import { App } from './App.js'
+import { ErrorBoundary } from './components/ErrorBoundary.js'
+import { installWebErrorReporting } from './lib/web-log.js'
 import { RequireAuth } from './components/RequireAuth.js'
 import { ProfilePage } from './pages/ProfilePage.js'
 import { ModelsPage } from './pages/ModelsPage.js'
@@ -46,10 +48,14 @@ window.addEventListener('drop', (e) => {
   if (e.dataTransfer?.types.includes('Files')) e.preventDefault()
 })
 
+// 先装采集再渲染：首屏崩溃也要能落一条 web.log
+installWebErrorReporting()
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <QueryClientProvider client={queryClient}>
-      <BrowserRouter>
+    <ErrorBoundary>
+      <QueryClientProvider client={queryClient}>
+        <BrowserRouter>
         <Routes>
           <Route path="/setup" element={<SetupPage />} />
           <Route path="/login" element={<LoginPage />} />
@@ -139,7 +145,8 @@ createRoot(document.getElementById('root')!).render(
           </Route>
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
-      </BrowserRouter>
-    </QueryClientProvider>
+        </BrowserRouter>
+      </QueryClientProvider>
+    </ErrorBoundary>
   </StrictMode>,
 )

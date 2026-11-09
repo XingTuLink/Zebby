@@ -1216,6 +1216,10 @@ export const zhCN = {
     tlsFailed: '生成失败，请重试',
     tlsGeneratedHint: '已生成并生效',
     tlsNotes: '注意事项：① 只适合内网自用，自签证书无法防中间人；② 手机首次访问会提示"证书不受信任"，点继续即可；③ 证书写在 data/config/tls 下，换网段后建议重新生成；④ 需要重启服务才会切到 HTTPS。',
+    webLogTitle: '记录前端错误日志',
+    webLogHint: '把界面错误（白屏、组件崩溃、接口失败）写入本机日志，便于排查问题',
+    webLogNotice:
+      '纯本地写入：只记录错误信息、堆栈、路由与应用版本，不包含用户输入、消息正文或表单内容，也不会上传到任何外部服务。默认开启。',
     settingsRegistration: '允许自助注册',
     settingsRegistrationHint: '开启后，未登录访客可在登录页自助创建成员账号',
     settingsInviteTtl: '邀请链接默认时效（分钟）',
@@ -1251,6 +1255,11 @@ export const zhCN = {
     privacyNetwork:
       '应用不做使用统计与遥测。局域网邀请链接会把服务端口开放给同一网段的参与者，请只在可信网络中使用；访客能看到的文件仍受工作区权限约束。',
     privacyContact: '如需进一步了解数据处理方式或有其他疑问，可通过官网联系我们。',
+  },
+  crash: {
+    title: '界面遇到问题',
+    hint: '这个页面出错了，错误已写入本机日志。你可以重试，或刷新页面。',
+    retry: '重试',
   },
   errors: {
     'room.speak': '朗读',

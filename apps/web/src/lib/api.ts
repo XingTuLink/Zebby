@@ -100,6 +100,7 @@ import type {
   TaskUpdateInput,
   ThreadResponse,
 } from '@zebby/shared'
+import { reportRequestFailure } from './web-log.js'
 
 /** 后端错误信封：messageKey 交给 i18n 渲染 */
 export class ApiError extends Error {
@@ -124,14 +125,22 @@ interface MediaUploadResult {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, {
-    ...init,
-    headers:
-      init?.body instanceof FormData
-        ? init.headers
-        : { 'content-type': 'application/json', ...(init?.headers ?? {}) },
-  })
+  let res: Response
+  try {
+    res = await fetch(path, {
+      ...init,
+      headers:
+        init?.body instanceof FormData
+          ? init.headers
+          : { 'content-type': 'application/json', ...(init?.headers ?? {}) },
+    })
+  } catch (error) {
+    // 网络中断/服务未启动：界面通常表现为“点了没反应”，留一条 WARN 供诊断
+    reportRequestFailure(path, 0)
+    throw error
+  }
   if (!res.ok) {
+    reportRequestFailure(path, res.status)
     let key = 'error.generic'
     let detail: unknown
     try {
