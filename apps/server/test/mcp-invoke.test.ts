@@ -571,6 +571,8 @@ describe('工具调用多轮链路', () => {
     expect(nativeCaptured[1]).toContain('"call_native_1"')
     expect(nativeCaptured[1]).toContain('"role":"tool"')
     expect(nativeCaptured[1]).toContain('Zebby 是一个多模型讨论室')
+    // 原生协议已经带回结果，system 资料块不再重复注入
+    expect(nativeCaptured[1]).not.toContain('【外部工具结果】')
     // 思考模式端点要求工具续答把上一轮 reasoning_content 原样带回，缺失会被 400 拒收
     expect(nativeCaptured[1]).toContain('"reasoning_content":"先查工具。"')
     // 同一轮正文不会因为回填出现两次

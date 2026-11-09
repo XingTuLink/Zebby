@@ -165,6 +165,8 @@ export type InvokeSource = 'human' | 'facilitator_call_on'
 interface RunInvokeOptions {
   mentioned?: boolean
   toolResultsBlock?: string | null
+  /** 原生回填被端点拒收时，改用这段资料块重试 */
+  nativeResultsFallback?: string | null
   toolsExhausted?: boolean
   /** 管理员发言触发：本轮可提议修改全局配置 */
   configAccess?: boolean
@@ -1891,6 +1893,7 @@ export class InvokeService {
     // 上一轮的原生交换只服务于紧接着的续答轮，读完即清空
     const nativeExchange = runState.nativeExchange
     runState.nativeExchange = null
+    const nativeResultsFallback = invokeOptions.nativeResultsFallback ?? null
 
     // 每个分身独立构建上下文数组（物理隔离）；会议模式附带当前发言顺序
     const currentSpeakOrder = this.hub.manager.get(room.id)?.currentSpeakOrder() ?? []
@@ -2031,7 +2034,7 @@ export class InvokeService {
         }
         // 原生工具回填的续答轮对端点形态很敏感：assistant(tool_calls)+tool 消息
         // 有的端点会整轮拒收（表现为正文一个字没出就失败，前端像"说完工具就停了"）。
-        // 工具结果已经作为【工具执行结果】资料块注入上下文，去掉 tool 消息重发一次即可。
+        // 去掉 tool 消息重发时，把同一批结果补回 system 资料块，避免模型失去依据。
         if (
           !nativeContextDropped &&
           nativeExchange !== null &&
@@ -2040,9 +2043,32 @@ export class InvokeService {
           nativeCalls.length === 0
         ) {
           nativeContextDropped = true
-          requestMessages = chatMessages.filter(
+          const dropped = chatMessages.filter(
             (m) => m.role !== 'tool' && !(m.role === 'assistant' && m.toolCalls?.length),
           )
+          const systemIndex = dropped.findIndex((m) => m.role === 'system')
+          requestMessages = nativeResultsFallback
+            ? dropped.map((m, index) =>
+                index === systemIndex
+                  ? {
+                      ...m,
+                      content:
+                        typeof m.content === 'string'
+                          ? `${m.content}\n\n${nativeResultsFallback}`
+                          : [
+                              ...m.content,
+                              { type: 'text' as const, text: nativeResultsFallback },
+                            ],
+                    }
+                  : m,
+              )
+            : dropped
+          if (nativeResultsFallback && systemIndex < 0) {
+            requestMessages = [
+              { role: 'system', content: nativeResultsFallback },
+              ...requestMessages,
+            ]
+          }
           console.warn(
             `[zebby-server] 分身「${target.persona.name}」的续答轮被端点拒绝（${
               err instanceof StreamFrameError || err instanceof GatewayError
@@ -2428,7 +2454,10 @@ export class InvokeService {
     runState.toolRound = round
     // 原生路径：把这一轮交换存给续答轮，按协议回填 assistant(tool_calls) + tool 结果。
     // 文本围栏路径的请求没有 id，不走原生回填，继续用 system 资料块注入。
-    if (requests.every((request, index) => request.id && result.records[index])) {
+    const nativeExchangeReady = requests.every(
+      (request, index) => request.id && result.records[index],
+    )
+    if (nativeExchangeReady) {
       runState.nativeExchange = {
         assistantMessageId,
         assistantText,
@@ -2473,7 +2502,9 @@ export class InvokeService {
       autoChain,
       {
         mentioned: invokeOptions.mentioned,
-        toolResultsBlock: result.injection,
+        // 原生回填已经按协议带上了结果，不再重复拼进 system 资料块
+        toolResultsBlock: nativeExchangeReady ? null : result.injection,
+        nativeResultsFallback: nativeExchangeReady ? result.injection : undefined,
         // 下一轮额度已用尽：强制收口，禁止再调工具
         toolsExhausted: runState.toolRound >= runState.maxToolRounds,
         configAccess: invokeOptions.configAccess,
