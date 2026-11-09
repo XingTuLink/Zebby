@@ -132,7 +132,8 @@ import {
 } from './assets.js'
 import { DEFAULT_WORKSPACE_ID } from './domain.js'
 import { bindDefaultSkillsToPersona } from './domain/default-skills.js'
-import { beginRequest, endRequest } from './logging.js'
+import { beginRequest, endRequest, createRotatingLog } from './logging.js'
+import { createWebLogSink } from './web-log.js'
 import { ResponseError, errorEnvelope, mapConstraint, readJson } from './http.js'
 import {
   attachSession,
@@ -142,6 +143,7 @@ import {
 } from './auth/middleware.js'
 import { hashPassword, verifyPassword } from './auth/session.js'
 import { registerAuthRoutes } from './routes/auth.js'
+import { registerClientLogRoutes } from './routes/client-logs.js'
 import { registerInviteRoutes } from './routes/invite.js'
 import { registerAdminRoutes } from './routes/admin.js'
 import {
@@ -234,6 +236,8 @@ export interface AppDeps {
   roomFilesDir?: string
   /** 技能包解包根目录（data/skills）；缺省取文档目录下的 skills */
   skillsDir?: string
+  /** 运行日志目录（data/logs）；缺省取文档目录的上一级 logs */
+  logsDir?: string
   /** WS 枢纽提供时，房间关闭/变更走会话管理器以联动实时层 */
   manager?: RoomSessionManager
   /** WS 枢纽提供时，移出席位可即时收线对应连接 */
@@ -272,10 +276,13 @@ export interface AppDeps {
 
 export type AppType = Hono<{ Variables: AuthVariables }>
 
-/** 免鉴权路径：健康检查、认证入口、邀请链接预览与进场 */
+/** 免鉴权路径：健康检查、认证入口、邀请链接预览与进场、前端错误上报 */
 function isPublicApiPath(path: string): boolean {
   return (
-    path === '/api/health' || path.startsWith('/api/auth/') || path.startsWith('/api/invite/')
+    path === '/api/health' ||
+    path === '/api/client-logs' ||
+    path.startsWith('/api/auth/') ||
+    path.startsWith('/api/invite/')
   )
 }
 
@@ -336,13 +343,15 @@ function describeProposalOutcome(
   return `【审批结果】管理员已确认配置变更（${action}），变更已生效${summary ? `：${summary}` : ''}。`
 }
 
-export function createApp({ repos, cipher, avatarsDir, manager, kickConnections, invoker, summarizer, drafter, refiner, aiWriter, mcp, roomFilesDir, skillsDir, embedding, vectorIndexer, serverPort, applyTls, getServerPort, getHttpsPort, taskProposals, taskRunner, factoryReset }: AppDeps): AppType {
+export function createApp({ repos, cipher, avatarsDir, manager, kickConnections, invoker, summarizer, drafter, refiner, aiWriter, mcp, roomFilesDir, skillsDir, logsDir, embedding, vectorIndexer, serverPort, applyTls, getServerPort, getHttpsPort, taskProposals, taskRunner, factoryReset }: AppDeps): AppType {
   const personalityRefiner = refiner ?? new PersonalityRefiner(repos, cipher)
   const aiWriterService = aiWriter ?? new AiWriteService(repos, cipher)
   /** 工作区文档落盘根目录：默认与头像同级的 data/files */
   const docsDir = roomFilesDir ?? dirname(avatarsDir)
   /** 技能包解包根目录：默认与文档目录同级，便于整目录备份 */
   const skillsRoot = skillsDir ?? join(docsDir, 'skills')
+  /** 运行日志目录：默认与 data/files 同级的 data/logs */
+  const logsRoot = logsDir ?? join(dirname(docsDir), 'logs')
   const app = new Hono<{ Variables: AuthVariables }>()
 
   /**
@@ -452,6 +461,12 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
   app.use('/api/*', attachSession(repos))
   app.use('/api/*', requireSession(isPublicApiPath))
   registerAuthRoutes(app, repos)
+
+  // 前端错误上报：公开端点，写独立 web.log，不混进 server.log
+  const webLog = createWebLogSink({
+    write: createRotatingLog(join(logsRoot, 'web.log')).write,
+  })
+  registerClientLogRoutes(app, webLog)
 
   // 组织级资源仅账号可达（访客会话一律 403）
   app.use('/api/profile', accountOnly())

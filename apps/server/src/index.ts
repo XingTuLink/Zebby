@@ -317,6 +317,7 @@ async function main() {
         .catch((err) => console.error('[zebby-server] 手动运行定时任务失败:', err))
     },
     skillsDir: join(dataDir, 'skills'),
+    logsDir: join(dataDir, 'logs'),
     manager: hub.manager,
     kickConnections: (roomId, memberId) => hub.kickMember(roomId, memberId),
     factoryReset,

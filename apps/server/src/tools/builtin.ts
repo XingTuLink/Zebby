@@ -397,7 +397,7 @@ export const BUILTIN_TOOLS: readonly BuiltinToolDef[] = [
       properties: {
         source: {
           type: 'string',
-          description: 'server=服务端日志（缺省）、sidecar=桌面壳日志、task-runs=定时任务失败、tool-calls=工具调用失败',
+          description: 'server=服务端日志（缺省）、web=前端错误日志、sidecar=桌面壳日志、task-runs=定时任务失败、tool-calls=工具调用失败',
         },
         level: { type: 'string', description: '最低级别：error、warn（缺省）、info（需显式指定）' },
         sinceMinutes: { type: 'number', description: '回看分钟数，缺省 30，上限 1440' },
@@ -416,7 +416,7 @@ export const BUILTIN_TOOLS: readonly BuiltinToolDef[] = [
       properties: {
         source: {
           type: 'string',
-          description: 'server=服务端日志（缺省）、sidecar=桌面壳日志、task-runs=定时任务失败、tool-calls=工具调用失败',
+          description: 'server=服务端日志（缺省）、web=前端错误日志、sidecar=桌面壳日志、task-runs=定时任务失败、tool-calls=工具调用失败',
         },
         level: { type: 'string', description: '最低级别：error、warn（缺省）、info（需显式指定）' },
         sinceMinutes: { type: 'number', description: '回看分钟数，缺省 30，上限 1440' },
