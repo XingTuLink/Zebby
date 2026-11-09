@@ -235,6 +235,59 @@ describe('ContextBuilder 双轨', () => {
     expect(joined).not.toContain('别人的调用')
   })
 
+  test('工具记账扩容：保留最近 12 条，结论与产物路径不被截断', () => {
+    const { repos, room, persona } = setup('free')
+    const conclusion = '关键结论'.repeat(50)
+    for (let i = 1; i <= 14; i += 1) {
+      repos.messages.create({
+        roomId: room.id,
+        senderKind: 'system',
+        senderId: null,
+        personaId: persona.id,
+        type: 'tool',
+        status: 'done',
+        payloadJson: JSON.stringify({
+          type: 'tool',
+          round: 1,
+          invokeId: `inv-${i}`,
+          parentMessageId: 'm-1',
+          calls: [
+            {
+              callId: `c-${i}`,
+              serverId: 'builtin',
+              serverName: '内置工具',
+              toolName: 'doc.write',
+              arguments: {},
+              status: 'ok',
+              resultSummary: `${conclusion}-${i}`,
+            },
+          ],
+          artifacts: [
+            {
+              name: `产物${i}.md`,
+              path: `out/产物${i}.md`,
+              mime: 'text/markdown',
+              size: 12,
+            },
+          ],
+        }),
+        searchText: null,
+      })
+    }
+
+    const joined = buildPersonaContext(repos, room, persona, Date.now() + 10)
+      .map((m) => contentText(m.content))
+      .join('\n')
+
+    // 最近 12 条：第 3–14 条；更早的第 1、2 条被挤掉
+    expect(joined).toContain('out/产物14.md')
+    expect(joined).toContain('out/产物3.md')
+    expect(joined).not.toContain('out/产物2.md')
+    expect(joined).not.toContain('out/产物1.md')
+    // 单条 200 字结论完整保留，不再按 180 字截断
+    expect(joined).toContain(conclusion)
+  })
+
   test('会议模式：看板入情境区块；钉住原文独立区块且不与窗口重复', () => {
     const { repos, room, persona, say } = setup('meeting')
     // 造 35 条把首条挤出 30 条窗口

@@ -68,9 +68,13 @@ const WEEKDAY_ZH = ['周日', '周一', '周二', '周三', '周四', '周五', 
 /** 历史窗口里最多保留图片的带图消息条数，更早的降级为纯文字占位 */
 const IMAGES_IN_HISTORY_KEEP = 3
 /** 注入给模型的近期工具执行记录条数上限：只做"我做过什么"的记账，不塞结果全文 */
-const TOOL_RECORDS_LIMIT = 8
-/** 单条工具记账行的字符上限，避免挤占历史与工作区的预算 */
-const TOOL_RECORD_LINE_MAX = 180
+const TOOL_RECORDS_LIMIT = 12
+/** 工具记录的回看窗口：记账条数是 12，按工具与聊天交错的实际比例多取一段再筛选 */
+const TOOL_RECORDS_SCAN_WINDOW = 120
+/** 单条工具记账行的字符上限：留够结论与产物路径，但避免挤占历史与工作区预算 */
+const TOOL_RECORD_LINE_MAX = 360
+/** 整个记账块的字符上限：条数与单条上限相乘前先做总量保护，防止上下文被撑爆 */
+const TOOL_RECORDS_TOTAL_MAX = 4200
 
 function formatDateTime(ts: number): string {
   const d = new Date(ts)
@@ -421,6 +425,9 @@ function toolRecordLine(payloadJson: string): string {
       if (!toolName) continue
       const status = typeof call.status === 'string' ? call.status : ''
       const summary = typeof call.resultSummary === 'string' ? call.resultSummary.trim() : ''
+      // 没有摘要时退回结果正文的开头，至少保留可读结论；不做全文注入
+      const resultText = typeof call.resultText === 'string' ? call.resultText.trim() : ''
+      const detail = summary || resultText.replace(/\s+/g, ' ').slice(0, TOOL_RECORD_LINE_MAX)
       const errorKey = typeof call.errorKey === 'string' ? call.errorKey : ''
       const outcome =
         status === 'ok'
@@ -428,18 +435,28 @@ function toolRecordLine(payloadJson: string): string {
           : status === 'running'
             ? '执行中'
             : `失败${errorKey ? `(${errorKey})` : ''}`
-      parts.push(`${[serverName, toolName].filter(Boolean).join('/')} → ${outcome}${summary ? `：${summary}` : ''}`)
+      parts.push(
+        `${[serverName, toolName].filter(Boolean).join('/')} → ${outcome}${detail ? `：${detail}` : ''}`,
+      )
     }
     if (parts.length === 0) return ''
+    // 产物路径优先于文件名：下一轮要复用时能直接定位到文件
     const artifacts = Array.isArray(p.artifacts)
       ? (p.artifacts as unknown[])
-          .map((a) => (a && typeof a === 'object' ? (a as { name?: unknown }).name : ''))
-          .filter((name): name is string => typeof name === 'string' && name.length > 0)
+          .map((a) => {
+            if (!a || typeof a !== 'object') return ''
+            const ref = a as { name?: unknown; path?: unknown }
+            if (typeof ref.path === 'string' && ref.path.length > 0) return ref.path
+            return typeof ref.name === 'string' ? ref.name : ''
+          })
+          .filter((path): path is string => path.length > 0)
       : []
     const round = typeof p.round === 'number' ? `第${p.round}轮 ` : ''
     const tail = artifacts.length > 0 ? `；产出 ${artifacts.join('、')}` : ''
-    const line = `${round}${parts.join('；')}${tail}`
-    return line.length > TOOL_RECORD_LINE_MAX ? `${line.slice(0, TOOL_RECORD_LINE_MAX)}…` : line
+    // 先按总量给正文让位，保证产物路径不被截断
+    const bodyBudget = Math.max(80, TOOL_RECORD_LINE_MAX - tail.length)
+    const body = `${round}${parts.join('；')}`
+    return `${body.length > bodyBudget ? `${body.slice(0, bodyBudget)}…` : body}${tail}`
   } catch {
     return ''
   }
@@ -457,7 +474,7 @@ function buildToolRecordsBlock(
   triggerTs: number,
 ): string {
   const rows = repos.messages
-    .listLatest(roomId, HISTORY_WINDOW)
+    .listLatest(roomId, TOOL_RECORDS_SCAN_WINDOW)
     .filter(
       (m) =>
         m.type === 'tool' &&
@@ -471,7 +488,17 @@ function buildToolRecordsBlock(
     if (line) lines.push(line)
   }
   if (lines.length === 0) return ''
-  return `${TOOL_RECORDS_PREAMBLE}\n${lines.slice(-TOOL_RECORDS_LIMIT).join('\n')}`
+  // 从最近一条向前取：先受条数上限约束，再受总字符预算约束
+  const kept: string[] = []
+  let used = 0
+  for (let i = lines.length - 1; i >= 0 && kept.length < TOOL_RECORDS_LIMIT; i -= 1) {
+    const line = lines[i]!
+    if (used + line.length > TOOL_RECORDS_TOTAL_MAX) break
+    kept.push(line)
+    used += line.length + 1
+  }
+  if (kept.length === 0) return ''
+  return `${TOOL_RECORDS_PREAMBLE}\n${kept.reverse().join('\n')}`
 }
 
 /** 环境块里列出的已有文件名数上限：只读数据库元数据，不做磁盘扫描 */
