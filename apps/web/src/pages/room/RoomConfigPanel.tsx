@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { MessagesSquare, Search, Terminal, Wrench } from 'lucide-react'
+import { FileText, MessagesSquare, Search, Terminal, Wrench } from 'lucide-react'
 import type { Persona, RoomShellSettings } from '@zebby/shared'
 import { DirectoryPicker } from '../../components/DirectoryPicker.js'
 import { cn } from '../../components/ui.js'
@@ -36,6 +36,9 @@ export interface RoomConfigPanelProps {
   toolMaxRounds: number
   toolCallsPerRound: number
   onToolLimitChange: (patch: { maxRounds?: number; calls?: number }) => void
+  /** 运行日志诊断（默认关闭，仅管理员可用） */
+  diagnosticsEnabled: boolean
+  onToggleDiagnostics: () => void
   /** 命令执行（shell）开关、写入边界与项目目录绑定 */
   shellEnabled: boolean
   shellPolicy: ShellPolicy
@@ -70,6 +73,8 @@ export function RoomConfigPanel({
   toolMaxRounds,
   toolCallsPerRound,
   onToolLimitChange,
+  diagnosticsEnabled,
+  onToggleDiagnostics,
   shellEnabled,
   shellPolicy,
   shellWorkspacePath,
@@ -298,6 +303,17 @@ export function RoomConfigPanel({
             </div>
           </>
         ) : null}
+      </section>
+
+      <section className="rounded-card border border-line p-2.5">
+        <SwitchRow
+          icon={<FileText size={15} strokeWidth={1.5} />}
+          label={t('rooms.diagnosticsEnabled')}
+          hint={t('rooms.diagnosticsEnabledHint')}
+          active={diagnosticsEnabled}
+          disabled={isClosed}
+          onToggle={onToggleDiagnostics}
+        />
       </section>
 
       <section className="rounded-card border border-line p-2.5">

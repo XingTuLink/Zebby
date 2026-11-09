@@ -388,6 +388,9 @@ export const enUS: TranslationDict = {
     toolsEnabled: 'External tools',
     toolsEnabledHint:
       'When off, no tool catalog is injected and no external call is made in this conversation',
+    diagnosticsEnabled: 'Runtime diagnostics',
+    diagnosticsEnabledHint:
+      'Allow admins to let personas read runtime logs and failure records for troubleshooting. Redacted server-side and budget-limited. Off by default; admins only.',
     toolRounds: 'Rounds',
     toolRoundsHint: 'Max tool rounds per message (1-200, default 2)',
     toolCalls: 'Calls/round',

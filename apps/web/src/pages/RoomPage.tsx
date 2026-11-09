@@ -943,6 +943,19 @@ export function RoomPage() {
     }
   }
 
+  // 运行日志诊断：只读运行日志与失败记录，服务端脱敏并按预算截断；仅管理员可用
+  async function handleDiagnosticsChange() {
+    if (!roomId || !room) return
+    try {
+      const detail = await api.patchRoom(roomId, {
+        settings: { diagnostics: { enabled: room.settings.diagnostics?.enabled !== true } },
+      })
+      setRoom(detail.room)
+    } catch (err) {
+      flashError(err instanceof ApiError ? err.messageKey : 'error.generic')
+    }
+  }
+
   // 工具额度：单条发言最多几轮、每轮最多几个调用；缺省值由服务端补齐
   async function handleToolLimitChange(patch: { maxRounds?: number; calls?: number }) {
     if (!roomId || !room) return
@@ -2236,6 +2249,8 @@ export function RoomPage() {
                   toolMaxRounds={room.settings.toolMaxRounds ?? 4}
                   toolCallsPerRound={room.settings.toolCallsPerRound ?? 3}
                   onToolLimitChange={(patch) => void handleToolLimitChange(patch)}
+                  diagnosticsEnabled={room.settings.diagnostics?.enabled === true}
+                  onToggleDiagnostics={() => void handleDiagnosticsChange()}
                   shellEnabled={room.settings.shell?.enabled === true}
                   shellPolicy={room.settings.shell?.policy ?? 'workspace-write'}
                   shellWorkspacePath={room.settings.shell?.workspacePath ?? ''}

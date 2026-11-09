@@ -584,6 +584,9 @@ export const zhCN = {
     autoRetrievalHint: '资料超出注入预算时，按当前话题检索相关片段；关闭后按上传顺序全量注入',
     toolsEnabled: '外部工具',
     toolsEnabledHint: '关闭后不再向分身注入工具清单，本轮对话不会发起任何外部调用',
+    diagnosticsEnabled: '运行日志诊断',
+    diagnosticsEnabledHint:
+      '允许管理员让分身只读查看运行日志与失败记录以自查异常；服务端先脱敏并按预算截断。默认关闭，仅管理员可用',
     toolRounds: '轮数',
     toolRoundsHint: '单条发言最多执行几轮工具调用（1-200，缺省 2）',
     toolCalls: '每轮调用',
