@@ -88,7 +88,7 @@ export class SummaryService {
     const pinned = this.repos.messages.listPinned(room.id)
     const pinnedIds = new Set(pinned.map((m) => m.id))
     const window = this.repos.messages
-      .listLatest(room.id, CONTEXT_WINDOW)
+      .listLatest(room.id, CONTEXT_WINDOW, { excludeTypes: ['tool'], requireText: true })
       .filter(
         (m) =>
           m.status === 'done' &&
@@ -233,7 +233,7 @@ export class SummaryService {
     const oldVersion = this.repos.summaryVersions.getCurrent(room.id)
     const pinnedIds = new Set(this.repos.messages.listPinned(room.id).map((m) => m.id))
     const lines = this.repos.messages
-      .listLatest(room.id, SUMMARY_FEED_WINDOW)
+      .listLatest(room.id, SUMMARY_FEED_WINDOW, { excludeTypes: ['tool'], requireText: true })
       .filter(
         (m) =>
           m.status === 'done' &&

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { and, asc, eq, inArray, ne, sql, type SQL } from 'drizzle-orm'
+import { and, asc, eq, inArray, ne, notInArray, sql, type SQL } from 'drizzle-orm'
 import { MESSAGE_CONTEXT_RADIUS, MESSAGE_SEARCH_LIMIT_DEFAULT } from '@zebby/shared'
 import type { Db } from '../client.js'
 import { messages, messageRefs, modelConfigs, personas } from '../schema/index.js'
@@ -45,6 +45,16 @@ export interface UsageDayRow {
   tokensOut: number
   cost: number
   messages: number
+}
+
+/** 最近消息读取面的附加过滤条件；缺省保持时间线原行为 */
+export interface LatestMessageFilter {
+  /** 排除的消息类型，例如工具记账行 */
+  excludeTypes?: readonly MessageRow['type'][]
+  /** 排除的消息 ID，例如原生工具交换已回填的助手消息 */
+  excludeIds?: readonly string[]
+  /** 只保留带正文的消息，过滤空壳续答行 */
+  requireText?: boolean
 }
 
 /** 可执行参数化 SQL 的最小形状（库连接与事务对象均满足） */
@@ -115,7 +125,16 @@ export class MessageRepository {
    * 同毫秒消息可能并发产生，createdAt 无法区分先后；
    * rowid 是 SQLite 单调插入序，作为时间线的权威排序键。
    */
-  listLatest(roomId: string, limit: number): MessageRow[] {
+  listLatest(roomId: string, limit: number, filter?: LatestMessageFilter): MessageRow[] {
+    const extra = [
+      filter?.excludeTypes?.length
+        ? notInArray(messages.type, [...filter.excludeTypes])
+        : undefined,
+      filter?.excludeIds?.length ? notInArray(messages.id, [...filter.excludeIds]) : undefined,
+      filter?.requireText
+        ? sql`case when json_valid(${messages.payloadJson}) then length(trim(coalesce(json_extract(${messages.payloadJson}, '$.text'), ''))) > 0 else 1 end`
+        : undefined,
+    ]
     return this.db
       .select()
       .from(messages)
@@ -126,6 +145,7 @@ export class MessageRepository {
           eq(messages.roomId, roomId),
           ne(messages.type, 'status'),
           ne(messages.type, 'comment'),
+          ...extra,
         ),
       )
       .orderBy(sql`rowid DESC`)

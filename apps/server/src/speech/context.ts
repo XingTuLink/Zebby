@@ -896,7 +896,11 @@ export function buildPersonaContext(
       )
     }
     const filteredHistory = repos.messages
-      .listLatest(room.id, HISTORY_WINDOW)
+      .listLatest(room.id, HISTORY_WINDOW, {
+        excludeTypes: ['tool'],
+        excludeIds: opts.nativeToolExchange ? [opts.nativeToolExchange.assistantMessageId] : [],
+        requireText: true,
+      })
       .filter(
         (m) =>
           m.status === 'done' &&
@@ -904,8 +908,6 @@ export function buildPersonaContext(
           (m.senderKind === 'human' || m.senderKind === 'persona' || isSystemNotice(m)),
       )
       .filter((m) => isContentful(m, speakerNames))
-      // 原生交换里会用带 toolCalls 的 assistant 消息替代这一轮，避免同一条正文出现两次
-      .filter((m) => m.id !== opts.nativeToolExchange?.assistantMessageId)
     const keepCounts = assignKeepImages(filteredHistory)
     const window = filteredHistory.map((m, i) =>
       historyMessage(repos, room.id, m, persona, false, keepCounts[i] ?? 0, mediaCaps),
@@ -1038,7 +1040,11 @@ export function buildPersonaContext(
   }
 
   const windowRows = repos.messages
-    .listLatest(room.id, HISTORY_WINDOW)
+    .listLatest(room.id, HISTORY_WINDOW, {
+      excludeTypes: ['tool'],
+      excludeIds: opts.nativeToolExchange ? [opts.nativeToolExchange.assistantMessageId] : [],
+      requireText: true,
+    })
     .filter(
       (m) =>
         m.status === 'done' &&
@@ -1047,8 +1053,6 @@ export function buildPersonaContext(
         (m.senderKind === 'human' || m.senderKind === 'persona' || isSystemNotice(m)),
     )
     .filter((m) => isContentful(m, speakerNames))
-    // 原生交换里会用带 toolCalls 的 assistant 消息替代这一轮，避免同一条正文出现两次
-    .filter((m) => m.id !== opts.nativeToolExchange?.assistantMessageId)
   const keepCounts = assignKeepImages(windowRows)
   const window = windowRows.map((m, i) =>
     historyMessage(repos, room.id, m, persona, true, keepCounts[i] ?? 0, mediaCaps),
@@ -1340,7 +1344,7 @@ function buildSituationBlock(
 /** 技能匹配用的话题文本：房间标题 + 最近的真人发言 */
 function buildSkillQuery(repos: Repositories, room: RoomRow, triggerTs: number): string {
   const recentHuman = repos.messages
-    .listLatest(room.id, HISTORY_WINDOW)
+    .listLatest(room.id, HISTORY_WINDOW, { excludeTypes: ['tool'], requireText: true })
     .filter(
       (m) =>
         m.status === 'done' &&
@@ -1510,7 +1514,10 @@ function buildWorkspaceBlock(
   if (docs.length === 0) return null
 
   const budget = resolveWorkspaceBudget(repos.modelConfigs.get(persona.modelConfigId))
-  const recent = repos.messages.listLatest(room.id, HISTORY_WINDOW)
+  const recent = repos.messages.listLatest(room.id, HISTORY_WINDOW, {
+    excludeTypes: ['tool'],
+    requireText: true,
+  })
   const trigger = latestHumanMessage(recent, triggerTs)
   const attachmentIds = new Set(trigger ? payloadKbDocIds(trigger.payloadJson) : [])
   const attachments = docs.filter((d) => attachmentIds.has(d.id))

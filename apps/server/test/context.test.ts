@@ -115,6 +115,42 @@ describe('ContextBuilder 双轨', () => {
     expect(joined).not.toContain('真人发言是逐字证据')
   })
 
+  test('自由模式：历史窗口先过滤工具与空壳续答，再按条数截取', () => {
+    const { repos, room, persona, say } = setup('free')
+    say('human', '这是一条必须保留的真人消息')
+    for (let i = 0; i < 30; i += 1) {
+      repos.messages.create({
+        roomId: room.id,
+        senderKind: 'system',
+        senderId: null,
+        personaId: persona.id,
+        type: 'tool',
+        status: 'done',
+        payloadJson: JSON.stringify({
+          type: 'tool',
+          round: 1,
+          invokeId: `inv-${i}`,
+          parentMessageId: 'm-1',
+          calls: [],
+        }),
+      })
+      repos.messages.create({
+        roomId: room.id,
+        senderKind: 'persona',
+        senderId: persona.id,
+        personaId: persona.id,
+        type: 'text',
+        status: 'done',
+        payloadJson: JSON.stringify({ type: 'text', text: '' }),
+      })
+    }
+
+    const joined = buildPersonaContext(repos, room, persona, Date.now())
+      .map((m) => contentText(m.content))
+      .join('\n')
+    expect(joined).toContain('这是一条必须保留的真人消息')
+  })
+
   test('自由模式：本分身近期工具记录压成记账块，其他分身的记录不进入', () => {
     const { repos, room, persona, ws, cfg } = setup('free')
     const other = repos.personas.create({
