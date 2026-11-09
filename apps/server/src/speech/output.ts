@@ -19,8 +19,38 @@ export function isChainSilence(text: string): boolean {
   return CHAIN_SILENCE_VARIANTS.some((v) => v.toLowerCase() === stripped)
 }
 
-/** 上游内部通道记号（如 analysis 频道分隔符）：正文不可能合法包含，出现即截断 */
-const INTERNAL_CHANNEL_RE = /<\|/
+/**
+ * 模型侧控制标记族：出现即从正文截断。
+ * 只枚举已知通道名、闭口控制记号、XML 调用标签与方括号调用标记，
+ * 避免用一条泛化的尖括号正则误伤正常文本。
+ */
+const CONTROL_MARKER_RE =
+  /<\/?\|(?:DSML|channel|im_start|im_end|tool_call|tool|function|assistant|user|system)|<\/?\|[A-Za-z][A-Za-z0-9_.:-]{0,32}\|>|<\/?(?:function_call|tool_call)\s*>|\[\s*tool[ _-]?call\s*\]/i
+
+/** 流式阶段可能只拼到一半的控制标记，先扣住不推 */
+const PARTIAL_ANGLE_MARKER_RE = /^<\/?\|?[A-Za-z0-9_.:|-]{0,32}$/
+const PARTIAL_BRACKET_MARKER_RE =
+  /^\[\s*t(?:o(?:o(?:l)?)?)?(?:[ _-]?c(?:a(?:l(?:l)?)?)?)?\s*\]?$/i
+
+/** 截掉正文里的控制标记；末尾未拼完的标记也一并截掉 */
+export function cutControlMarkers(text: string): string {
+  const idx = text.search(CONTROL_MARKER_RE)
+  if (idx >= 0) return text.slice(0, idx)
+  return text
+}
+
+/** 流式安全前缀：扣住末尾还没拼完的控制标记，避免先上墙再回退 */
+export function trimPartialControlMarker(text: string): string {
+  const lt = text.lastIndexOf('<')
+  const br = text.lastIndexOf('[')
+  const at = Math.max(lt, br)
+  if (at < 0) return text
+  const tail = text.slice(at)
+  if (tail.length > 40) return text
+  if (lt > br && PARTIAL_ANGLE_MARKER_RE.test(tail)) return text.slice(0, at)
+  if (br > lt && PARTIAL_BRACKET_MARKER_RE.test(tail)) return text.slice(0, at)
+  return text
+}
 
 /** 正文问句里「A（独立对标）」这类带标签的备选写法：标签 + 括号/冒号包裹的短释义 */
 const LABELED_OPTION_RE =
@@ -96,7 +126,7 @@ export interface SanitizePersonaResult {
  * 自由模式发言终态清洗。弱模型会把喂入的「名字：正文」历史当脚本续写，
  * 输出真人原话、给其他分身安排台词、夹带 [silence] 等内部记号，甚至泄漏
  * 厂商的 <|channel|> 分隔符或整段 prompt 模板。统一兜底：
- * 1. 内部通道记号 <| 出现即截断；
+ * 1. 控制标记族（<|channel|>、<|DSML|...、<function_call>、[TOOL_CALL] 等）出现即截断；
  * 2. prompt 回显标志串（We have conversation / user: / assistant: 等）出现即截断；
  * 3. 静默标记（任意变体）出现在正文中即截断（标记只能整段单独输出）；
  * 4. 循环剥离开头的 [id] 与任意房间成员「名字：」前缀；
@@ -117,7 +147,7 @@ export function sanitizePersonaOutput(
       tainted = true
     }
   }
-  cutAt(INTERNAL_CHANNEL_RE)
+  cutAt(CONTROL_MARKER_RE)
   cutAt(PROMPT_ECHO_RE)
 
   const variants = CHAIN_SILENCE_VARIANTS.map(escapeRegExp)

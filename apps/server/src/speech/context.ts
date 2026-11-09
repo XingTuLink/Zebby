@@ -49,6 +49,7 @@ import { recentShellChanges } from '../tools/shell/changes.js'
 import { buildToolsBlock } from '../mcp/tool-catalog.js'
 import { MAX_TOOL_ROUNDS } from '../mcp/tool-runner.js'
 import { TOOL_REQUESTS_PER_ROUND } from '../mcp/tool-block.js'
+import { cutControlMarkers } from './output.js'
 import {
   parseInputModalities,
   parseRoomSettingsJson,
@@ -104,9 +105,11 @@ export function payloadText(payloadJson: string): string {
       text?: unknown
       imageAssetIds?: unknown
     }
-    if ((p.type === 'text' || p.type === 'quote') && typeof p.text === 'string') return p.text
+    if ((p.type === 'text' || p.type === 'quote') && typeof p.text === 'string') {
+      return cutControlMarkers(p.text)
+    }
     // 系统回执（审批结果等）：不是谁说的话，但要作为历史行让分身看到
-    if (p.type === 'system' && typeof p.text === 'string') return p.text
+    if (p.type === 'system' && typeof p.text === 'string') return cutControlMarkers(p.text)
     if (p.type === 'image') return '[图片]'
     // text 类型但只有 imageAssetIds（极少数边界）
     if (p.type === 'text' && typeof p.text !== 'string' && Array.isArray(p.imageAssetIds)) {

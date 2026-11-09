@@ -18,9 +18,11 @@ import { ensureDefaults } from '../src/domain.js'
 import { RoomHub } from '../src/ws/room-channel.js'
 import { InvokeService } from '../src/speech/invoke.js'
 import {
+  cutControlMarkers,
   hasSpokenSubstance,
   isChainSilence,
   sanitizePersonaOutput,
+  trimPartialControlMarker,
 } from '../src/speech/output.js'
 import type { ToolExecutor } from '../src/mcp/tool-runner.js'
 import { asAuthedApp, seedAccountSession, sessionCookieHeader } from './helpers/auth.js'
@@ -348,6 +350,29 @@ describe('sanitizePersonaOutput 发言清洗', () => {
     expect(r.tainted).toBe(true)
   })
 
+  test('控制标记族从正文截断，正常尖括号文本不误伤', () => {
+    expect(cutControlMarkers('我先查一下。<|DSML||calls>\n<|DSML||invoke>')).toBe(
+      '我先查一下。',
+    )
+    expect(cutControlMarkers('结论如下</|DSML||parameter>')).toBe('结论如下')
+    expect(cutControlMarkers('结论如下<function_call>{"name":"x"}</function_call>')).toBe(
+      '结论如下',
+    )
+    expect(cutControlMarkers('结论如下[TOOL_CALL]{"tool":"x"}')).toBe('结论如下')
+    expect(cutControlMarkers('a < b && c > d')).toBe('a < b && c > d')
+    expect(cutControlMarkers('if (a < b) { return c }')).toBe('if (a < b) { return c }')
+  })
+
+  test('流式阶段扣住未拼完的控制标记，拼完后从标记处截断', () => {
+    expect(trimPartialControlMarker('我先查一下。<|DS')).toBe('我先查一下。')
+    expect(trimPartialControlMarker('我先查一下。<|DSML||cal')).toBe('我先查一下。')
+    expect(trimPartialControlMarker('我先查一下。[TOOL_C')).toBe('我先查一下。')
+    expect(trimPartialControlMarker('a < b')).toBe('a < b')
+    expect(cutControlMarkers(trimPartialControlMarker('我先查一下。<|DSML||cal'))).toBe(
+      '我先查一下。',
+    )
+  })
+
   test('hasSpokenSubstance：纯标点无实质内容，emoji 算有效内容', () => {
     expect(hasSpokenSubstance('[')).toBe(false)
     expect(hasSpokenSubstance('…。！')).toBe(false)
@@ -480,6 +505,72 @@ describe('自由模式自动接龙', () => {
     expect(h.repos.eventLogs.listByRoom(roomId).some((e) => e.kind === 'discussion_degraded')).toBe(
       true,
     )
+  })
+
+  test('会议模式流式与终审都不把 DSML 标记写进正文', async () => {
+    const h = await setup(undefined, {
+      fac: ['先看结论。', '<|DSML||calls>', '\n<|DSML||invoke name="zebby_tool_call">', '</|DSML||invoke>'],
+    })
+    const fac = await makePersona(h.app, 'fac', '主持人')
+    const roomId = await openRoom(h.app, [fac.personaId], {
+      mode: 'meeting',
+      maxRounds: 1,
+      seatRoles: { facilitator: fac.personaId },
+    })
+    const watcher = watchEvents(roomId, h.port)
+    await watcher.hello()
+    await waitFor(() => watcher.events.some((e) => e.event === 'snapshot'))
+
+    await postHuman(h.app, roomId, '开始')
+    await waitFor(async () => {
+      const ms = await listMessages(h.app, roomId)
+      return ms.some((m) => m.personaId === fac.personaId && m.status === 'done')
+    })
+
+    const row = h.repos.messages
+      .listLatest(roomId, 20)
+      .find((m) => m.personaId === fac.personaId && m.type === 'text')
+    expect(row).toBeDefined()
+    expect(payloadOf(h.repos, row!.id).text).toBe('先看结论。')
+    const deltas = watcher.events
+      .filter((e) => e.event === 'message.delta')
+      .map((e) => e.textDelta as string)
+      .join('')
+    expect(deltas).not.toContain('<|')
+    expect(deltas).not.toContain('DSML')
+    watcher.ws.close()
+  })
+
+  test('失败与中止留下的半截正文会先清洗控制标记', async () => {
+    const h = await setup()
+    const p = await makePersona(h.app, 'm1')
+    const roomId = await openRoom(h.app, [p.personaId])
+
+    const failed = h.repos.messages.create({
+      roomId,
+      senderKind: 'persona',
+      senderId: p.personaId,
+      personaId: p.personaId,
+      type: 'text',
+      status: 'streaming',
+      payloadJson: JSON.stringify({ type: 'text', text: '' }),
+    })
+    ;(h.invoker as any).markFailed(roomId, failed.id, 'mock_error', '已查到部分。<|DSML||calls>x', '')
+    expect(payloadOf(h.repos, failed.id).text).toBe('已查到部分。')
+    expect(h.repos.messages.get(failed.id)?.status).toBe('failed')
+
+    const aborted = h.repos.messages.create({
+      roomId,
+      senderKind: 'persona',
+      senderId: p.personaId,
+      personaId: p.personaId,
+      type: 'text',
+      status: 'streaming',
+      payloadJson: JSON.stringify({ type: 'text', text: '' }),
+    })
+    ;(h.invoker as any).markAborted(roomId, aborted.id, '先答到这里。[TOOL_CALL]{"tool":"x"}', '')
+    expect(payloadOf(h.repos, aborted.id).text).toBe('先答到这里。')
+    expect(h.repos.messages.get(aborted.id)?.status).toBe('aborted')
   })
 
   test('会议模式无 @ 时主持人自动接棒，无人可点时收场', async () => {

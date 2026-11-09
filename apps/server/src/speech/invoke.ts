@@ -55,6 +55,7 @@ import {
 } from '../mcp/tool-block.js'
 import { buildNativeTools, resolveNativeToolCalls } from '../mcp/native-tools.js'
 import {
+  cutControlMarkers,
   cutToolFence,
   describeUnexecutedToolBlocks,
   extractHumanQuestion,
@@ -62,6 +63,7 @@ import {
   isChainSilence,
   sanitizePersonaOutput,
   stripRepeatedSpeakerPrefix,
+  trimPartialControlMarker,
 } from './output.js'
 import {
   buildPayloadJson,
@@ -1776,7 +1778,7 @@ export class InvokeService {
      */
     const freeRobustText = (raw: string): string | null => {
       const s = sanitizeStream!(raw)
-      let candidate = cutToolFence(s.text).trimEnd()
+      let candidate = trimPartialControlMarker(cutToolFence(s.text)).trimEnd()
       const tailMatch = /\s+(\S*)$/u.exec(candidate)
       const tail = tailMatch?.[1] ?? ''
       if (tail.length > 0 && speakerNameList.some((n) => n.startsWith(tail))) {
@@ -1799,12 +1801,28 @@ export class InvokeService {
     }
 
     /**
-     * 自由轨：首次放行前先把"已放行的正文"写进载荷，让 created 广播出去的
+     * 会议轨流式闸门：与自由轨一样只推清洗后的稳定前缀。
+     * 会议轨不做自由轨的脚本续写剥离，只拦控制标记、工具围栏残片和自身说话人前缀。
+     */
+    const meetingRobustText = (raw: string): string | null => {
+      const candidate = trimPartialControlMarker(
+        stripRepeatedSpeakerPrefix(
+          cutToolFence(cutControlMarkers(raw)),
+          target.persona.name,
+        ),
+      ).trimEnd()
+      if (!hasSpokenSubstance(candidate)) return null
+      if (isChainSilence(candidate)) return null
+      return candidate
+    }
+
+    /**
+     * 首次放行前先把"已放行的正文"写进载荷，让 created 广播出去的
      * 就是这段干净文本；created 之后只推送新增后缀（前缀单调）。
      * 若照搬库里的行，载荷会带出 persistPartial 存下的未清洗原稿，前端先显示
      * 脏原稿、终审再用干净短句覆盖，表现为"输出一堆后闪一下缩水"。
      */
-    const pushFreeDelta = (robust: string, reasoningSoFar: string): void => {
+    const pushStableDelta = (robust: string, reasoningSoFar: string): void => {
       if (!createdEmitted) {
         this.repos.messages.persistContent(
           messageId,
@@ -1961,18 +1979,11 @@ export class InvokeService {
         )) {
           if (ev.type === 'chunk') {
             text += ev.text
-            if (freeMode) {
-              const robust = freeRobustText(text)
-              if (robust !== null) pushFreeDelta(robust, reasoning)
-            } else {
-              if (ev.text.trim().length > 0) ensureCreated()
-              if (createdEmitted && !hidden) {
-                sink.emit('message.delta', { messageId, textDelta: ev.text })
-              }
-            }
+            const robust = freeMode ? freeRobustText(text) : meetingRobustText(text)
+            if (robust !== null) pushStableDelta(robust, reasoning)
             const now = Date.now()
             if (now - lastPersist >= PERSIST_INTERVAL_MS) {
-              this.persistPartial(messageId, text, reasoning)
+              this.persistPartial(messageId, displayedText, reasoning)
               lastPersist = now
               checkStreamBudget(text)
             }
@@ -1981,7 +1992,7 @@ export class InvokeService {
             if (!hidden) sink.emit('message.reasoning', { messageId, textDelta: ev.text })
             const now = Date.now()
             if (now - lastPersist >= PERSIST_INTERVAL_MS) {
-              this.persistPartial(messageId, text, reasoning)
+              this.persistPartial(messageId, displayedText, reasoning)
               lastPersist = now
             }
           } else if (ev.type === 'usage') {
@@ -2122,11 +2133,9 @@ export class InvokeService {
         },
       )
     }
-    // 厂商内部通道记号（<|start|>assistant<|channel|>analysis 等）两轨都兜底截断，
-    // 防止思考频道原文被当正文整条上墙
-    if (finalizedText.includes('<|')) {
-      finalizedText = finalizedText.slice(0, finalizedText.indexOf('<|'))
-    }
+    // 厂商控制标记族（<|channel|>、<|DSML|...、<function_call>、[TOOL_CALL] 等）
+    // 两轨都兜底截断，防止工具调用标记或思考频道原文被当正文整条上墙
+    finalizedText = cutControlMarkers(finalizedText)
 
     if (room.mode === 'free') {
       // 静默判定必须在任何前缀剥离之前：标记本身就是方括号形态。
@@ -2700,8 +2709,17 @@ export class InvokeService {
     return { text: parsed.text.trim(), refs }
   }
 
+  /**
+   * 半截正文落盘：无论成功、失败还是中止，控制标记都不进入载荷。
+   * 否则断线重连或失败留档会把模型原始调用标记当成正文展示。
+   */
   private persistPartial(messageId: string, text: string, reasoning: string): void {
-    this.repos.messages.persistContent(messageId, buildPayloadJson(text, reasoning), text)
+    const safeText = cutControlMarkers(text)
+    this.repos.messages.persistContent(
+      messageId,
+      buildPayloadJson(safeText, reasoning),
+      safeText,
+    )
   }
 
   /**
