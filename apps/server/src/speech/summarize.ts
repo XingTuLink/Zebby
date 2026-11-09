@@ -1,7 +1,7 @@
 import { summaryBodySchema, type SummaryBody } from '@zebby/shared'
 import type { ModelConfigRow, PersonaRow, Repositories, RoomRow, SummaryVersionRow } from '@zebby/db'
 import { createProvider, type FetchLike, type SecretCipher } from '@zebby/model-gateway'
-import { resolveWorkspaceBudget } from '../domain/doc-retrieval.js'
+import { resolveContextWindowChars } from '../domain/doc-retrieval.js'
 import { LOCAL_PROFILE_ID } from '../domain.js'
 import type { RoomHub } from '../ws/room-channel.js'
 
@@ -9,7 +9,7 @@ import type { RoomHub } from '../ws/room-channel.js'
 const SUMMARY_FEED_WINDOW = 60
 /** 发言窗口条数（与 context.ts 保持一致，用于粗估上下文体积） */
 const CONTEXT_WINDOW = 30
-/** 压力阈值占模型上下文预算的比例：默认 16000 字符预算对应 4800，贴近原来的 5000 */
+/** 压力阈值占模型上下文窗口（字符近似值）的比例：默认窗口 16000 对应 4800 */
 const PRESSURE_RATIO = 0.3
 /** 压力阈值的下限：预算配得很小时也不至于每两句就压一次 */
 const PRESSURE_MIN_CHARS = 3000
@@ -104,8 +104,10 @@ export class SummaryService {
     const backlog = fresh.slice(0, fresh.length - keep)
     const backlogChars = backlog.reduce((n, m) => n + this.textOf(m.payloadJson).length, 0)
 
-    const budget = resolveWorkspaceBudget(target.config)
-    const pressure = Math.max(PRESSURE_MIN_CHARS, Math.floor(budget * PRESSURE_RATIO))
+    // 压力要跟模型的真实窗口挂钩，而不是跟「文档注入预算」挂钩：
+    // 文档预算只决定资料注入量，拿它当窗口会把摘要阈值算小。
+    const windowChars = resolveContextWindowChars(target.config)
+    const pressure = Math.max(PRESSURE_MIN_CHARS, Math.floor(windowChars * PRESSURE_RATIO))
     if (backlogChars < Math.max(BACKLOG_MIN_CHARS, Math.floor(pressure * BACKLOG_RATIO))) {
       return false
     }

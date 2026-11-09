@@ -10,6 +10,7 @@ import {
   buildRetrievalQuery,
   isRetrievalWorthy,
   normalizeRetrievalText,
+  resolveContextWindowChars,
   resolveWorkspaceBudget,
   retrieveWorkspace,
   DEFAULT_WORKSPACE_BUDGET,
@@ -150,7 +151,7 @@ describe('工作区注入预算', () => {
     ).toBe(8000)
   })
 
-  test('Ollama 按 numCtx × 1.4 钳制，云端协议不钳制', () => {
+  test('按 numCtx × 1.4 推导，协议不再影响结果', () => {
     expect(resolveWorkspaceBudget({ protocol: 'ollama', numCtx: 4096, contextBudget: null })).toBe(
       5734,
     )
@@ -162,7 +163,23 @@ describe('工作区注入预算', () => {
     )
     expect(
       resolveWorkspaceBudget({ protocol: 'openai_compatible', numCtx: 4096, contextBudget: 20000 }),
-    ).toBe(20000)
+    ).toBe(5734)
+  })
+
+  test('窗口字符推导有上下限，未知窗口回落 16000', () => {
+    expect(resolveContextWindowChars(null)).toBe(DEFAULT_WORKSPACE_BUDGET)
+    expect(
+      resolveContextWindowChars({ protocol: 'openai_compatible', numCtx: null, contextBudget: null }),
+    ).toBe(DEFAULT_WORKSPACE_BUDGET)
+    expect(
+      resolveContextWindowChars({ protocol: 'openai_compatible', numCtx: 4096, contextBudget: null }),
+    ).toBe(5734)
+    expect(
+      resolveContextWindowChars({ protocol: 'openai_compatible', numCtx: 100, contextBudget: null }),
+    ).toBe(2000)
+    expect(
+      resolveContextWindowChars({ protocol: 'ollama', numCtx: 131072, contextBudget: null }),
+    ).toBe(48000)
   })
 })
 

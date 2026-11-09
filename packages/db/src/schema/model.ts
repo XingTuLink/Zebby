@@ -37,11 +37,12 @@ export const modelConfigs = sqliteTable('model_configs', {
   priceInputPerMtok: real('price_input_per_mtok').notNull().default(0),
   priceOutputPerMtok: real('price_output_per_mtok').notNull().default(0),
   /**
-   * Ollama 上下文窗口 token 数；null = 沿用 Ollama 默认。
+   * 模型真实上下文窗口（token）；null = 未知。
+   * Ollama 会作为 num_ctx 下发，其他协议只用于推导文档预算与摘要阈值。
    * 默认窗口偏小时 Ollama 会静默截断 prompt，推理模型还会被思考过程吃光额度导致正文为空。
    */
   numCtx: integer('num_ctx'),
-  /** 工作区注入的字符预算覆盖；null = 跟随全局默认 16000 */
+  /** 文档注入字符预算覆盖；null = 按模型窗口推导，窗口未知时用 16000 */
   contextBudget: integer('context_budget'),
   /**
    * 能力特有参数（JSON）：asr 存语言与时长上限，tts 存可用音色与默认音色。

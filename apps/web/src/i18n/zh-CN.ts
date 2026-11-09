@@ -239,10 +239,10 @@ export const zhCN = {
     priceOutput: '输出单价（元 / 百万 token）',
     numCtx: '上下文窗口（token）',
     numCtxHint:
-      '留空沿用 Ollama 默认（通常 4096）；推理模型建议 8192 及以上，过小会导致正文被截断',
-    contextBudget: '工作区注入预算（字符）',
+      '填写模型的真实上下文窗口：Ollama 会作为 num_ctx 下发，其他模型只用于推导文档预算。留空按默认 16000 字处理',
+    contextBudget: '文档注入预算（字符）',
     contextBudgetHint:
-      '留空使用默认 16000；Ollama 会再按上下文窗口自动收紧，超出的资料不注入',
+      '只限制房间资料的注入量，不是模型总上下文。留空时按上下文窗口推导，窗口未知则用 16000；填写后以这里为准',
     enabled: '启用该配置',
     test: '测试连接',
     testing: '测试中…',

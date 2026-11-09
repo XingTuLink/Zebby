@@ -496,9 +496,9 @@ function ModelFormModal({
     mutationFn: async () => {
       const priceInput = Number(form.priceInput) || 0
       const priceOutput = Number(form.priceOutput) || 0
-      // 上下文窗口仅对 Ollama 有意义；留空/切走协议即置空，沿用 Ollama 默认
-      const numCtx = form.protocol === 'ollama' && form.numCtx ? Number(form.numCtx) : null
-      // 工作区注入预算：留空跟随全局默认
+      // 对话模型的窗口对所有协议都参与预算推导；Ollama 还会作为 num_ctx 下发
+      const numCtx = form.kind === 'llm' && form.numCtx ? Number(form.numCtx) : null
+      // 文档注入预算：留空按模型窗口推导，窗口未知时回落 16000
       const contextBudget = form.contextBudget ? Number(form.contextBudget) : null
       if (editing && model) {
         await api.patchModel(model.id, {
@@ -833,7 +833,7 @@ function ModelFormModal({
           </Field>
         </div>
 
-        {form.protocol === 'ollama' ? (
+        {form.kind === 'llm' ? (
           <Field
             label={t('models.numCtx')}
             htmlFor="m-numctx"

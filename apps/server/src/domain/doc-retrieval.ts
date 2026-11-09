@@ -7,8 +7,13 @@ import {
   type SemanticCandidate,
 } from '@zebby/db'
 
-/** 工作区注入默认字符预算；模型配置可覆盖 */
+/** 模型上下文窗口未知时的文档注入默认字符预算 */
 export const DEFAULT_WORKSPACE_BUDGET = 16000
+/** 中文「token → 字符」的近似换算，留少量余量避免按窗口推导时超限 */
+const CHARS_PER_TOKEN = 1.4
+/** 窗口字符数的合理区间：太小学不到任何资料，太大通常意味着误填 */
+const CONTEXT_WINDOW_CHARS_MIN = 2000
+const CONTEXT_WINDOW_CHARS_MAX = 48000
 /** 单轮注入的块数上限（相邻合并之后） */
 const RETRIEVAL_LIMIT = 8
 /** FTS 候选池大小：先多取，再做相关度过滤与合并 */
@@ -57,15 +62,34 @@ export interface WorkspaceBudgetSource {
 }
 
 /**
- * 生效预算：模型级覆盖全局默认；Ollama 再按上下文窗口钳制。
- * numCtx × 1.4 是中文「字 → token」的近似换算并留余量，避免预算撑爆小窗口。
+ * 模型真实上下文窗口的字符近似值，供文档预算与摘要阈值共同使用。
+ * numCtx 是所有协议通用的窗口字段：Ollama 会作为 num_ctx 下发，
+ * 其他模型只用于推导预算；未知时回落到 16000 字符。
+ */
+export function resolveContextWindowChars(config: WorkspaceBudgetSource | null): number {
+  const tokens = config?.numCtx
+  if (tokens && tokens > 0) {
+    return Math.min(
+      CONTEXT_WINDOW_CHARS_MAX,
+      Math.max(CONTEXT_WINDOW_CHARS_MIN, Math.floor(tokens * CHARS_PER_TOKEN)),
+    )
+  }
+  return DEFAULT_WORKSPACE_BUDGET
+}
+
+/**
+ * 文档注入预算：显式 contextBudget 优先；已知窗口时不允许超过窗口字符数。
+ * 未填且窗口已知时直接按窗口推导，窗口未知才回落到 16000。
+ * 注意这只是「文档预算」，不是模型总上下文。
  */
 export function resolveWorkspaceBudget(config: WorkspaceBudgetSource | null): number {
-  const configured = config?.contextBudget ?? DEFAULT_WORKSPACE_BUDGET
-  if (config?.protocol === 'ollama' && config.numCtx && config.numCtx > 0) {
-    return Math.min(configured, Math.floor(config.numCtx * 1.4))
+  const windowChars = resolveContextWindowChars(config)
+  const configured = config?.contextBudget
+  if (configured && configured > 0) {
+    if (config?.numCtx && config.numCtx > 0) return Math.min(configured, windowChars)
+    return configured
   }
-  return configured
+  return windowChars
 }
 
 /** 从消息载荷取正文（仅文本/引用两种载荷） */

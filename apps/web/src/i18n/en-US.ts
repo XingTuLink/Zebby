@@ -1226,10 +1226,10 @@ export const enUS: TranslationDict = {
     priceOutput: 'Output price (per 1M tokens)',
     numCtx: 'Context window (tokens)',
     numCtxHint:
-      'Leave blank to use the Ollama default (usually 4096). Reasoning models need 8192 or more; a small window truncates the reply.',
-    contextBudget: 'Workspace injection budget (characters)',
+      'The real context window of the model. Ollama sends it as num_ctx; other providers only use it to derive the document budget. Leave blank to fall back to the default 16000 characters.',
+    contextBudget: 'Document injection budget (characters)',
     contextBudgetHint:
-      'Leave blank for the default 16000. Ollama tightens it further based on the context window; overflow is not injected.',
+      'Limits how much room documentation is injected, not the model total context. Leave blank to derive it from the context window (16000 when unknown); a filled value takes precedence.',
     enabled: 'Enable this configuration',
     test: 'Test connection',
     testing: 'Testing…',

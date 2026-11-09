@@ -11,7 +11,7 @@ export const PERSONALITY_MAX = 4000
 export const PERSONAS_MAX = 50
 const PRICE_MAX = 10_000_000
 const NUM_CTX_MAX = 131_072
-/** 工作区注入字符预算上限（模型级覆盖） */
+/** 文档注入字符预算上限（模型级覆盖，不是模型总上下文） */
 export const CONTEXT_BUDGET_MAX = 100_000
 
 /**
@@ -237,9 +237,12 @@ export const modelConfigSchema = z.object({
   /** 每百万 token 单价（输入/输出）；0 表示用户尚未填写 */
   priceInputPerMtok: z.number(),
   priceOutputPerMtok: z.number(),
-  /** Ollama 上下文窗口 token 数；null = 沿用 Ollama 默认 */
+  /**
+   * 模型真实上下文窗口（token）；Ollama 会作为 num_ctx 下发，
+   * 其他协议只用于推导文档预算；null = 未知。
+   */
   numCtx: z.number().int().nullable(),
-  /** 工作区注入字符预算；null = 跟随全局默认 16000 */
+  /** 文档注入字符预算；null = 按模型窗口推导，窗口未知时用 16000 */
   contextBudget: z.number().int().nullable(),
   /** 供应商预设 id；null 表示用户自己填的地址 */
   providerPreset: z.string().nullable(),
