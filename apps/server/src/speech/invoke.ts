@@ -134,10 +134,16 @@ interface InvokeRunState {
   messageIds: string[]
   /** 已执行的工具轮数 */
   toolRound: number
-  /** 本次受理生效的工具轮数上限（房间设置覆盖缺省值） */
+  /** 本次受理生效的工具轮数软上限（房间设置覆盖缺省值） */
   maxToolRounds: number
   /** 每轮最多调用数（房间设置覆盖缺省值） */
   maxToolCalls: number
+  /**
+   * 软上限的宽限轮是否已用掉。
+   * 常规轮数用完后模型还有一次「继续/收口」判断；选择继续时只再放行 1 轮，
+   * 用掉后此后一律收口，保证总轮数有界（上限 +1）。
+   */
+  graceUsed: boolean
   /** 主持人本轮点名的目标：由讨论循环编排，不在动作执行时直接发起；task 为分工说明 */
   pendingCallOns: Array<{ persona: PersonaRow; config: ModelConfigRow; task?: string }>
   /** 主持人本轮向真人提出的决策题：讨论循环据此暂停等真人选择 */
@@ -168,6 +174,8 @@ interface RunInvokeOptions {
   /** 原生回填被端点拒收时，改用这段资料块重试 */
   nativeResultsFallback?: string | null
   toolsExhausted?: boolean
+  /** 常规工具轮数刚用完：本轮让模型明确判断继续还是收口 */
+  toolBudgetDecision?: boolean
   /** 管理员发言触发：本轮可提议修改全局配置 */
   configAccess?: boolean
   /** 定时任务触发：注入任务上下文，替代闲聊历史 */
@@ -1456,6 +1464,7 @@ export class InvokeService {
       toolRound: 0,
       maxToolRounds: settings.toolMaxRounds ?? MAX_TOOL_ROUNDS,
       maxToolCalls: settings.toolCallsPerRound ?? TOOL_REQUESTS_PER_ROUND,
+      graceUsed: false,
       pendingCallOns: [],
       pendingAskUser: null,
       allowClose: false,
@@ -1905,6 +1914,7 @@ export class InvokeService {
       mediaUnavailable: target.mediaUnavailable ?? null,
       toolResultsBlock: invokeOptions.toolResultsBlock ?? null,
       toolsExhausted: invokeOptions.toolsExhausted ?? false,
+      toolBudgetDecision: invokeOptions.toolBudgetDecision ?? false,
       configAccess: invokeOptions.configAccess === true,
       retrievalVector,
       filesDir: this.filesDir,
@@ -2399,7 +2409,14 @@ export class InvokeService {
     // 房间总开关关闭：即便模型回显了动作块也不触达外部工具
     if (parseRoomSettingsJson(room.settingsJson).toolsEnabled === false) return 'spoken'
     if (controller.signal.aborted) return 'spoken'
-    if (runState.toolRound >= runState.maxToolRounds) return 'spoken'
+    // 0 表示本次受理禁用工具（汇总/审阅/规划），不存在软上限宽限
+    if (runState.maxToolRounds <= 0) return 'spoken'
+    if (runState.toolRound >= runState.maxToolRounds) {
+      // 软上限：常规轮数刚用完时，模型已经过一轮明确的「继续/收口」判断，
+      // 这里的请求就是它选择继续的结果；只放行一次宽限轮，之后彻底收口。
+      if (runState.graceUsed) return 'spoken'
+      runState.graceUsed = true
+    }
 
     const sink = this.hub.sinkFor(room.id)
     const hidden = invokeOptions.quiet === true
@@ -2505,8 +2522,10 @@ export class InvokeService {
         // 原生回填已经按协议带上了结果，不再重复拼进 system 资料块
         toolResultsBlock: nativeExchangeReady ? null : result.injection,
         nativeResultsFallback: nativeExchangeReady ? result.injection : undefined,
-        // 下一轮额度已用尽：强制收口，禁止再调工具
-        toolsExhausted: runState.toolRound >= runState.maxToolRounds,
+        // 宽限轮已用掉：强制收口，禁止再调工具
+        toolsExhausted: runState.graceUsed,
+        // 常规轮数刚用完：先给模型一次「继续/收口」判断，工具暂不撤
+        toolBudgetDecision: !runState.graceUsed && runState.toolRound >= runState.maxToolRounds,
         configAccess: invokeOptions.configAccess,
         taskContext: invokeOptions.taskContext,
         quiet: invokeOptions.quiet,

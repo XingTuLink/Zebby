@@ -103,9 +103,12 @@ export const roomSettingsSchema = z.preprocess(
      * 缺省开启，由服务器可用性与分身绑定决定实际可调用范围。
      */
     toolsEnabled: z.boolean().optional(),
-    /** 单条发言最多执行的工具轮数（缺省 2，上限 200） */
+    /**
+     * 单条发言的常规工具轮数（缺省 8，上限 200）。
+     * 软上限：用完后模型还有一次「继续/收口」判断，选择继续时最多再执行 1 轮。
+     */
     toolMaxRounds: z.number().int().min(1).max(200).optional(),
-    /** 每轮最多发起的工具调用数（缺省 3，上限 200） */
+    /** 每轮最多发起的工具调用数（缺省 4，上限 200） */
     toolCallsPerRound: z.number().int().min(1).max(200).optional(),
     /** CLI 执行层开关与安全策略 */
     shell: roomShellSettingsSchema.optional(),

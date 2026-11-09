@@ -1,7 +1,7 @@
 import { z } from 'zod'
 
 /** 单轮最多采纳的工具请求数 */
-export const TOOL_REQUESTS_PER_ROUND = 3
+export const TOOL_REQUESTS_PER_ROUND = 4
 /** 单个请求块的正文上限（大脚本命令靠 fs.write 落盘，这里留出余量） */
 const REQUEST_BODY_MAX = 12000
 /** 块后单独一行收尾语的字数上限：模型常写"（正在执行）"这类收尾，不该把请求作废 */

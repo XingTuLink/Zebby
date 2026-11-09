@@ -176,6 +176,19 @@ describe('ContextBuilder 双轨', () => {
     expect(joined).toContain('JSON')
   })
 
+  test('常规轮数刚用完：工具仍可用，但要求模型明确判断继续还是收口', () => {
+    const { repos, room, persona } = setup('free')
+    const joined = buildPersonaContext(repos, room, persona, Date.now(), {
+      toolBudgetDecision: true,
+    })
+      .map((m) => contentText(m.content))
+      .join('\n')
+    expect(joined).toContain('【可用工具】')
+    expect(joined).toContain('工具额度到达常规上限')
+    expect(joined).toContain('再发起最后一轮')
+    expect(joined).not.toContain('工具调用已结束')
+  })
+
   test('自由模式：本分身近期工具记录压成记账块，其他分身的记录不进入', () => {
     const { repos, room, persona, ws, cfg } = setup('free')
     const other = repos.personas.create({
@@ -470,7 +483,7 @@ describe('ContextBuilder 双轨', () => {
       expect(joined).toContain('已有文件：季度数据.md')
       expect(joined).toContain('命令执行：已开启')
       expect(joined).toContain('可写房间工作区')
-      expect(joined).toContain('工具额度：本次发言最多 4 轮')
+      expect(joined).toContain('工具额度：本次发言最多 8 轮')
     } finally {
       rmSync(filesDir, { recursive: true, force: true })
     }

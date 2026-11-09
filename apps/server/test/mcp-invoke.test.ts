@@ -428,7 +428,7 @@ describe('工具调用多轮链路', () => {
     expect(answer.payload.text).toContain('Zebby 是一个多模型讨论室')
   }, 10000)
 
-  test('续答轮只回工具块：继续执行第二轮工具，额度用尽后强制收口不调工具', async () => {
+  test('续答轮只回工具块：常规轮数用完后先决策，宽限一轮再强制收口', async () => {
     const secondBlock =
       '\n```zebby-tool\n' +
       JSON.stringify({ server: '搜索服务器', tool: 'search', arguments: { query: 'Zebby 官网' } }) +
@@ -441,12 +441,13 @@ describe('工具调用多轮链路', () => {
       [
         '让我查一下。' + TOOL_BLOCK,
         secondBlock,
-        '我建议直接看官网。' + thirdBlock,
+        '还差一次关键检索。' + thirdBlock,
+        '我建议直接看官网。',
       ],
       {},
       'free',
     )
-    // 额度用尽行为按房间设置固定为 2 轮，不受默认值调整影响
+    // 额度行为按房间设置固定为 2 轮常规 + 1 轮宽限，不受默认值调整影响
     const patch = await h.app.request(`/api/rooms/${h.roomId}`, {
       method: 'PATCH',
       headers: { 'content-type': 'application/json' },
@@ -458,28 +459,38 @@ describe('工具调用多轮链路', () => {
     const timeline = await waitFor<TimelineMessage[]>(async () => {
       const messages = await listMessages(h.app, h.roomId)
       const tools = messages.filter((m) => m.type === 'tool' && m.status === 'done')
-      return tools.length >= 2 && messages.every((m) => m.status !== 'streaming')
+      return tools.length >= 3 && messages.every((m) => m.status !== 'streaming')
         ? messages
         : null
     })
 
-    expect(h.executor.executeCalls).toBe(2)
+    expect(h.executor.executeCalls).toBe(3)
     const root = timeline.find((m) => m.type === 'text' && m.senderKind === 'persona')!
     expect(root.payload.text).toBe('让我查一下。')
     const tools = timeline.filter((m) => m.type === 'tool')
-    expect(tools.map((m) => m.payload.round)).toEqual([1, 2])
-    // 第二轮工具挂在首条可见正文下，整条调用链仍归同一个气泡
+    expect(tools.map((m) => m.payload.round)).toEqual([1, 2, 3])
+    // 纯工具轮挂在上一条可见正文下；带正文的宽限轮挂在它自己的可见消息下
     expect(tools[1]!.payload.parentMessageId).toBe(root.id)
+    const decision = timeline.find(
+      (m) => m.type === 'text' && m.payload.text === '还差一次关键检索。',
+    )!
+    expect(tools[2]!.payload.parentMessageId).toBe(decision.id)
     const answer = timeline
       .filter((m) => m.type === 'text' && m.senderKind === 'persona' && m.id !== root.id)
       .pop()!
     expect(answer.payload.text).toBe('我建议直接看官网。')
-    expect(h.captured).toHaveLength(3)
+    expect(h.captured).toHaveLength(4)
+    // 常规轮数用完的那一轮：工具仍在，但要求模型明确判断继续还是收口
     expect(h.captured[2]).toContain('外部工具结果')
-    expect(h.captured[2]).toContain('工具调用已结束')
-    expect(h.captured[2]).not.toContain('【可用工具】')
-    expect(h.captured[2]).toContain('工具调用次数已经用完')
-    expect(h.captured[2]).toContain('DSML')
+    expect(h.captured[2]).toContain('工具额度到达常规上限')
+    expect(h.captured[2]).toContain('【可用工具】')
+    expect(h.captured[2]).not.toContain('工具调用已结束')
+    // 宽限轮之后：撤掉工具并要求收口
+    expect(h.captured[3]).toContain('外部工具结果')
+    expect(h.captured[3]).toContain('工具调用已结束')
+    expect(h.captured[3]).not.toContain('【可用工具】')
+    expect(h.captured[3]).toContain('工具调用次数已经用完')
+    expect(h.captured[3]).toContain('DSML')
   }, 10000)
 
   test('原生 function calling：首轮调用工具，续答按 callId 回填 assistant + tool 消息', async () => {

@@ -495,7 +495,12 @@ const SHELL_POLICY_LABEL: Record<ShellPolicy, string> = {
 function buildEnvironmentBlock(
   repos: Repositories,
   room: RoomRow,
-  opts: { filesDir?: string; toolsAvailable: boolean; toolsExhausted?: boolean },
+  opts: {
+    filesDir?: string
+    toolsAvailable: boolean
+    toolsExhausted?: boolean
+    toolBudgetDecision?: boolean
+  },
 ): string | null {
   const settings = parseRoomSettingsJson(room.settingsJson)
   const shell = settings.shell
@@ -561,6 +566,11 @@ function buildEnvironmentBlock(
   } else if (opts.toolsExhausted) {
     lines.push(
       '- 工具额度：本次发言的工具调用次数已经用完，不能再发起工具调用；请基于已拿到的结果直接回答，并说明还缺什么',
+    )
+  } else if (opts.toolBudgetDecision) {
+    lines.push(
+      '- 工具额度：常规工具轮数已经用完。先判断现有结果是否足够：' +
+        '足够就立即收口；确有必须完成的调用时，才可以再发起最后一轮（仅此一次）',
     )
   } else if (opts.toolsAvailable) {
     const rounds = settings.toolMaxRounds ?? MAX_TOOL_ROUNDS
@@ -661,6 +671,8 @@ export interface BuildContextOptions {
   toolResultsBlock?: string | null
   /** 本轮工具调用次数已用完：禁止再输出工具块，必须基于已有结果收口 */
   toolsExhausted?: boolean
+  /** 常规工具轮数刚用完：给模型一次明确的「继续或收口」判断，而不是直接砍断 */
+  toolBudgetDecision?: boolean
   /** 管理员发言触发：本轮注入全局配置读写工具 */
   configAccess?: boolean
   /** 新生成了证据卡：调用方据此广播上墙（同轮并行分身只触发一次） */
@@ -773,6 +785,19 @@ const TOOLS_EXHAUSTED_DIRECTIVE =
   '也不要只宣布下一步要查什么。'
 
 /**
+ * 软上限决策：常规轮数刚用完，把「继续还是收口」交给模型明确判断，
+ * 而不是直接撤掉工具造成半截任务；选择继续时宿主只再放行 1 轮。
+ */
+const TOOL_BUDGET_DECISION_DIRECTIVE =
+  '# 工具额度到达常规上限\n' +
+  '本次发言的常规工具轮数已经用完。请先判断现有结果是否足以完成这次回答：\n' +
+  '- 已经足够：立即收口，直接用已有结果作答，不再发起任何工具调用。\n' +
+  '- 确有必须完成的调用（例如关键文件还没读到、必要产物还没写入）：' +
+  '可以再发起最后一轮工具调用（仅此一次），并在调用前用一句话说明还缺什么。\n' +
+  '这一轮之后工具将彻底关闭；除上述两种情况外不要继续检索，' +
+  '也不要只宣布下一步要做什么而没有下文。'
+
+/**
  * 媒体能力缺失：一对一与 @ 点名都不能装看不见，必须把限制说明白，
  * 并给出真人不费力的补救路径（拉人/换模型/建分身）。
  */
@@ -852,6 +877,7 @@ export function buildPersonaContext(
     filesDir: opts.filesDir,
     toolsAvailable: toolsBlock !== null || toolsExhausted,
     toolsExhausted,
+    toolBudgetDecision: opts.toolBudgetDecision === true,
   })
   // 同房 shell 改动：让后来者知道工作区已经不是自己记忆里的样子
   const shellChangesBlock = buildShellChangesBlock(room.id, triggerTs)
@@ -895,6 +921,7 @@ export function buildPersonaContext(
       systemParts.push(mediaUnavailableDirective(opts.mediaUnavailable, opts.mentioned))
     }
     if (opts.toolsExhausted) systemParts.push(TOOLS_EXHAUSTED_DIRECTIVE)
+    else if (opts.toolBudgetDecision) systemParts.push(TOOL_BUDGET_DECISION_DIRECTIVE)
     if (opts.parallelPeers && opts.parallelPeers > 1) {
       systemParts.push(PARALLEL_PEERS_DIRECTIVE(opts.parallelPeers))
     }
@@ -967,7 +994,11 @@ export function buildPersonaContext(
     ...(opts.mediaUnavailable
       ? [mediaUnavailableDirective(opts.mediaUnavailable, opts.mentioned)]
       : []),
-    ...(opts.toolsExhausted ? [TOOLS_EXHAUSTED_DIRECTIVE] : []),
+    ...(opts.toolsExhausted
+      ? [TOOLS_EXHAUSTED_DIRECTIVE]
+      : opts.toolBudgetDecision
+        ? [TOOL_BUDGET_DECISION_DIRECTIVE]
+        : []),
     ...(opts.parallelPeers && opts.parallelPeers > 1
       ? [PARALLEL_PEERS_DIRECTIVE(opts.parallelPeers)]
       : []),
@@ -1102,11 +1133,16 @@ function buildTaskContext(
     `${task.name}\n${task.description}`,
     opts.filesDir,
   )
-  const toolsBlock = buildToolsBlock(repos, room, persona, { allowConfig: false })
+  const toolsExhausted = opts.toolsExhausted === true
+  const toolsBlock = toolsExhausted
+    ? null
+    : buildToolsBlock(repos, room, persona, { allowConfig: false })
   // 定时任务同样需要知道自己能落到哪个工作区、有多少工具额度
   const environmentBlock = buildEnvironmentBlock(repos, room, {
     filesDir: opts.filesDir,
-    toolsAvailable: toolsBlock !== null,
+    toolsAvailable: toolsBlock !== null || toolsExhausted,
+    toolsExhausted,
+    toolBudgetDecision: opts.toolBudgetDecision === true,
   })
   const workspaceBlock = buildWorkspaceBlock(
     repos,
@@ -1141,6 +1177,11 @@ function buildTaskContext(
         '不要回应、续写或引用聊天历史，不要点名其他分身，也不要宣布后续计划。',
     RICH_CONTENT_RULES,
     ANTI_INJECTION,
+    toolsExhausted
+      ? TOOLS_EXHAUSTED_DIRECTIVE
+      : opts.toolBudgetDecision
+        ? TOOL_BUDGET_DECISION_DIRECTIVE
+        : '',
   ]
   const system = systemParts.filter(Boolean).join('\n\n')
   const blocks: ChatMessage[] = [{ role: 'system', content: system }]

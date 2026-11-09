@@ -17,14 +17,15 @@ describe('zebby-tool 块解析', () => {
     expect(result.stray).toBe(0)
   })
 
-  test('连续多块按出现顺序保留，最多 3 个', () => {
+  test('连续多块按出现顺序保留，最多 4 个', () => {
     const one = block('{"server":"a","tool":"one","arguments":{}}')
     const two = block('{"server":"a","tool":"two","arguments":{}}')
     const three = block('{"server":"a","tool":"three","arguments":{}}')
     const four = block('{"server":"a","tool":"four","arguments":{}}')
-    const result = extractToolRequests(['问题', one, two, three, four].join('\n\n'))
+    const five = block('{"server":"a","tool":"five","arguments":{}}')
+    const result = extractToolRequests(['问题', one, two, three, four, five].join('\n\n'))
     expect(result.text).toBe('问题')
-    expect(result.requests.map((r) => r.tool)).toEqual(['one', 'two', 'three'])
+    expect(result.requests.map((r) => r.tool)).toEqual(['one', 'two', 'three', 'four'])
     expect(result.dropped).toBe(1)
   })
 
