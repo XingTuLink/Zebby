@@ -775,8 +775,13 @@ export const enUS: TranslationDict = {
     departmentsCollapseAll: 'Collapse all',
     departmentExpand: 'Expand children',
     departmentCollapse: 'Collapse children',
-    departmentsDeleteConfirm:
-      'Delete department "{{name}}"? Departments referenced by accounts or tables must be unlinked first.',
+    deleteDepartmentTitle: 'Delete department',
+    deleteDepartmentBody: 'The department "{{name}}" is about to be deleted.',
+    deleteDepartmentImpact:
+      'If it has child departments or is referenced by accounts or tables, deletion is refused until those references are removed.',
+    deleteDepartmentIrreversible:
+      'This cannot be undone. The department can only be recreated from scratch.',
+    deleteDepartmentSubmit: 'Delete department',
     rolesAdd: 'New role',
     rolesEmpty: 'No roles yet.',
     roleName: 'Role name',
@@ -787,8 +792,13 @@ export const enUS: TranslationDict = {
     roleNoPermissions: 'No permissions',
     rolesCreateTitle: 'New role',
     rolesEditTitle: 'Edit role',
-    rolesDeleteConfirm:
-      'Delete role "{{name}}"? Accounts with this role lose its permissions immediately.',
+    deleteRoleTitle: 'Delete role',
+    deleteRoleBody: 'The role "{{name}}" is about to be deleted.',
+    deleteRoleImpact:
+      'Accounts holding this role immediately lose the permissions it grants. Built-in roles cannot be deleted.',
+    deleteRoleIrreversible:
+      'This cannot be undone. Recreate the role and reassign permissions if needed.',
+    deleteRoleSubmit: 'Delete role',
     roomsEmpty: 'No tables yet.',
     roomTitle: 'Table',
     roomMode: 'Mode',
@@ -796,8 +806,15 @@ export const enUS: TranslationDict = {
     roomDepartment: 'Department',
     roomCreatedBy: 'Created by',
     roomCreatedAt: 'Created',
-    roomDeleteConfirm:
-      'Delete the room "{{name}}"? Its messages, members, documents and workspace files will be removed permanently.',
+    deleteRoomTitle: 'Permanently delete table',
+    deleteRoomBody: 'The table "{{name}}" is about to be deleted.',
+    deleteRoomImpact:
+      'Its messages, members, tasks, documents and workspace files are removed together, and any reply in progress is interrupted immediately.',
+    deleteRoomIrreversible: 'This cannot be undone; the table cannot be recovered.',
+    deleteRoomTypeLabel: 'Type the table name to confirm',
+    deleteRoomTypeHint:
+      'Must match "{{name}}" exactly before the confirm button is enabled',
+    deleteRoomSubmit: 'Delete permanently',
     tlsTitle: 'Local HTTPS certificate',
     tlsWhy: 'Browsers only grant microphone access on HTTPS or localhost. A phone opening a LAN IP over http cannot record; a self-signed certificate fixes it without buying a domain.',
     tlsHint: 'For phone recording; desktop and localhost do not need it',

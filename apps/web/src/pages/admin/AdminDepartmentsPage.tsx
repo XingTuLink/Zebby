@@ -14,6 +14,7 @@ import type { Department } from '@zebby/shared'
 import { api } from '../../lib/api.js'
 import {
   Button,
+  ConfirmDialog,
   EmptyState,
   Field,
   Input,
@@ -120,6 +121,8 @@ export function AdminDepartmentsPage() {
       }),
   })
   const deleteMutation = useMutation({ mutationFn: api.deleteDepartment })
+  const [pending, setPending] = useState<Department | null>(null)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
 
   async function submitForm(state: DepartmentFormState) {
     setFormError(null)
@@ -134,13 +137,15 @@ export function AdminDepartmentsPage() {
     }
   }
 
-  async function remove(d: Department) {
-    if (!window.confirm(tt('admin.departmentsDeleteConfirm', { name: d.name }))) return
+  async function remove() {
+    if (!pending) return
+    setDeleteError(null)
     try {
-      await deleteMutation.mutateAsync(d.id)
+      await deleteMutation.mutateAsync(pending.id)
       await invalidate()
+      setPending(null)
     } catch (e) {
-      window.alert(tt(errKey(e)))
+      setDeleteError(tt(errKey(e)))
     }
   }
 
@@ -206,7 +211,10 @@ export function AdminDepartmentsPage() {
                 collapsed={collapsed}
                 onToggle={toggle}
                 onEdit={(d) => { setFormError(null); setEditing(d) }}
-                onRemove={(d) => void remove(d)}
+                onRemove={(d) => {
+                  setDeleteError(null)
+                  setPending(d)
+                }}
               />
             ))}
           </ul>
@@ -225,6 +233,29 @@ export function AdminDepartmentsPage() {
           onSubmit={submitForm}
         />
       ) : null}
+
+      <ConfirmDialog
+        open={pending !== null}
+        title={t('admin.deleteDepartmentTitle')}
+        description={
+          pending ? (
+            <>
+              <p>{t('admin.deleteDepartmentBody', { name: pending.name })}</p>
+              <p>{t('admin.deleteDepartmentImpact')}</p>
+              <p className="font-medium text-danger">{t('admin.deleteDepartmentIrreversible')}</p>
+            </>
+          ) : null
+        }
+        confirmLabel={t('admin.deleteDepartmentSubmit')}
+        busy={deleteMutation.isPending}
+        error={deleteError}
+        onConfirm={() => void remove()}
+        onClose={() => {
+          if (deleteMutation.isPending) return
+          setPending(null)
+          setDeleteError(null)
+        }}
+      />
     </div>
   )
 }
@@ -299,7 +330,7 @@ function DepartmentTreeRow({
             onClick={() => onEdit(node)}>
             <Pencil size={14} strokeWidth={1.5} />
           </Button>
-          <Button variant="ghost" className="px-2 py-1"
+          <Button variant="danger" className="px-2 py-1"
             title={t('common.delete')}
             onClick={() => onRemove(node)}>
             <Trash2 size={14} strokeWidth={1.5} />

@@ -12,6 +12,7 @@ import { api } from '../../lib/api.js'
 import {
   Badge,
   Button,
+  ConfirmDialog,
   EmptyState,
   Field,
   Input,
@@ -39,6 +40,8 @@ export function AdminRolesPage() {
   const [creating, setCreating] = useState(false)
   const [editing, setEditing] = useState<Role | null>(null)
   const [formError, setFormError] = useState<string | null>(null)
+  const [pending, setPending] = useState<Role | null>(null)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
 
   const roles = rolesQuery.data ?? []
 
@@ -72,13 +75,15 @@ export function AdminRolesPage() {
     }
   }
 
-  async function remove(r: Role) {
-    if (!window.confirm(tt('admin.rolesDeleteConfirm', { name: r.name }))) return
+  async function remove() {
+    if (!pending) return
+    setDeleteError(null)
     try {
-      await deleteMutation.mutateAsync(r.id)
+      await deleteMutation.mutateAsync(pending.id)
       await invalidate()
+      setPending(null)
     } catch (e) {
-      window.alert(tt(errKey(e)))
+      setDeleteError(tt(errKey(e)))
     }
   }
 
@@ -125,9 +130,12 @@ export function AdminRolesPage() {
                     <Pencil size={14} strokeWidth={1.5} />
                   </Button>
                   {r.isBuiltin ? null : (
-                    <Button variant="ghost" className="px-2 py-1"
+                    <Button variant="danger" className="px-2 py-1"
                       title={t('common.delete')}
-                      onClick={() => void remove(r)}>
+                      onClick={() => {
+                        setDeleteError(null)
+                        setPending(r)
+                      }}>
                       <Trash2 size={14} strokeWidth={1.5} />
                     </Button>
                   )}
@@ -156,6 +164,29 @@ export function AdminRolesPage() {
           onSubmit={submitForm}
         />
       ) : null}
+
+      <ConfirmDialog
+        open={pending !== null}
+        title={t('admin.deleteRoleTitle')}
+        description={
+          pending ? (
+            <>
+              <p>{t('admin.deleteRoleBody', { name: roleLabel(pending.name, pending.isBuiltin, tt) })}</p>
+              <p>{t('admin.deleteRoleImpact')}</p>
+              <p className="font-medium text-danger">{t('admin.deleteRoleIrreversible')}</p>
+            </>
+          ) : null
+        }
+        confirmLabel={t('admin.deleteRoleSubmit')}
+        busy={deleteMutation.isPending}
+        error={deleteError}
+        onConfirm={() => void remove()}
+        onClose={() => {
+          if (deleteMutation.isPending) return
+          setPending(null)
+          setDeleteError(null)
+        }}
+      />
     </div>
   )
 }

@@ -10,7 +10,7 @@ import type {
 import { Children, forwardRef, isValidElement, useEffect, useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
-import { Check, ChevronDown, X } from 'lucide-react'
+import { AlertTriangle, Check, ChevronDown, X } from 'lucide-react'
 
 export function cn(...parts: Array<string | false | null | undefined>): string {
   return parts.filter(Boolean).join(' ')
@@ -454,6 +454,85 @@ export function Modal({
         ) : null}
       </div>
     </div>
+  )
+}
+
+/**
+ * 破坏性操作确认：统一说明影响与可恢复性，确认按钮固定危险色。
+ * requireText 用于高破坏性操作，输入内容与 expected 完全一致才放行。
+ */
+export function ConfirmDialog({
+  open,
+  title,
+  description,
+  confirmLabel,
+  busy,
+  error,
+  requireText,
+  onConfirm,
+  onClose,
+}: {
+  open: boolean
+  title: string
+  description: ReactNode
+  confirmLabel: string
+  busy?: boolean
+  error?: string | null
+  requireText?: { label: string; hint?: string; expected: string }
+  onConfirm: () => void
+  onClose: () => void
+}) {
+  const { t } = useTranslation()
+  const [typed, setTyped] = useState('')
+
+  useEffect(() => {
+    if (open) setTyped('')
+  }, [open])
+
+  const blocked = requireText ? typed.trim() !== requireText.expected : false
+
+  return (
+    <Modal
+      open={open}
+      title={title}
+      onClose={() => {
+        if (!busy) onClose()
+      }}
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose} disabled={busy}>
+            {t('common.cancel')}
+          </Button>
+          <Button variant="danger" onClick={onConfirm} disabled={busy || blocked}>
+            {busy ? t('common.saving') : confirmLabel}
+          </Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-4">
+        <div className="flex gap-2.5 rounded-card border border-danger/30 bg-danger-soft px-3 py-2.5">
+          <AlertTriangle
+            size={16}
+            strokeWidth={1.6}
+            className="mt-0.5 shrink-0 text-danger"
+          />
+          <div className="flex flex-col gap-1.5 text-[13px] leading-relaxed text-content">
+            {description}
+          </div>
+        </div>
+        {requireText ? (
+          <Field label={requireText.label} hint={requireText.hint} required>
+            <Input
+              value={typed}
+              placeholder={requireText.expected}
+              autoFocus
+              onChange={(e) => setTyped(e.target.value)}
+            />
+          </Field>
+        ) : null}
+        {error ? <p className="text-sm text-danger">{error}</p> : null}
+      </div>
+    </Modal>
   )
 }
 

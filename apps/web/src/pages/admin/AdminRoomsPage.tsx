@@ -1,9 +1,10 @@
+import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { MessagesSquare, Trash2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { api } from '../../lib/api.js'
-import { Badge, Button, EmptyState, Spinner } from '../../components/ui.js'
+import { Badge, Button, ConfirmDialog, EmptyState, Spinner } from '../../components/ui.js'
 import { fmtDay, errKey, shortId, tableCls, tableWrapCls, tdCls, thCls, useDepartments } from './common.js'
 
 export function AdminRoomsPage() {
@@ -13,23 +14,27 @@ export function AdminRoomsPage() {
   const roomsQuery = useQuery({ queryKey: ['admin', 'rooms'], queryFn: api.listAdminRooms })
   const departmentsQuery = useDepartments()
   const deleteMutation = useMutation({ mutationFn: api.deleteAdminRoom })
+  const [pending, setPending] = useState<{ id: string; title: string } | null>(null)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
 
   const rooms = roomsQuery.data?.rooms ?? []
   const departmentName = (id: string | null) =>
     id ? (departmentsQuery.data?.find((d) => d.id === id)?.name ?? id) : null
 
-  async function remove(id: string, title: string) {
-    if (!window.confirm(t('admin.roomDeleteConfirm', { name: title }))) return
+  async function remove() {
+    if (!pending) return
+    setDeleteError(null)
     try {
-      await deleteMutation.mutateAsync(id)
+      await deleteMutation.mutateAsync(pending.id)
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['admin', 'rooms'] }),
         // 普通房间列表有 30s 缓存，不一起失效会让人以为没删掉
         queryClient.invalidateQueries({ queryKey: ['rooms'] }),
-        queryClient.invalidateQueries({ queryKey: ['room', id] }),
+        queryClient.invalidateQueries({ queryKey: ['room', pending.id] }),
       ])
+      setPending(null)
     } catch (e) {
-      window.alert(tt(errKey(e)))
+      setDeleteError(tt(errKey(e)))
     }
   }
 
@@ -91,11 +96,14 @@ export function AdminRoomsPage() {
               </td>
               <td className={tdCls}>
                 <Button
-                  variant="ghost"
+                  variant="danger"
                   className="px-2 py-1"
                   title={t('common.delete')}
                   disabled={deleteMutation.isPending}
-                  onClick={() => void remove(r.id, r.title)}
+                  onClick={() => {
+                    setDeleteError(null)
+                    setPending({ id: r.id, title: r.title })
+                  }}
                 >
                   <Trash2 size={14} strokeWidth={1.5} />
                 </Button>
@@ -104,6 +112,38 @@ export function AdminRoomsPage() {
           ))}
         </tbody>
       </table>
+
+      <ConfirmDialog
+        open={pending !== null}
+        title={t('admin.deleteRoomTitle')}
+        description={
+          pending ? (
+            <>
+              <p>{t('admin.deleteRoomBody', { name: pending.title })}</p>
+              <p>{t('admin.deleteRoomImpact')}</p>
+              <p className="font-medium text-danger">{t('admin.deleteRoomIrreversible')}</p>
+            </>
+          ) : null
+        }
+        confirmLabel={t('admin.deleteRoomSubmit')}
+        busy={deleteMutation.isPending}
+        error={deleteError}
+        requireText={
+          pending
+            ? {
+                label: t('admin.deleteRoomTypeLabel'),
+                hint: t('admin.deleteRoomTypeHint', { name: pending.title }),
+                expected: pending.title,
+              }
+            : undefined
+        }
+        onConfirm={() => void remove()}
+        onClose={() => {
+          if (deleteMutation.isPending) return
+          setPending(null)
+          setDeleteError(null)
+        }}
+      />
     </div>
   )
 }
