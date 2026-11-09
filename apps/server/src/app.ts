@@ -1616,18 +1616,60 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     if (!parsed.success) {
       return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
     }
-    // 只落盘未归档且缓存中确实存在的工具；失效绑定（服务器停用、工具已下线）
-    // 直接丢弃，避免一条看不见的旧绑定让整次保存都失败
-    const available = new Map(
+    // 逐条判定：不可用的绑定不静默丢弃，而是连同原因回给前端，
+    // 让用户知道哪些没保存、该去启用服务器还是刷新工具。
+    const servers = new Map(
       repos.mcpServers
-        .listActiveWithTools(DEFAULT_WORKSPACE_ID)
-        .map(({ server, tools }) => [server.id, new Set(tools.map((tool) => tool.name))]),
+        .listByWorkspace(DEFAULT_WORKSPACE_ID, { includeArchived: true })
+        .map((server) => [server.id, server]),
     )
-    const valid = parsed.data.bindings.filter((binding) =>
-      available.get(binding.serverId)?.has(binding.toolName),
+    const toolNames = new Map<string, Set<string>>()
+    const namesOf = (serverId: string): Set<string> => {
+      let names = toolNames.get(serverId)
+      if (!names) {
+        names = new Set(repos.mcpServers.listTools(serverId).map((tool) => tool.name))
+        toolNames.set(serverId, names)
+      }
+      return names
+    }
+    const rejected: Array<{
+      serverId: string
+      toolName: string
+      reason: 'serverNotFound' | 'serverArchived' | 'serverDisabled' | 'toolMissing'
+    }> = []
+    const valid: Array<{ serverId: string; toolName: string }> = []
+    for (const binding of parsed.data.bindings) {
+      const server = servers.get(binding.serverId)
+      const reason = !server
+        ? 'serverNotFound'
+        : server.archivedAt !== null
+          ? 'serverArchived'
+          : !server.enabled
+            ? 'serverDisabled'
+            : !namesOf(server.id).has(binding.toolName)
+              ? 'toolMissing'
+              : null
+      if (reason) rejected.push({ ...binding, reason })
+      else valid.push(binding)
+    }
+    // 缓存整体为空时，保存无法判断哪些工具还有效；禁止把已有绑定清空
+    const hasAnyCachedTool = [...servers.values()].some(
+      (server) => server.archivedAt === null && namesOf(server.id).size > 0,
     )
+    const existing = repos.mcpServers.listBindings(personaId)
+    if (valid.length === 0 && existing.length > 0 && !hasAnyCachedTool) {
+      return errorEnvelope(c, 409, 'mcp_cache_empty', 'mcp.bindCacheEmpty')
+    }
     repos.mcpServers.setBindings(personaId, valid)
-    return c.json(boundMcpToolsPayload(personaId))
+    return c.json(
+      personaMcpBindingsResponseSchema.parse({
+        bindings: repos.mcpServers.listBindings(personaId).map((binding) => ({
+          serverId: binding.serverId,
+          toolName: binding.toolName,
+        })),
+        ...(rejected.length > 0 ? { rejected } : {}),
+      }),
+    )
   })
 
   /* --------------------------------- 部门 --------------------------------- */

@@ -346,6 +346,8 @@ export const zhCN = {
     toolsClearAll: '取消全选',
     noTools: '还没有可用的外部工具。',
     manageTools: '去接入工具',
+    bindRejectedTitle: '以下工具未保存：',
+    bindRejectedHint: '其余修改已生效。请按提示处理后再保存一次。',
     tpl: {
       product: {
         name: '产品经理',
@@ -483,6 +485,7 @@ export const zhCN = {
       enabled: '启用该服务器',
     },
     serverLimit: '最多只能接入 20 台 MCP 服务器',
+    bindCacheEmpty: '工具缓存为空，未保存以免误清空已有绑定；请先在「外部工具」刷新工具清单',
     unavailable: '当前进程未启用工具能力',
     unreachable: '无法连接 MCP 服务器',
     toolUnavailable: '该工具不存在或服务器已停用',

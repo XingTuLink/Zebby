@@ -164,7 +164,21 @@ export const personaMcpBindRequestSchema = z
   .strict()
 export type PersonaMcpBindRequest = z.infer<typeof personaMcpBindRequestSchema>
 
+/** 保存绑定时被拒绝的条目及原因：让用户看到哪些没保存、该去改哪里 */
+export const personaMcpBindingRejectionSchema = z
+  .object({
+    serverId: z.string().min(1),
+    toolName: z.string().min(1),
+    reason: z.enum(['serverNotFound', 'serverArchived', 'serverDisabled', 'toolMissing']),
+  })
+  .strict()
+export type PersonaMcpBindingRejection = z.infer<typeof personaMcpBindingRejectionSchema>
+
 export const personaMcpBindingsResponseSchema = z
-  .object({ bindings: z.array(personaMcpBindingSchema) })
+  .object({
+    bindings: z.array(personaMcpBindingSchema),
+    /** 本次提交里未保存的绑定；GET 时缺省 */
+    rejected: z.array(personaMcpBindingRejectionSchema).optional(),
+  })
   .strict()
 export type PersonaMcpBindingsResponse = z.infer<typeof personaMcpBindingsResponseSchema>

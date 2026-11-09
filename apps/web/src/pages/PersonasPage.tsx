@@ -3,7 +3,12 @@ import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Cherry, Pencil, Plus, Sparkles, Tags, Trash2, Users } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import type { Persona, PersonaMcpBinding, SeatRole } from '@zebby/shared'
+import type {
+  Persona,
+  PersonaMcpBinding,
+  PersonaMcpBindingsResponse,
+  SeatRole,
+} from '@zebby/shared'
 import { api, ApiError } from '../lib/api.js'
 import { Avatar, AvatarPicker } from '../components/Avatar.js'
 import { PERSONA_TEMPLATE_IDS } from '../lib/persona-templates.js'
@@ -267,8 +272,25 @@ function PersonaFormModal({
   }, [modelsQuery.data])
   const [skillIds, setSkillIds] = useState<string[]>([])
   const [mcpBindings, setMcpBindings] = useState<PersonaMcpBinding[]>([])
+  // 保存时被后端拒绝的绑定：明确列出哪些没保存、该去改哪里
+  const [bindWarning, setBindWarning] = useState<string[]>([])
   const skillsLoaded = useRef(false)
   const mcpLoaded = useRef(false)
+
+  /** 把后端返回的 rejected 转成可读提示；返回是否仍有未保存项 */
+  function applyBindRejections(result: PersonaMcpBindingsResponse): boolean {
+    const rejected = result.rejected ?? []
+    if (rejected.length === 0) return false
+    setBindWarning(
+      rejected.map((item) => {
+        const server =
+          mcpQuery.data?.servers.find((server) => server.id === item.serverId)?.name ??
+          item.serverId
+        return `${server} / ${item.toolName}：${tt(`mcp.denied.${item.reason}`)}`
+      }),
+    )
+    return true
+  }
 
   // 绑定关系只在首次到达时回填，避免覆盖用户已做的勾选
   useEffect(() => {
@@ -296,7 +318,8 @@ function PersonaFormModal({
     setForm((f) => ({ ...f, [key]: value }))
 
   const save = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (): Promise<'saved' | 'rejected' | undefined> => {
+      setBindWarning([])
       if (!form.modelConfigId) {
         setErrorKey('personas.modelRequired')
         return
@@ -312,23 +335,26 @@ function PersonaFormModal({
           voiceId: form.voiceId,
         })
         await api.bindPersonaSkills(persona.id, skillIds)
-        await api.bindPersonaMcpTools(persona.id, mcpBindings)
-      } else {
-        const created = await api.createPersona({
-          modelConfigId: form.modelConfigId,
-          name: form.name,
-          personality: form.personality,
-          avatarKind: form.avatarKind,
-          avatarRef: form.avatarRef,
-          defaultSeatRole: form.defaultSeatRole,
-          voiceId: form.voiceId,
-        })
-        if (skillIds.length > 0) await api.bindPersonaSkills(created.id, skillIds)
-        if (mcpBindings.length > 0) await api.bindPersonaMcpTools(created.id, mcpBindings)
+        const result = await api.bindPersonaMcpTools(persona.id, mcpBindings)
+        return applyBindRejections(result) ? 'rejected' : 'saved'
       }
+      const created = await api.createPersona({
+        modelConfigId: form.modelConfigId,
+        name: form.name,
+        personality: form.personality,
+        avatarKind: form.avatarKind,
+        avatarRef: form.avatarRef,
+        defaultSeatRole: form.defaultSeatRole,
+        voiceId: form.voiceId,
+      })
+      if (skillIds.length > 0) await api.bindPersonaSkills(created.id, skillIds)
+      if (mcpBindings.length === 0) return 'saved'
+      const result = await api.bindPersonaMcpTools(created.id, mcpBindings)
+      return applyBindRejections(result) ? 'rejected' : 'saved'
     },
-    onSuccess: () => {
-      if (form.modelConfigId) onSaved()
+    // 有未保存的绑定就留在弹窗里，让提示可见
+    onSuccess: (status) => {
+      if (form.modelConfigId && status !== 'rejected') onSaved()
     },
     onError: (e) => setErrorKey(errKeyOf(e)),
   })
@@ -699,6 +725,22 @@ function PersonaFormModal({
               </div>
             )}
           </Field>
+
+          {bindWarning.length > 0 ? (
+            <div className="rounded-card border border-line bg-muted px-3 py-2 text-[13px] text-danger">
+              <div className="font-medium">{t('personas.bindRejectedTitle')}</div>
+              <ul className="mt-1 list-disc pl-4">
+                {bindWarning.map((line) => (
+                  <li key={line} className="break-all">
+                    {line}
+                  </li>
+                ))}
+              </ul>
+              <div className="mt-1 text-xs text-tertiary">
+                {t('personas.bindRejectedHint')}
+              </div>
+            </div>
+          ) : null}
 
           {errorKey ? (
             <span className="text-[13px] text-danger">{tt(errorKey)}</span>

@@ -359,14 +359,50 @@ describe('MCP 服务器 · 连接与绑定', () => {
     ).json()
     expect(fetched.bindings).toHaveLength(1)
 
-    // 失效工具不报错也不落盘：避免一条看不见的旧绑定让整次保存失败
+    // 失效工具不落盘，但要连同原因回给前端，不能静默丢弃
     const unknownTool = await app.request(`/api/personas/${personaId}/mcp-tools`, {
       method: 'PUT',
       headers: jsonHeaders(cookie),
       body: JSON.stringify({ bindings: [{ serverId: created.id, toolName: 'missing' }] }),
     })
     expect(unknownTool.status).toBe(200)
-    expect(((await unknownTool.json()) as any).bindings).toEqual([])
+    const unknownBody: any = await unknownTool.json()
+    expect(unknownBody.bindings).toEqual([])
+    expect(unknownBody.rejected).toEqual([
+      { serverId: created.id, toolName: 'missing', reason: 'toolMissing' },
+    ])
+  }, 30_000)
+
+  test('工具缓存为空时拒绝把已有绑定清空', async () => {
+    const { app, repos } = setup()
+    seedUser(repos, 'host')
+    const cookie = accountCookie(repos, 'host')
+
+    const created = await app.request('/api/mcp-servers', {
+      method: 'POST',
+      headers: jsonHeaders(cookie),
+      body: JSON.stringify({
+        name: '离线服务器',
+        transport: 'stdio',
+        command: 'bun',
+        args: ['run', 'nope.ts'],
+      }),
+    })
+    expect(created.status).toBe(201)
+    const server: any = await created.json()
+    expect(server.tools).toEqual([])
+
+    // 模拟历史遗留绑定：缓存为空时保存空清单不能把它们清掉
+    const personaId = seedPersona(repos)
+    repos.mcpServers.setBindings(personaId, [{ serverId: server.id, toolName: 'echo' }])
+    const cleared = await app.request(`/api/personas/${personaId}/mcp-tools`, {
+      method: 'PUT',
+      headers: jsonHeaders(cookie),
+      body: JSON.stringify({ bindings: [] }),
+    })
+    expect(cleared.status).toBe(409)
+    expect(((await cleared.json()) as any).error.messageKey).toBe('mcp.bindCacheEmpty')
+    expect(repos.mcpServers.listBindings(personaId)).toHaveLength(1)
   }, 30_000)
 
   test('新建服务器与测试连接成功都会把工具写入缓存', async () => {

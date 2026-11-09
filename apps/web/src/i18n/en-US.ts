@@ -279,6 +279,8 @@ export const enUS: TranslationDict = {
       enabled: 'Enable this server',
     },
     serverLimit: 'At most 20 MCP servers can be connected',
+    bindCacheEmpty:
+      'The tool cache is empty, so the save was skipped to avoid clearing existing bindings. Refresh tools first.',
     unavailable: 'Tool capability is not enabled in this process',
     unreachable: 'Cannot reach the MCP server',
     toolUnavailable: 'This tool does not exist or its server is disabled',
@@ -1409,6 +1411,8 @@ export const enUS: TranslationDict = {
     toolsClearAll: 'Clear all',
     noTools: 'No external tools available.',
     manageTools: 'Connect tools',
+    bindRejectedTitle: 'These tools were not saved:',
+    bindRejectedHint: 'Other changes were applied. Fix the items above and save again.',
     tpl: {
       product: {
         name: 'Product Manager',
