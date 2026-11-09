@@ -280,9 +280,14 @@ export class ToolRunner implements ToolExecutor {
       }
 
       const exact = byName.get(request.server.trim())
-      // 精确名没命中时按归一名字兜底；同名的启用服务器多于一台就不猜，仍按拒绝处理
+      // 精确名命中已停用服务器时，若归一名字只对应一台启用服务器就回退到它，
+      // 避免旧版本名字遮住同源的唯一启用服务器；同名启用服务器多于一台仍不猜。
       const normalized = byNormalizedName.get(normalizeServerName(request.server)) ?? []
-      const server = exact ?? (normalized.length === 1 ? normalized[0] : undefined)
+      const server = exact?.enabled
+        ? exact
+        : normalized.length === 1
+          ? normalized[0]
+          : (exact ?? undefined)
       const cachedTools = server ? namesOf(server.id) : null
       // 缓存为空时无法判断工具是否下线，按「未知」放行存在性校验，避免旧库无缓存时误伤
       const toolExists =

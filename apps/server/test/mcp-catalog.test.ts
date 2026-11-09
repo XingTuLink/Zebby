@@ -236,7 +236,7 @@ describe('MCP 工具授权解析', () => {
     expect(prepared!.record.deniedReason).toBe('serverAmbiguous')
   })
 
-  test('模型写的是停用服务器的完整名字：仍拒绝，不回退到同名启用服务器', () => {
+  test('模型写的是停用服务器的完整名字：回退到同名唯一启用服务器', () => {
     const { repos, persona } = setup()
     const active = addServer(
       repos,
@@ -253,7 +253,9 @@ describe('MCP 工具授权解析', () => {
     const [prepared] = runner(repos).prepare(persona, [
       { server: 'z-search（0.2.9）', tool: 'web_search', arguments: {} },
     ])
-    expect(prepared!.record.status).toBe('denied')
+    // 精确名命中的是停用旧版本，但归一名字只有一台启用服务器，回退后放行
+    expect(prepared!.record.status).toBe('running')
+    expect(prepared!.record.serverId).toBe(active.id)
   })
 })
 
