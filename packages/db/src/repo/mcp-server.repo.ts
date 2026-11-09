@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { and, asc, eq, isNull, sql } from 'drizzle-orm'
+import { and, asc, eq, isNull, notInArray, sql } from 'drizzle-orm'
 import type { Db } from '../client.js'
 import { mcpServers, mcpTools, personaMcpTools } from '../schema/index.js'
 import type {
@@ -114,16 +114,19 @@ export class McpServerRepository {
     }
   }
 
-  /** 归档而非物理删除，分身绑定与工具缓存保留 */
+  /** 归档而非物理删除；同时清掉该服务器的全部绑定，同名重建也不会继承 */
   archive(id: string, at = new Date()): McpServerRow | null {
-    return (
-      this.db
-        .update(mcpServers)
-        .set({ archivedAt: at, updatedAt: at })
-        .where(eq(mcpServers.id, id))
-        .returning()
-        .get() ?? null
-    )
+    return this.db.transaction((tx) => {
+      tx.delete(personaMcpTools).where(eq(personaMcpTools.serverId, id)).run()
+      return (
+        tx
+          .update(mcpServers)
+          .set({ archivedAt: at, updatedAt: at })
+          .where(eq(mcpServers.id, id))
+          .returning()
+          .get() ?? null
+      )
+    })
   }
 
   listTools(serverId: string): McpToolRow[] {
@@ -135,16 +138,32 @@ export class McpServerRepository {
       .all()
   }
 
-  /** 整组替换缓存：先清空再写入；失败整体回滚，旧缓存不受影响 */
+  /**
+   * 整组替换缓存：先清空再写入；失败整体回滚，旧缓存不受影响。
+   * 同一事务里删除「不在新清单里」的绑定，工具下线即真实解绑，不留失效态。
+   */
   replaceTools(serverId: string, tools: McpToolInput[]): McpToolRow[] {
     const now = new Date()
+    const unique = new Map<string, McpToolInput>()
+    for (const tool of tools) {
+      if (!unique.has(tool.name)) unique.set(tool.name, tool)
+    }
+    const names = [...unique.keys()]
     return this.db.transaction((tx) => {
-      tx.delete(mcpTools).where(eq(mcpTools.serverId, serverId)).run()
-      if (tools.length === 0) return []
-      const unique = new Map<string, McpToolInput>()
-      for (const tool of tools) {
-        if (!unique.has(tool.name)) unique.set(tool.name, tool)
+      if (names.length === 0) {
+        tx.delete(personaMcpTools).where(eq(personaMcpTools.serverId, serverId)).run()
+      } else {
+        tx.delete(personaMcpTools)
+          .where(
+            and(
+              eq(personaMcpTools.serverId, serverId),
+              notInArray(personaMcpTools.toolName, names),
+            ),
+          )
+          .run()
       }
+      tx.delete(mcpTools).where(eq(mcpTools.serverId, serverId)).run()
+      if (names.length === 0) return []
       const rows = [...unique.values()].map((tool) => ({
         id: randomUUID(),
         serverId,

@@ -405,6 +405,34 @@ describe('MCP 服务器 · 连接与绑定', () => {
     expect(repos.mcpServers.listBindings(personaId)).toHaveLength(1)
   }, 30_000)
 
+  test('刷新工具与归档服务器都会清理对应绑定', () => {
+    const { repos } = setup()
+    const server = repos.mcpServers.create({
+      workspaceId: DEFAULT_WORKSPACE_ID,
+      name: '清理测试',
+      nameKey: '清理测试',
+      transport: 'stdio',
+      command: 'bun',
+    })
+    const tool = (name: string) => ({ name, description: '', inputSchemaJson: '{}' })
+    repos.mcpServers.replaceTools(server.id, [tool('echo'), tool('slow')])
+    const personaId = seedPersona(repos)
+    repos.mcpServers.setBindings(personaId, [
+      { serverId: server.id, toolName: 'echo' },
+      { serverId: server.id, toolName: 'slow' },
+    ])
+
+    // 工具下线：只保留仍在清单里的绑定
+    repos.mcpServers.replaceTools(server.id, [tool('echo')])
+    expect(repos.mcpServers.listBindings(personaId)).toEqual([
+      expect.objectContaining({ serverId: server.id, toolName: 'echo' }),
+    ])
+
+    // 归档服务器：该服务器的绑定全部清掉，同名重建不继承
+    repos.mcpServers.archive(server.id)
+    expect(repos.mcpServers.listBindings(personaId)).toEqual([])
+  })
+
   test('新建服务器与测试连接成功都会把工具写入缓存', async () => {
     const { app, repos } = setup()
     seedUser(repos, 'host')
