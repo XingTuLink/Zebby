@@ -477,6 +477,9 @@ describe('工具调用多轮链路', () => {
     expect(h.captured).toHaveLength(3)
     expect(h.captured[2]).toContain('外部工具结果')
     expect(h.captured[2]).toContain('工具调用已结束')
+    expect(h.captured[2]).not.toContain('【可用工具】')
+    expect(h.captured[2]).toContain('工具调用次数已经用完')
+    expect(h.captured[2]).toContain('DSML')
   }, 10000)
 
   test('原生 function calling：首轮调用工具，续答按 callId 回填 assistant + tool 消息', async () => {

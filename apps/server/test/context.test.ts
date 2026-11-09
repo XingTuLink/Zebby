@@ -162,6 +162,20 @@ describe('ContextBuilder 双轨', () => {
     expect(joined).not.toContain('企业微信')
   })
 
+  test('收口轮撤掉工具清单，环境说明已用尽，收口指令覆盖所有调用语法', () => {
+    const { repos, room, persona } = setup('free')
+    const joined = buildPersonaContext(repos, room, persona, Date.now(), {
+      toolsExhausted: true,
+    })
+      .map((m) => contentText(m.content))
+      .join('\n')
+    expect(joined).not.toContain('【可用工具】')
+    expect(joined).toContain('工具调用次数已经用完')
+    expect(joined).toContain('DSML')
+    expect(joined).toContain('XML')
+    expect(joined).toContain('JSON')
+  })
+
   test('自由模式：本分身近期工具记录压成记账块，其他分身的记录不进入', () => {
     const { repos, room, persona, ws, cfg } = setup('free')
     const other = repos.personas.create({

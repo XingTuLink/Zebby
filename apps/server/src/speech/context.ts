@@ -495,7 +495,7 @@ const SHELL_POLICY_LABEL: Record<ShellPolicy, string> = {
 function buildEnvironmentBlock(
   repos: Repositories,
   room: RoomRow,
-  opts: { filesDir?: string; toolsAvailable: boolean },
+  opts: { filesDir?: string; toolsAvailable: boolean; toolsExhausted?: boolean },
 ): string | null {
   const settings = parseRoomSettingsJson(room.settingsJson)
   const shell = settings.shell
@@ -558,6 +558,10 @@ function buildEnvironmentBlock(
 
   if (settings.toolsEnabled === false) {
     lines.push('- 工具：本房间关闭了工具调用，你只能对话，不能读写文件或执行命令')
+  } else if (opts.toolsExhausted) {
+    lines.push(
+      '- 工具额度：本次发言的工具调用次数已经用完，不能再发起工具调用；请基于已拿到的结果直接回答，并说明还缺什么',
+    )
   } else if (opts.toolsAvailable) {
     const rounds = settings.toolMaxRounds ?? MAX_TOOL_ROUNDS
     const calls = settings.toolCallsPerRound ?? TOOL_REQUESTS_PER_ROUND
@@ -762,7 +766,8 @@ function buildShellChangesBlock(roomId: string, now: number): string {
 /** 工具额度用尽：强制收口成正面回答，避免只宣布"再查一次"却没有下文 */
 const TOOLS_EXHAUSTED_DIRECTIVE =
   '# 工具调用已结束\n' +
-  '本次发言可用的工具调用次数已经用完，本轮禁止再输出任何 zebby-tool 动作块。' +
+  '本次发言可用的工具调用次数已经用完，本轮禁止再输出任何工具调用语法，' +
+  '包括 zebby-tool 动作块、XML 标签、DSML 标记、JSON 调用块或其他任何形式的工具调用标记。' +
   '必须直接基于已经拿到的工具结果，用你自己的话给出最终回答；' +
   '如果现有结果不足以完整回答，就说明已经查到了什么、还缺什么，不要继续检索、' +
   '也不要只宣布下一步要查什么。'
@@ -837,13 +842,16 @@ export function buildPersonaContext(
   )
   /** 房间关掉总开关时为空；配置工具对管理员回合额外列出，非管理员回合只列模型/分身相关 */
   // 汇总轮只读：不列任何工具，模型不会尝试边汇总边改工作区
-  const toolsBlock = opts.summaryBlock
+  // 收口轮额度已用尽：撤掉工具清单，避免模型对着不可用的工具继续尝试文本调用
+  const toolsExhausted = opts.toolsExhausted === true
+  const toolsBlock = opts.summaryBlock || toolsExhausted
     ? null
     : buildToolsBlock(repos, room, persona, { configAccess: opts.configAccess })
   // 运行环境：工作区在哪、已有什么文件、能不能跑命令、几次工具额度
   const environmentBlock = buildEnvironmentBlock(repos, room, {
     filesDir: opts.filesDir,
-    toolsAvailable: toolsBlock !== null,
+    toolsAvailable: toolsBlock !== null || toolsExhausted,
+    toolsExhausted,
   })
   // 同房 shell 改动：让后来者知道工作区已经不是自己记忆里的样子
   const shellChangesBlock = buildShellChangesBlock(room.id, triggerTs)
