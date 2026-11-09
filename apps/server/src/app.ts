@@ -1431,6 +1431,32 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
       })),
     })
 
+  /**
+   * 主动拉取一次工具清单并落库：新建服务器与测试连接成功后调用，
+   * 避免「测试显示 N 个工具、分身页 0 个、无法勾选」的缓存空窗。
+   * 拉取失败只记录探测结果，不阻断调用方主流程。
+   */
+  const pullToolsCache = async (serverId: string): Promise<McpServerRow | null> => {
+    if (!mcp) return repos.mcpServers.get(serverId)
+    try {
+      await mcp.invalidate(serverId)
+      const tools = await mcp.listTools(serverId)
+      repos.mcpServers.replaceTools(serverId, tools)
+      repos.mcpServers.update(serverId, {
+        lastProbeAt: new Date(),
+        lastProbeOk: true,
+        lastProbeErrorKey: null,
+      })
+    } catch (err) {
+      repos.mcpServers.update(serverId, {
+        lastProbeAt: new Date(),
+        lastProbeOk: false,
+        lastProbeErrorKey: err instanceof McpRuntimeError ? err.errorKey : 'mcp.connectFailed',
+      })
+    }
+    return repos.mcpServers.get(serverId)
+  }
+
   app.get('/api/mcp-servers', (c) =>
     c.json(
       mcpServerListResponseSchema.parse({
@@ -1464,7 +1490,9 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
         connectTimeoutMs: d.connectTimeoutMs,
         callTimeoutMs: d.callTimeoutMs,
       })
-      return c.json(mcpServerDto(row), 201)
+      // 新建即拉一次工具清单并落库：分身页立刻能勾选，不必再手动刷新
+      const refreshed = await pullToolsCache(row.id)
+      return c.json(mcpServerDto(refreshed ?? row), 201)
     } catch (err) {
       throw mapConstraint(err)
     }
@@ -1538,6 +1566,8 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
       lastProbeOk: outcome.ok,
       lastProbeErrorKey: outcome.errorKey,
     })
+    // 连接成功就把工具写入缓存：测试结果与分身页可勾选范围保持一致
+    if (outcome.ok) repos.mcpServers.replaceTools(row.id, outcome.tools)
     const now = Date.now()
     return c.json(
       mcpProbeResultSchema.parse({

@@ -369,6 +369,44 @@ describe('MCP 服务器 · 连接与绑定', () => {
     expect(((await unknownTool.json()) as any).bindings).toEqual([])
   }, 30_000)
 
+  test('新建服务器与测试连接成功都会把工具写入缓存', async () => {
+    const { app, repos } = setup()
+    seedUser(repos, 'host')
+    const cookie = accountCookie(repos, 'host')
+
+    const created: any = await (
+      await app.request('/api/mcp-servers', {
+        method: 'POST',
+        headers: jsonHeaders(cookie),
+        body: JSON.stringify({
+          name: 'mock-auto',
+          transport: 'stdio',
+          command: process.execPath,
+          args: [fixture],
+          connectTimeoutMs: 20_000,
+        }),
+      })
+    ).json()
+    // 新建即落库，分身页立刻能勾选
+    expect(created.tools.map((tool: any) => tool.name).sort()).toEqual(['echo', 'fail', 'slow'])
+
+    // 清空缓存后只点「测试连接」也会回填
+    repos.mcpServers.replaceTools(created.id, [])
+    const probed = await app.request(`/api/mcp-servers/${created.id}/test`, {
+      method: 'POST',
+      headers: { cookie },
+    })
+    expect(((await probed.json()) as any).ok).toBe(true)
+    const fetched: any = await (
+      await app.request('/api/mcp-servers', { headers: { cookie } })
+    ).json()
+    expect(fetched.servers[0].tools.map((tool: any) => tool.name).sort()).toEqual([
+      'echo',
+      'fail',
+      'slow',
+    ])
+  }, 30_000)
+
   test('访客会话无法访问组织级工具资源（403）', async () => {
     const { app, repos } = setup()
     const cookie = visitorCookie(repos)
