@@ -111,6 +111,11 @@ function ToolCallRow({ call }: { call: ToolCallRecord }) {
       : null
 
   const hasArgs = Object.keys(call.arguments).length > 0
+  // 拒绝原因优先于笼统的 toolDenied：直接告诉用户该去改哪一处
+  const deniedText =
+    call.status === 'denied' && call.deniedReason
+      ? t(`mcp.denied.${call.deniedReason}`)
+      : null
   const resultText = call.resultText ?? ''
   const summary = call.resultSummary ?? ''
   const canExpand = resultText.length > summary.length
@@ -154,7 +159,9 @@ function ToolCallRow({ call }: { call: ToolCallRecord }) {
         </div>
       ) : null}
 
-      {call.errorKey ? (
+      {deniedText ? (
+        <div className="mt-1 text-[11px] text-danger">{deniedText}</div>
+      ) : call.errorKey ? (
         <div className="mt-1 text-[11px] text-danger">{t(call.errorKey)}</div>
       ) : null}
 

@@ -233,6 +233,7 @@ describe('MCP 工具授权解析', () => {
       { server: 'z-search', tool: 'web_search', arguments: {} },
     ])
     expect(prepared!.record.status).toBe('denied')
+    expect(prepared!.record.deniedReason).toBe('serverAmbiguous')
   })
 
   test('模型写的是停用服务器的完整名字：仍拒绝，不回退到同名启用服务器', () => {
@@ -253,6 +254,77 @@ describe('MCP 工具授权解析', () => {
       { server: 'z-search（0.2.9）', tool: 'web_search', arguments: {} },
     ])
     expect(prepared!.record.status).toBe('denied')
+  })
+})
+
+describe('拒绝原因区分', () => {
+  const runner = (repos: Repositories) => new ToolRunner(repos, {} as never)
+
+  test('未勾选、服务器停用、服务器归档、工具下线、服务器不存在分别给出原因', () => {
+    const { repos, persona } = setup()
+    const server = addServer(repos, [{ name: 'web_search', description: '联网搜索' }])
+
+    const [unbound] = runner(repos).prepare(persona, [
+      { server: '搜索服务器', tool: 'web_search', arguments: {} },
+    ])
+    expect(unbound!.record.deniedReason).toBe('notBound')
+
+    repos.mcpServers.update(server.id, { enabled: false })
+    const [disabled] = runner(repos).prepare(persona, [
+      { server: '搜索服务器', tool: 'web_search', arguments: {} },
+    ])
+    expect(disabled!.record.deniedReason).toBe('serverDisabled')
+
+    repos.mcpServers.update(server.id, { enabled: true })
+    repos.mcpServers.archive(server.id)
+    const [archived] = runner(repos).prepare(persona, [
+      { server: '搜索服务器', tool: 'web_search', arguments: {} },
+    ])
+    expect(archived!.record.deniedReason).toBe('serverArchived')
+
+    const fresh = addServer(repos, [{ name: 'web_search', description: '联网搜索' }], '新服务器')
+    repos.mcpServers.setBindings(persona.id, [{ serverId: fresh.id, toolName: 'missing' }])
+    const [missing] = runner(repos).prepare(persona, [
+      { server: '新服务器', tool: 'missing', arguments: {} },
+    ])
+    expect(missing!.record.deniedReason).toBe('toolMissing')
+
+    const [notFound] = runner(repos).prepare(persona, [
+      { server: '不存在的服务器', tool: 'web_search', arguments: {} },
+    ])
+    expect(notFound!.record.deniedReason).toBe('serverNotFound')
+  })
+
+  test('内置工具区分房间工具闸、shell 开关与管理员身份', () => {
+    const { repos, persona, room } = setup()
+    const builtinRunner = new ToolRunner(repos, {} as never, new BuiltinTools(repos, tmpdir()))
+
+    const [shell] = builtinRunner.prepare(
+      persona,
+      [{ server: '内置工具', tool: 'shell.run', arguments: {} }],
+      'running',
+      { room, personaId: persona.id },
+    )
+    expect(shell!.record.deniedReason).toBe('shellOff')
+
+    const [config] = builtinRunner.prepare(
+      persona,
+      [{ server: '内置工具', tool: 'task.list', arguments: {} }],
+      'running',
+      { room, personaId: persona.id },
+    )
+    expect(config!.record.deniedReason).toBe('configOff')
+
+    const offRoom = repos.rooms.patch(room.id, {
+      settingsJson: JSON.stringify({ toolsEnabled: false }),
+    })!
+    const [closed] = builtinRunner.prepare(
+      persona,
+      [{ server: '内置工具', tool: 'task.list', arguments: {} }],
+      'running',
+      { room: offRoom, personaId: persona.id },
+    )
+    expect(closed!.record.deniedReason).toBe('roomToolsOff')
   })
 })
 

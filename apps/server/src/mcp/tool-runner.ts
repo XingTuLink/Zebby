@@ -1,5 +1,10 @@
 import { randomUUID } from 'node:crypto'
-import { ARTIFACT_REFS_MAX, type ArtifactRef, type ToolCallRecord } from '@zebby/shared'
+import {
+  ARTIFACT_REFS_MAX,
+  type ArtifactRef,
+  type ToolCallRecord,
+  type ToolDeniedReason,
+} from '@zebby/shared'
 import type { McpServerRow, PersonaRow, Repositories, RoomRow } from '@zebby/db'
 import { parseRoomSettingsJson } from '../serializers.js'
 import {
@@ -106,8 +111,24 @@ function summarize(text: string): string {
   return flat.length > SUMMARY_MAX ? `${flat.slice(0, SUMMARY_MAX)}…` : flat
 }
 
+/** 按拒绝原因给模型一句可执行的说明：指出该去改哪一处，避免被理解成「权限不足」 */
+const DENIED_TEXT: Record<ToolDeniedReason, string> = {
+  notBound: '该工具未勾选给此分身，请在「分身 → 工具」里勾选后重试',
+  serverDisabled: '该工具所在的 MCP 服务器已停用，请在「外部工具」里启用该服务器',
+  serverArchived: '该工具所在的 MCP 服务器已删除，请重新接入服务器并重新勾选工具',
+  serverNotFound: '找不到该工具所在的 MCP 服务器，请核对服务器名称',
+  toolMissing: '该工具已不在服务器的工具清单里，请到「外部工具」刷新工具后重新勾选',
+  serverAmbiguous: '存在多台同名 MCP 服务器，无法确定调用哪一台',
+  roomToolsOff: '该房间已关闭工具能力，请在房间设置里打开工具开关',
+  shellOff: '该房间未开启脚本执行能力，请在房间设置里开启',
+  configOff: '配置类工具只对管理员/主持人开放',
+  diagnosticsOff: '房间未开启日志诊断，请在房间设置里打开诊断开关',
+}
+
 export function failureText(record: ToolCallRecord): string {
   if (record.status === 'denied') {
+    const reason = record.deniedReason
+    if (reason) return `（未获授权：${DENIED_TEXT[reason]}，未执行）`
     return record.serverId === 'builtin'
       ? '（未获授权：房间已关闭工具能力，未执行）'
       : '（未获授权：该工具未绑定到此分身或服务器已停用，未执行）'
@@ -177,12 +198,21 @@ export class ToolRunner implements ToolExecutor {
     status: ToolInitStatus = 'running',
     context?: ToolRunContext,
   ): PreparedToolCall[] {
-    const servers = this.repos.mcpServers.listByWorkspace(persona.workspaceId)
+    const allServers = this.repos.mcpServers.listByWorkspace(persona.workspaceId, {
+      includeArchived: true,
+    })
+    const servers = allServers.filter((server) => server.archivedAt === null)
     const byName = new Map(servers.map((server) => [server.name.trim(), server]))
+    // 已归档服务器的名字单独记一份：模型写到已删除的服务器时给出「重新接入」的指引
+    const archivedNames = new Set(
+      allServers
+        .filter((server) => server.archivedAt !== null)
+        .map((server) => server.name.trim()),
+    )
     // 归一名字只收录启用中的服务器：模型省略括注时不会误命中已停用的旧版本
     const byNormalizedName = new Map<string, McpServerRow[]>()
     for (const server of servers) {
-      if (server.archivedAt !== null || !server.enabled) continue
+      if (!server.enabled) continue
       const key = normalizeServerName(server.name)
       const list = byNormalizedName.get(key) ?? []
       list.push(server)
@@ -193,6 +223,16 @@ export class ToolRunner implements ToolExecutor {
         .listBindings(persona.id)
         .map((binding) => `${binding.serverId}\u0000${binding.toolName}`),
     )
+    // 工具清单按需读取：授权不仅看绑定，还要确认工具仍在服务器的缓存清单里
+    const toolNames = new Map<string, Set<string>>()
+    const namesOf = (serverId: string): Set<string> => {
+      let names = toolNames.get(serverId)
+      if (!names) {
+        names = new Set(this.repos.mcpServers.listTools(serverId).map((tool) => tool.name))
+        toolNames.set(serverId, names)
+      }
+      return names
+    }
     // 内置工具只受房间工具闸控制，不依赖 MCP 绑定；shell 类工具还需要房间单独开启
     const roomSettings = context ? parseRoomSettingsJson(context.room.settingsJson) : null
     const builtinAllowed =
@@ -214,6 +254,18 @@ export class ToolRunner implements ToolExecutor {
           (tool.availability !== 'shell' || shellEnabled) &&
           (tool.availability !== 'config' || configAllowed) &&
           (tool.availability !== 'diagnostics' || (diagnosticsEnabled && configAllowed))
+        // 拒绝原因逐项区分：房间工具闸、shell 开关、管理员身份、诊断开关各说各的
+        let deniedReason: ToolDeniedReason | undefined
+        if (status === 'running' && !allowed) {
+          if (!builtinAllowed) deniedReason = 'roomToolsOff'
+          else if (tool === null) deniedReason = 'toolMissing'
+          else if (tool.availability === 'shell' && !shellEnabled) deniedReason = 'shellOff'
+          else if (tool.availability === 'config' && !configAllowed) deniedReason = 'configOff'
+          else if (tool.availability === 'diagnostics' && !configAllowed) deniedReason = 'configOff'
+          else if (tool.availability === 'diagnostics' && !diagnosticsEnabled) {
+            deniedReason = 'diagnosticsOff'
+          } else deniedReason = 'roomToolsOff'
+        }
         const record: ToolCallRecord = {
           callId: request.id ?? randomUUID(),
           serverId: 'builtin',
@@ -221,8 +273,8 @@ export class ToolRunner implements ToolExecutor {
           toolName: request.tool,
           arguments: redactArguments(rawArguments) as Record<string, unknown>,
           status: status === 'running' && !allowed ? 'denied' : status,
+          ...(deniedReason ? { errorKey: 'mcp.toolDenied', deniedReason } : {}),
           ...(status === 'running' && allowed ? { startedAt: Date.now() } : {}),
-          ...(status === 'running' && !allowed ? { errorKey: 'mcp.toolDenied' } : {}),
         }
         return { record, rawArguments, builtin: true }
       }
@@ -231,11 +283,27 @@ export class ToolRunner implements ToolExecutor {
       // 精确名没命中时按归一名字兜底；同名的启用服务器多于一台就不猜，仍按拒绝处理
       const normalized = byNormalizedName.get(normalizeServerName(request.server)) ?? []
       const server = exact ?? (normalized.length === 1 ? normalized[0] : undefined)
+      const cachedTools = server ? namesOf(server.id) : null
+      // 缓存为空时无法判断工具是否下线，按「未知」放行存在性校验，避免旧库无缓存时误伤
+      const toolExists =
+        cachedTools === null || cachedTools.size === 0 || cachedTools.has(request.tool)
       const allowed =
         server !== undefined &&
         server.archivedAt === null &&
         server.enabled &&
+        toolExists &&
         bindings.has(`${server.id}\u0000${request.tool}`)
+      let deniedReason: ToolDeniedReason | undefined
+      if (status === 'running' && !allowed) {
+        if (!server) {
+          if (archivedNames.has(request.server.trim())) deniedReason = 'serverArchived'
+          else if (normalized.length > 1) deniedReason = 'serverAmbiguous'
+          else deniedReason = 'serverNotFound'
+        } else if (server.archivedAt !== null) deniedReason = 'serverArchived'
+        else if (!server.enabled) deniedReason = 'serverDisabled'
+        else if (!toolExists) deniedReason = 'toolMissing'
+        else deniedReason = 'notBound'
+      }
       const record: ToolCallRecord = {
         callId: request.id ?? randomUUID(),
         serverId: server?.id ?? '',
@@ -243,8 +311,8 @@ export class ToolRunner implements ToolExecutor {
         toolName: request.tool,
         arguments: redactArguments(rawArguments) as Record<string, unknown>,
         status: status === 'running' && !allowed ? 'denied' : status,
+        ...(deniedReason ? { errorKey: 'mcp.toolDenied', deniedReason } : {}),
         ...(status === 'running' && allowed ? { startedAt: Date.now() } : {}),
-        ...(status === 'running' && !allowed ? { errorKey: 'mcp.toolDenied' } : {}),
       }
       return { record, rawArguments }
     })

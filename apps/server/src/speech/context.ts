@@ -429,12 +429,15 @@ function toolRecordLine(payloadJson: string): string {
       const resultText = typeof call.resultText === 'string' ? call.resultText.trim() : ''
       const detail = summary || resultText.replace(/\s+/g, ' ').slice(0, TOOL_RECORD_LINE_MAX)
       const errorKey = typeof call.errorKey === 'string' ? call.errorKey : ''
+      // denied 是当次结果，不能当成当前权限状态复述；明确标注可重试
       const outcome =
         status === 'ok'
           ? '成功'
           : status === 'running'
             ? '执行中'
-            : `失败${errorKey ? `(${errorKey})` : ''}`
+            : status === 'denied'
+              ? '当次未授权（历史结果，授权可能已调整，可重试）'
+              : `失败${errorKey ? `(${errorKey})` : ''}`
       parts.push(
         `${[serverName, toolName].filter(Boolean).join('/')} → ${outcome}${detail ? `：${detail}` : ''}`,
       )

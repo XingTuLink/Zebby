@@ -99,6 +99,34 @@ export const toolCallStatusSchema = z.enum([
 ])
 export type ToolCallStatus = z.infer<typeof toolCallStatusSchema>
 
+/**
+ * 工具被拒绝的具体原因：前端与模型据此判断该去改哪里，
+ * 而不是把「未绑定 / 服务器停用 / 工具下线 / 房间开关」都笼统说成「没有权限」。
+ */
+export const toolDeniedReasonSchema = z.enum([
+  /** 工具存在，但该分身没有勾选 */
+  'notBound',
+  /** 服务器被停用 */
+  'serverDisabled',
+  /** 服务器已删除（归档） */
+  'serverArchived',
+  /** 找不到模型写的服务器名 */
+  'serverNotFound',
+  /** 工具已不在服务器的工具清单里 */
+  'toolMissing',
+  /** 归一后命中多台启用中的同名服务器，无法确定 */
+  'serverAmbiguous',
+  /** 房间关闭了工具能力（内置工具） */
+  'roomToolsOff',
+  /** 房间未开启脚本执行（内置 shell/fs 工具） */
+  'shellOff',
+  /** 配置类内置工具只对管理员/主持人开放 */
+  'configOff',
+  /** 房间未开启日志诊断 */
+  'diagnosticsOff',
+])
+export type ToolDeniedReason = z.infer<typeof toolDeniedReasonSchema>
+
 export const toolCallRecordSchema = z
   .object({
     callId: z.string(),
@@ -108,6 +136,8 @@ export const toolCallRecordSchema = z
     /** 已按敏感键名脱敏的参数，仅用于展示 */
     arguments: z.record(z.unknown()),
     status: toolCallStatusSchema,
+    /** status 为 denied 时的具体原因；旧记录可能没有 */
+    deniedReason: toolDeniedReasonSchema.optional(),
     /** 结果摘要（短），用于折叠态展示 */
     resultSummary: z.string().optional(),
     /** 结果全文（截断后），展开时展示 */
