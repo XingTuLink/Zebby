@@ -445,9 +445,10 @@ export const zhCN = {
     test: '测试连接',
     refresh: '刷新工具',
     deleteTitle: '删除外部工具',
-    deleteBody: '即将永久删除外部工具「{{name}}」。',
-    deleteImpact: '删除后分身不能再调用它的工具，已勾选该服务器工具的分身绑定会失效；如需继续使用，需要重新接入服务器。',
-    deleteIrreversible: '此操作不可恢复。',
+    deleteBody: '即将删除外部工具「{{name}}」。',
+    deleteImpact:
+      '删除后分身不能再调用它的工具，该服务器上的所有工具绑定会被一并清除；即使以后用同名重新接入，也不会恢复旧绑定。如需继续使用，请重新接入服务器并为分身重新勾选工具。',
+    deleteIrreversible: '此操作不可恢复，界面也不提供恢复入口。',
     deleteSubmit: '删除',
     secretsSaved: '已存凭据',
     toolCount: '{{count}} 个工具',

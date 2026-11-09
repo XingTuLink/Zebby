@@ -1404,7 +1404,7 @@ const ACTIONS: Readonly<Record<string, ConfigActionDef>> = {
   'mcpServer.delete': {
     id: 'mcpServer.delete',
     group: 'mcp',
-    description: '归档一个外部工具服务器（分身绑定与工具缓存保留）',
+    description: '归档一个外部工具服务器，并清除其全部分身绑定（同名重建不继承）',
     usage: 'mcpServerId: 服务器 id',
     schema: z.object({ mcpServerId: z.string().min(1) }).strict(),
     before(repos, workspaceId, raw) {

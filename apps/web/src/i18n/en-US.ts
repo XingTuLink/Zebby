@@ -238,10 +238,10 @@ export const enUS: TranslationDict = {
     test: 'Test connection',
     refresh: 'Refresh tools',
     deleteTitle: 'Delete external tool',
-    deleteBody: 'Permanently delete external tool “{{name}}”.',
+    deleteBody: 'Delete external tool “{{name}}”.',
     deleteImpact:
-      'Personas can no longer call its tools, and persona bindings to its tools stop working. Reconnect the server to use it again.',
-    deleteIrreversible: 'This cannot be undone.',
+      'Personas can no longer call its tools, and all tool bindings on this server are removed. Reconnecting a server with the same name will not restore them; reconnect and re-select tools for each persona.',
+    deleteIrreversible: 'This cannot be undone and the UI offers no restore entry.',
     deleteSubmit: 'Delete',
     secretsSaved: 'Saved secrets',
     toolCount: '{{count}} tools',
