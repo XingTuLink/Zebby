@@ -15,6 +15,7 @@ import {
   Badge,
   Button,
   Card,
+  ConfirmDialog,
   EmptyState,
   Field,
   Input,
@@ -56,6 +57,9 @@ export function SkillsPage() {
   const [dragActive, setDragActive] = useState(false)
   const [importError, setImportError] = useState<string | null>(null)
   const [imported, setImported] = useState<string | null>(null)
+  /** 归档/永久删除确认；mode 决定文案与严重程度 */
+  const [pending, setPending] = useState<{ skill: SkillDto; mode: 'archive' | 'permanent' } | null>(null)
+  const [actionError, setActionError] = useState<string | null>(null)
   /** 导入后是否直接挂给全部分身（追加绑定，不改其它技能） */
   const [applyAll, setApplyAll] = useState(false)
   const fileRef = useRef<HTMLInputElement | null>(null)
@@ -126,31 +130,35 @@ export function SkillsPage() {
   })
 
   async function handleArchive(s: SkillDto) {
-    if (!window.confirm(tt('skills.deleteConfirm', { name: s.name }))) return
-    try {
-      await archive.mutateAsync(s.id)
-      await invalidate()
-    } catch (e) {
-      window.alert(tt(errKeyOf(e)))
-    }
+    setActionError(null)
+    setPending({ skill: s, mode: 'archive' })
   }
 
   async function handleRestore(s: SkillDto) {
+    setActionError(null)
     try {
       await restore.mutateAsync(s.id)
       await invalidate()
     } catch (e) {
-      window.alert(tt(errKeyOf(e)))
+      setActionError(tt(errKeyOf(e)))
     }
   }
 
   async function handlePermanentDelete(s: SkillDto) {
-    if (!window.confirm(tt('skills.permanentDeleteConfirm', { name: s.name }))) return
+    setActionError(null)
+    setPending({ skill: s, mode: 'permanent' })
+  }
+
+  async function confirmPending() {
+    if (!pending) return
+    setActionError(null)
     try {
-      await removePermanently.mutateAsync(s.id)
+      if (pending.mode === 'archive') await archive.mutateAsync(pending.skill.id)
+      else await removePermanently.mutateAsync(pending.skill.id)
       await invalidate()
+      setPending(null)
     } catch (e) {
-      window.alert(tt(errKeyOf(e)))
+      setActionError(tt(errKeyOf(e)))
     }
   }
 
@@ -334,6 +342,11 @@ export function SkillsPage() {
             {tt('skills.imported', { name: imported })}
           </div>
         ) : null}
+        {actionError && !pending ? (
+          <div className="mb-3 rounded-card border border-danger/30 bg-danger-soft p-3 text-sm text-danger">
+            {actionError}
+          </div>
+        ) : null}
 
         {skillsQuery.isLoading ? (
           <div className="flex justify-center py-24 text-secondary">
@@ -385,6 +398,38 @@ export function SkillsPage() {
           }}
         />
       ) : null}
+
+      <ConfirmDialog
+        open={pending !== null}
+        tone={pending?.mode === 'permanent' ? 'danger' : 'default'}
+        title={t(pending?.mode === 'permanent' ? 'skills.permanentTitle' : 'skills.archiveTitle')}
+        description={
+          <>
+            <span>
+              {tt(
+                pending?.mode === 'permanent' ? 'skills.permanentBody' : 'skills.archiveBody',
+                { name: pending?.skill.name ?? '' },
+              )}
+            </span>
+            <span className="text-secondary">
+              {t(pending?.mode === 'permanent' ? 'skills.permanentImpact' : 'skills.archiveImpact')}
+            </span>
+            {pending?.mode === 'permanent' ? (
+              <span className="font-medium text-danger">{t('skills.permanentIrreversible')}</span>
+            ) : null}
+          </>
+        }
+        confirmLabel={t(
+          pending?.mode === 'permanent' ? 'skills.permanentSubmit' : 'skills.archiveSubmit',
+        )}
+        busy={archive.isPending || removePermanently.isPending}
+        error={actionError}
+        onConfirm={() => void confirmPending()}
+        onClose={() => {
+          setPending(null)
+          setActionError(null)
+        }}
+      />
     </>
   )
 }

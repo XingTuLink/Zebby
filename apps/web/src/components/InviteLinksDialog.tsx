@@ -6,7 +6,7 @@ import { QRCodeSVG } from 'qrcode.react'
 import type { InviteLink, InviteLinkKind } from '@zebby/shared'
 import { api, ApiError } from '../lib/api.js'
 import { copyText } from '../lib/clipboard.js'
-import { Badge, Button, Field, Input, Modal, Select } from './ui.js'
+import { Badge, Button, ConfirmDialog, Field, Input, Modal, Select } from './ui.js'
 
 const STATUS_TONE: Record<InviteLink['status'], 'success' | 'muted' | 'danger'> = {
   active: 'success',
@@ -41,6 +41,8 @@ export function InviteLinksDialog({
   /** 分享基址：自动取局域网 IPv4 + 服务端口，只读；二维码随之生成 */
   const [copied, setCopied] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [pendingRevoke, setPendingRevoke] = useState<string | null>(null)
+  const [revokeError, setRevokeError] = useState<string | null>(null)
 
   const linksQuery = useQuery({
     queryKey: ['invite-links', roomId],
@@ -113,8 +115,6 @@ export function InviteLinksDialog({
       setCreatedToken(null)
       void queryClient.invalidateQueries({ queryKey: ['invite-links', roomId] })
     },
-    onError: (err) =>
-      setError(t(err instanceof ApiError ? err.messageKey : 'error.generic')),
   })
 
   async function copyLink() {
@@ -129,8 +129,19 @@ export function InviteLinksDialog({
 
 
   function revoke(linkId: string) {
-    if (!window.confirm(t('invite.revokeConfirm'))) return
-    revokeMutation.mutate(linkId)
+    setRevokeError(null)
+    setPendingRevoke(linkId)
+  }
+
+  async function confirmRevoke() {
+    if (!pendingRevoke) return
+    setRevokeError(null)
+    try {
+      await revokeMutation.mutateAsync(pendingRevoke)
+      setPendingRevoke(null)
+    } catch (err) {
+      setRevokeError(t(err instanceof ApiError ? err.messageKey : 'error.generic'))
+    }
   }
 
   const links = linksQuery.data?.links ?? []
@@ -269,6 +280,26 @@ export function InviteLinksDialog({
           </ul>
         )}
       </div>
+
+      <ConfirmDialog
+        open={pendingRevoke !== null}
+        tone="default"
+        title={t('invite.revokeTitle')}
+        description={
+          <>
+            <span>{t('invite.revokeBody')}</span>
+            <span className="text-secondary">{t('invite.revokeImpact')}</span>
+          </>
+        }
+        confirmLabel={t('invite.revokeSubmit')}
+        busy={revokeMutation.isPending}
+        error={revokeError}
+        onConfirm={() => void confirmRevoke()}
+        onClose={() => {
+          setPendingRevoke(null)
+          setRevokeError(null)
+        }}
+      />
     </Modal>
   )
 }

@@ -10,7 +10,7 @@ import type {
 import { Children, forwardRef, isValidElement, useEffect, useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
-import { AlertTriangle, Check, ChevronDown, X } from 'lucide-react'
+import { AlertTriangle, Check, ChevronDown, Info, X } from 'lucide-react'
 
 export function cn(...parts: Array<string | false | null | undefined>): string {
   return parts.filter(Boolean).join(' ')
@@ -458,7 +458,8 @@ export function Modal({
 }
 
 /**
- * 破坏性操作确认：统一说明影响与可恢复性，确认按钮固定危险色。
+ * 操作确认：统一说明影响与可恢复性。
+ * tone=danger 用于不可恢复或有数据丢失风险的操作，默认 tone 用于可撤回的归档/作废类操作。
  * requireText 用于高破坏性操作，输入内容与 expected 完全一致才放行。
  */
 export function ConfirmDialog({
@@ -469,6 +470,7 @@ export function ConfirmDialog({
   busy,
   error,
   requireText,
+  tone = 'danger',
   onConfirm,
   onClose,
 }: {
@@ -479,6 +481,7 @@ export function ConfirmDialog({
   busy?: boolean
   error?: string | null
   requireText?: { label: string; hint?: string; expected: string }
+  tone?: 'default' | 'danger'
   onConfirm: () => void
   onClose: () => void
 }) {
@@ -503,19 +506,32 @@ export function ConfirmDialog({
           <Button variant="secondary" onClick={onClose} disabled={busy}>
             {t('common.cancel')}
           </Button>
-          <Button variant="danger" onClick={onConfirm} disabled={busy || blocked}>
-            {busy ? t('common.saving') : confirmLabel}
+          <Button
+            variant={tone === 'danger' ? 'danger' : 'primary'}
+            onClick={onConfirm}
+            disabled={busy || blocked}
+          >
+            {busy ? t('common.processing') : confirmLabel}
           </Button>
         </>
       }
     >
       <div className="flex flex-col gap-4">
-        <div className="flex gap-2.5 rounded-card border border-danger/30 bg-danger-soft px-3 py-2.5">
-          <AlertTriangle
-            size={16}
-            strokeWidth={1.6}
-            className="mt-0.5 shrink-0 text-danger"
-          />
+        <div
+          className={cn(
+            'flex gap-2.5 rounded-card border px-3 py-2.5',
+            tone === 'danger' ? 'border-danger/30 bg-danger-soft' : 'border-line bg-muted',
+          )}
+        >
+          {tone === 'danger' ? (
+            <AlertTriangle
+              size={16}
+              strokeWidth={1.6}
+              className="mt-0.5 shrink-0 text-danger"
+            />
+          ) : (
+            <Info size={16} strokeWidth={1.6} className="mt-0.5 shrink-0 text-secondary" />
+          )}
           <div className="flex flex-col gap-1.5 text-[13px] leading-relaxed text-content">
             {description}
           </div>

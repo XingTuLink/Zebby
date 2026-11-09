@@ -28,7 +28,7 @@ import { ApiError, api } from '../../lib/api.js'
 import { downloadUrl } from '../../lib/download.js'
 import { isTauriRuntime } from '../../lib/tauri.js'
 import { useIsDarkMode } from '../../lib/theme.js'
-import { Button, Modal } from '../../components/ui.js'
+import { Button, ConfirmDialog, Modal } from '../../components/ui.js'
 
 /** 可在线编辑的文本后缀；其余类型走下载 */
 const TEXT_EXTS = new Set([
@@ -114,6 +114,8 @@ export function FileExplorer({ roomId, canEdit }: FileExplorerProps) {
   const [createDraft, setCreateDraft] = useState('')
   const [clipboard, setClipboard] = useState<string | null>(null)
   const [menu, setMenu] = useState<MenuState | null>(null)
+  const [pendingDelete, setPendingDelete] = useState<ExplorerEntry | null>(null)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
   const [editor, setEditor] = useState<EditorState | null>(null)
   const [editorText, setEditorText] = useState('')
   const [saving, setSaving] = useState(false)
@@ -345,12 +347,23 @@ export function FileExplorer({ roomId, canEdit }: FileExplorerProps) {
     return `${stem}-${Date.now()}${ext}`
   }
 
-  const remove = async (entry: ExplorerEntry) => {
-    if (!window.confirm(t('rooms.filesDeleteConfirm', { name: entry.name }))) return
-    await run(async () => {
+  const remove = (entry: ExplorerEntry) => {
+    setDeleteError(null)
+    setPendingDelete(entry)
+  }
+
+  const confirmRemove = async () => {
+    const entry = pendingDelete
+    if (!entry) return
+    setDeleteError(null)
+    try {
       await api.deleteRoomFile(roomId, entry.path)
       if (selected === entry.path) setSelected(null)
-    })
+      setPendingDelete(null)
+      await load()
+    } catch (err) {
+      setDeleteError(describeError(err))
+    }
   }
 
   const moveTo = async (from: string, dir: string) => {
@@ -815,6 +828,25 @@ export function FileExplorer({ roomId, canEdit }: FileExplorerProps) {
           )}
         </Modal>
       ) : null}
+
+      <ConfirmDialog
+        open={pendingDelete !== null}
+        title={t('rooms.filesDeleteTitle')}
+        description={
+          <>
+            <span>{t('rooms.filesDeleteBody', { name: pendingDelete?.name ?? '' })}</span>
+            <span className="text-secondary">{t('rooms.filesDeleteImpact')}</span>
+            <span className="font-medium text-danger">{t('rooms.filesDeleteIrreversible')}</span>
+          </>
+        }
+        confirmLabel={t('rooms.filesDeleteSubmit')}
+        error={deleteError}
+        onConfirm={() => void confirmRemove()}
+        onClose={() => {
+          setPendingDelete(null)
+          setDeleteError(null)
+        }}
+      />
     </div>
   )
 

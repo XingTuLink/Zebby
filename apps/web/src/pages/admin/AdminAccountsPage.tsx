@@ -72,6 +72,7 @@ export function AdminAccountsPage() {
   const [editing, setEditing] = useState<AdminAccount | null>(null)
   const [resetting, setResetting] = useState<AdminAccount | null>(null)
   const [formError, setFormError] = useState<string | null>(null)
+  const [statusError, setStatusError] = useState<string | null>(null)
 
   const accounts = accountsQuery.data?.accounts ?? []
   const roles = rolesQuery.data ?? []
@@ -130,6 +131,7 @@ export function AdminAccountsPage() {
   }
 
   async function toggleStatus(a: AdminAccount) {
+    setStatusError(null)
     try {
       await statusMutation.mutateAsync({
         id: a.id,
@@ -137,7 +139,7 @@ export function AdminAccountsPage() {
       })
       await invalidate()
     } catch (e) {
-      window.alert(tt(errKey(e)))
+      setStatusError(tt(errKey(e)))
     }
   }
 
@@ -152,6 +154,12 @@ export function AdminAccountsPage() {
           {t('admin.accountsAdd')}
         </Button>
       </div>
+
+      {statusError ? (
+        <div className="rounded-card border border-danger/30 bg-danger-soft px-3 py-2 text-[13px] text-danger">
+          {statusError}
+        </div>
+      ) : null}
 
       {accountsQuery.isLoading ? (
         <div className="flex justify-center py-24 text-secondary"><Spinner /></div>

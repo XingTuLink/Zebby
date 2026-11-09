@@ -29,6 +29,7 @@ export const enUS: TranslationDict = {
     retry: 'Retry',
     loading: 'Loading…',
     saving: 'Saving…',
+    processing: 'Processing…',
     saved: 'Saved',
     required: 'required',
     optional: 'optional',
@@ -125,7 +126,11 @@ export const enUS: TranslationDict = {
     usedBy: 'Used by seat {{id}}',
     expiresAt: 'Expires {{time}}',
     revoke: 'Revoke',
-    revokeConfirm: 'Revoking invalidates the link immediately; guests already inside are unaffected.',
+    revokeTitle: 'Revoke invite link',
+    revokeBody: 'Revoke this invite link?',
+    revokeImpact:
+      'The link stops working immediately for guests who have not joined yet; guests already inside are unaffected.',
+    revokeSubmit: 'Revoke',
     joinTitle: 'Join “{{room}}”',
     joinSubtitle: 'Pick a name for this table; you can speak once you take a seat',
     joinSubmit: 'Take a seat',
@@ -199,8 +204,11 @@ export const enUS: TranslationDict = {
     alwaysInject: 'Always inject',
     alwaysInjectHint:
       'Inject the full text on every turn. Use it for short skills that must always apply; turn it off to expand only when the topic matches.',
-    deleteConfirm:
-      'Archive skill “{{name}}”? Persona bindings are kept, but the skill stops being injected.',
+    archiveTitle: 'Archive skill',
+    archiveBody: 'Archive “{{name}}”.',
+    archiveImpact:
+      'The skill stops being injected into persona prompts, but persona bindings are kept. You can restore it from the archived list at any time.',
+    archiveSubmit: 'Archive',
     package: 'Skill package',
     packageWithScripts: 'With scripts',
     packageInfo: '{{files}} files · {{size}} KB',
@@ -211,8 +219,12 @@ export const enUS: TranslationDict = {
     archivedEmpty: 'No archived skills yet. Deleted skills will appear here.',
     restore: 'Restore',
     permanentDelete: 'Delete permanently',
-    permanentDeleteConfirm:
-      'Permanently delete skill “{{name}}”? Every persona binding will be removed and this cannot be undone.',
+    permanentTitle: 'Delete skill permanently',
+    permanentBody: 'Permanently delete skill “{{name}}”.',
+    permanentImpact:
+      'Every persona binding is removed, and the skill package files (including scripts) are deleted from disk.',
+    permanentIrreversible: 'This cannot be undone.',
+    permanentSubmit: 'Delete permanently',
   },
   mcp: {
     title: 'Tools',
@@ -225,8 +237,12 @@ export const enUS: TranslationDict = {
       'After connecting an MCP server and binding its tools to a persona, the persona can call them when needed and leave a call record in the conversation.',
     test: 'Test connection',
     refresh: 'Refresh tools',
-    deleteConfirm:
-      'Archive “{{name}}”? Personas bound to it will no longer be able to call its tools.',
+    deleteTitle: 'Delete external tool',
+    deleteBody: 'Permanently delete external tool “{{name}}”.',
+    deleteImpact:
+      'Personas can no longer call its tools, and persona bindings to its tools stop working. Reconnect the server to use it again.',
+    deleteIrreversible: 'This cannot be undone.',
+    deleteSubmit: 'Delete',
     secretsSaved: 'Saved secrets',
     toolCount: '{{count}} tools',
     probeOk: 'Connected, found {{count}} tools in {{ms}}ms',
@@ -427,8 +443,12 @@ export const enUS: TranslationDict = {
     configPersonaInviting: 'Seating',
     chainTyping: '{{name}} is typing',
     closeRoom: 'Wrap up',
-    closeConfirm:
-      'Wrap up this table? Ongoing responses will be aborted, and no new messages can be sent.',
+    closeTitle: 'Wrap up this table',
+    closeBody: 'Wrap up this table?',
+    closeImpact:
+      'Ongoing responses are aborted, and no new messages or persona mentions are accepted afterwards.',
+    closeKeep: 'Existing messages and workspace files are kept, and you can still come back to read them.',
+    closeSubmit: 'Wrap up',
     memberJoined: '{{name}} took a seat',
     memberLeft: '{{name}} left the table',
     speakingNow: 'Speaking:',
@@ -601,6 +621,7 @@ export const enUS: TranslationDict = {
     usageEstimated: '{{count}} entries are estimated',
     usageLoadFailed: 'Failed to load usage, try again later',
     exportMinutes: 'Export minutes',
+    exportFailed: 'Export failed. Please try again.',
     workspace: 'Table workspace',
     tasks: 'Scheduled tasks',
     workspaceTabDocs: 'Docs',
@@ -618,8 +639,12 @@ export const enUS: TranslationDict = {
     filesRename: 'Rename',
     filesEdit: 'Edit',
     filesDelete: 'Delete',
-    filesDeleteConfirm:
-      'Delete "{{name}}"? A folder is removed together with everything inside it.',
+    filesDeleteTitle: 'Delete file',
+    filesDeleteBody: 'Delete “{{name}}”.',
+    filesDeleteImpact:
+      'The file is permanently removed from the workspace disk; deleting a folder removes everything inside it.',
+    filesDeleteIrreversible: 'This cannot be undone.',
+    filesDeleteSubmit: 'Delete',
     filesDownload: 'Download',
     filesMore: 'More actions',
     filesEmpty: 'This folder is empty',
@@ -663,9 +688,14 @@ export const enUS: TranslationDict = {
     workspaceUnpin: 'Unpin',
     workspaceView: 'View original',
     workspaceDownload: 'Download',
+    workspaceDownloadFailed: 'Download failed. Please try again.',
     workspaceDelete: 'Delete',
-    workspaceDeleteConfirm:
-      'Delete "{{title}}"? It will no longer be used as persona background.',
+    workspaceDeleteTitle: 'Delete workspace document',
+    workspaceDeleteBody: 'Delete “{{title}}”.',
+    workspaceDeleteImpact:
+      'The document record and its original file are permanently removed from this table, and personas stop using it as background. Existing messages are unaffected.',
+    workspaceDeleteIrreversible: 'This cannot be undone.',
+    workspaceDeleteSubmit: 'Delete document',
     textAdd: 'Add text',
     textAddTitle: 'Add text to workspace',
     textTitlePlaceholder: 'Title (e.g. project background, key facts, discussion premise)',
@@ -1256,14 +1286,19 @@ export const enUS: TranslationDict = {
     tokensOut: 'Output tokens',
     estimated: 'estimated',
     ms: 'ms',
-    deleteConfirm:
-      'Archive configuration “{{name}}”? It disappears from the list and from model choices, and can be restored at any time.',
+    deleteTitle: 'Archive model configuration',
+    deleteBody: 'Archive “{{name}}”.',
+    deleteImpact:
+      'It disappears from model choices and default-model candidates. Configurations still bound to an active persona cannot be archived until you change that binding. You can restore it from the archived list later.',
+    deleteSubmit: 'Archive',
     archived: 'Archived',
     showArchived: 'Show archived',
     hideArchived: 'Hide archived',
     restore: 'Restore',
-    restoreConfirm:
-      'Restore configuration “{{name}}”? It becomes selectable again; you still need to set it as default separately.',
+    restoreTitle: 'Restore model configuration',
+    restoreBody: 'Restore “{{name}}”.',
+    restoreImpact: 'It becomes selectable again; set it as default separately if needed.',
+    restoreSubmit: 'Restore',
     defaultBadge: 'Default',
     setDefault: 'Make default',
     setDefaultHint:
@@ -1283,8 +1318,12 @@ export const enUS: TranslationDict = {
     namePlaceholder: 'e.g. local bge-m3',
     modelNamePlaceholder: 'bge-m3',
     enabled: 'Enable this configuration',
-    deleteConfirm:
-      'Delete embedding configuration “{{name}}”? Existing vectors are kept but no longer used.',
+    deleteTitle: 'Delete embedding configuration',
+    deleteBody: 'Permanently delete embedding configuration “{{name}}”.',
+    deleteImpact:
+      'Existing document vectors are kept but stop being used until you add and enable a configuration again; the configuration itself must be re-entered.',
+    deleteIrreversible: 'This cannot be undone.',
+    deleteSubmit: 'Delete configuration',
     note: 'Only one configuration per workspace can be active. Enabling or switching models rebuilds room vectors in the background; retrieval falls back to keywords meanwhile.',
   },
   personas: {
@@ -1323,8 +1362,11 @@ export const enUS: TranslationDict = {
     cardTags: 'Tags',
     cardTagsHint: 'Tags earned during deliberation will appear here',
     cardModel: 'Model',
-    deleteConfirm:
-      'Archive persona “{{name}}”? Its messages are kept, and the name can be reused.',
+    archiveTitle: 'Archive persona',
+    archiveBody: 'Archive persona “{{name}}”.',
+    archiveImpact:
+      'Existing messages, flowers and tags are kept. It disappears from the persona list and mention candidates; you can create a new persona with the same name later.',
+    archiveSubmit: 'Archive',
     archived: 'Archived',
     templates: 'Start from a template',
     templatesHint: 'Click to fill name and personality in one go — both stay editable',

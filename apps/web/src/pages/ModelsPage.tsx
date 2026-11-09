@@ -29,6 +29,7 @@ import {
   Badge,
   Button,
   Card,
+  ConfirmDialog,
   EmptyState,
   Field,
   Input,
@@ -165,6 +166,8 @@ export function ModelsPage() {
   const [creating, setCreating] = useState(false)
   const [probe, setProbe] = useState<Record<string, ModelProbeResult>>({})
   const [testingId, setTestingId] = useState<string | null>(null)
+  const [pending, setPending] = useState<{ model: ModelConfig; action: 'delete' | 'restore' } | null>(null)
+  const [pendingError, setPendingError] = useState<string | null>(null)
 
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ['models'] })
   const remove = useMutation({
@@ -181,20 +184,24 @@ export function ModelsPage() {
   })
 
   async function handleDelete(m: ModelConfig) {
-    if (!window.confirm(tt('models.deleteConfirm', { name: m.name }))) return
-    try {
-      await remove.mutateAsync(m.id)
-    } catch (e) {
-      window.alert(tt(errKeyOf(e)))
-    }
+    setPendingError(null)
+    setPending({ model: m, action: 'delete' })
   }
 
   async function handleRestore(m: ModelConfig) {
-    if (!window.confirm(tt('models.restoreConfirm', { name: m.name }))) return
+    setPendingError(null)
+    setPending({ model: m, action: 'restore' })
+  }
+
+  async function confirmModelAction() {
+    if (!pending) return
+    setPendingError(null)
     try {
-      await restore.mutateAsync(m.id)
+      if (pending.action === 'delete') await remove.mutateAsync(pending.model.id)
+      else await restore.mutateAsync(pending.model.id)
+      setPending(null)
     } catch (e) {
-      window.alert(tt(errKeyOf(e)))
+      setPendingError(tt(errKeyOf(e)))
     }
   }
 
@@ -388,6 +395,34 @@ export function ModelsPage() {
           }}
         />
       ) : null}
+
+      <ConfirmDialog
+        open={pending !== null}
+        tone="default"
+        title={t(pending?.action === 'restore' ? 'models.restoreTitle' : 'models.deleteTitle')}
+        description={
+          <>
+            <span>
+              {tt(pending?.action === 'restore' ? 'models.restoreBody' : 'models.deleteBody', {
+                name: pending?.model.name ?? '',
+              })}
+            </span>
+            <span className="text-secondary">
+              {t(pending?.action === 'restore' ? 'models.restoreImpact' : 'models.deleteImpact')}
+            </span>
+          </>
+        }
+        confirmLabel={t(
+          pending?.action === 'restore' ? 'models.restoreSubmit' : 'models.deleteSubmit',
+        )}
+        busy={remove.isPending || restore.isPending}
+        error={pendingError}
+        onConfirm={() => void confirmModelAction()}
+        onClose={() => {
+          setPending(null)
+          setPendingError(null)
+        }}
+      />
     </>
   )
 }
@@ -918,6 +953,8 @@ function EmbeddingSection() {
   const [editing, setEditing] = useState<EmbeddingConfig | null>(null)
   const [probe, setProbe] = useState<Record<string, EmbeddingProbeResult>>({})
   const [testingId, setTestingId] = useState<string | null>(null)
+  const [pending, setPending] = useState<EmbeddingConfig | null>(null)
+  const [pendingError, setPendingError] = useState<string | null>(null)
 
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ['embeddings'] })
   const remove = useMutation({ mutationFn: api.deleteEmbedding, onSuccess: invalidate })
@@ -927,11 +964,18 @@ function EmbeddingSection() {
   })
 
   async function handleDelete(item: EmbeddingConfig) {
-    if (!window.confirm(tt('embedding.deleteConfirm', { name: item.name }))) return
+    setPendingError(null)
+    setPending(item)
+  }
+
+  async function confirmDelete() {
+    if (!pending) return
+    setPendingError(null)
     try {
-      await remove.mutateAsync(item.id)
+      await remove.mutateAsync(pending.id)
+      setPending(null)
     } catch (e) {
-      window.alert(tt(errKeyOf(e)))
+      setPendingError(tt(errKeyOf(e)))
     }
   }
 
@@ -1068,6 +1112,26 @@ function EmbeddingSection() {
           }}
         />
       ) : null}
+
+      <ConfirmDialog
+        open={pending !== null}
+        title={t('embedding.deleteTitle')}
+        description={
+          <>
+            <span>{tt('embedding.deleteBody', { name: pending?.name ?? '' })}</span>
+            <span className="text-secondary">{t('embedding.deleteImpact')}</span>
+            <span className="font-medium text-danger">{t('embedding.deleteIrreversible')}</span>
+          </>
+        }
+        confirmLabel={t('embedding.deleteSubmit')}
+        busy={remove.isPending}
+        error={pendingError}
+        onConfirm={() => void confirmDelete()}
+        onClose={() => {
+          setPending(null)
+          setPendingError(null)
+        }}
+      />
     </section>
   )
 }

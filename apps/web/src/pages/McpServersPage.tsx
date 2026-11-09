@@ -19,6 +19,7 @@ import {
   Badge,
   Button,
   Card,
+  ConfirmDialog,
   EmptyState,
   Field,
   Input,
@@ -111,11 +112,13 @@ export function McpServersPage() {
   const [clearHeaders, setClearHeaders] = useState(false)
   const [probes, setProbes] = useState<Record<string, McpProbeResult>>({})
   const [busyId, setBusyId] = useState<string | null>(null)
+  const [pageError, setPageError] = useState<string | null>(null)
+  const [pending, setPending] = useState<McpServerDto | null>(null)
+  const [pendingError, setPendingError] = useState<string | null>(null)
 
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ['mcp-servers'] })
   const mutationOptions = {
     onSuccess: invalidate,
-    onError: (e: unknown) => window.alert(tt(errKeyOf(e))),
   }
   const createServer = useMutation({ mutationFn: api.createMcpServer, ...mutationOptions })
   const patchServer = useMutation({
@@ -211,12 +214,13 @@ export function McpServersPage() {
 
   async function handleTest(server: McpServerDto) {
     setBusyId(server.id)
+    setPageError(null)
     try {
       const result = await api.testMcpServer(server.id)
       setProbes((prev) => ({ ...prev, [server.id]: result }))
       await invalidate()
     } catch (e) {
-      window.alert(tt(errKeyOf(e)))
+      setPageError(tt(errKeyOf(e)))
     } finally {
       setBusyId(null)
     }
@@ -224,23 +228,31 @@ export function McpServersPage() {
 
   async function handleRefresh(server: McpServerDto) {
     setBusyId(server.id)
+    setPageError(null)
     try {
       await api.refreshMcpTools(server.id)
       await invalidate()
     } catch (e) {
-      window.alert(tt(errKeyOf(e)))
+      setPageError(tt(errKeyOf(e)))
     } finally {
       setBusyId(null)
     }
   }
 
   async function handleArchive(server: McpServerDto) {
-    if (!window.confirm(tt('mcp.deleteConfirm', { name: server.name }))) return
+    setPendingError(null)
+    setPending(server)
+  }
+
+  async function confirmArchive() {
+    if (!pending) return
+    setPendingError(null)
     try {
-      await archiveServer.mutateAsync(server.id)
+      await archiveServer.mutateAsync(pending.id)
       await invalidate()
+      setPending(null)
     } catch (e) {
-      window.alert(tt(errKeyOf(e)))
+      setPendingError(tt(errKeyOf(e)))
     }
   }
 
@@ -258,6 +270,12 @@ export function McpServersPage() {
           </Button>
         }
       />
+
+      {pageError ? (
+        <div className="mb-3 rounded-card border border-danger/30 bg-danger-soft px-3 py-2 text-[13px] text-danger">
+          {pageError}
+        </div>
+      ) : null}
 
       {serversQuery.isLoading ? (
         <div className="flex justify-center py-24 text-secondary">
@@ -527,6 +545,26 @@ export function McpServersPage() {
           {formError ? <div className="text-xs text-danger">{formError}</div> : null}
         </div>
       </Modal>
+
+      <ConfirmDialog
+        open={pending !== null}
+        title={t('mcp.deleteTitle')}
+        description={
+          <>
+            <span>{tt('mcp.deleteBody', { name: pending?.name ?? '' })}</span>
+            <span className="text-secondary">{t('mcp.deleteImpact')}</span>
+            <span className="font-medium text-danger">{t('mcp.deleteIrreversible')}</span>
+          </>
+        }
+        confirmLabel={t('mcp.deleteSubmit')}
+        busy={archiveServer.isPending}
+        error={pendingError}
+        onConfirm={() => void confirmArchive()}
+        onClose={() => {
+          setPending(null)
+          setPendingError(null)
+        }}
+      />
     </>
   )
 }

@@ -11,6 +11,7 @@ import { pickDefaultModel } from '../lib/model-default.js'
 import {
   Badge,
   Button,
+  ConfirmDialog,
   EmptyState,
   Field,
   Input,
@@ -45,6 +46,8 @@ export function PersonasPage() {
 
   const [editing, setEditing] = useState<Persona | null>(null)
   const [creating, setCreating] = useState(false)
+  const [pending, setPending] = useState<Persona | null>(null)
+  const [pendingError, setPendingError] = useState<string | null>(null)
 
   const invalidate = () => {
     void queryClient.invalidateQueries({ queryKey: ['personas'] })
@@ -55,12 +58,19 @@ export function PersonasPage() {
   const archive = useMutation({ mutationFn: api.archivePersona })
 
   async function handleArchive(p: Persona) {
-    if (!window.confirm(tt('personas.deleteConfirm', { name: p.name }))) return
+    setPendingError(null)
+    setPending(p)
+  }
+
+  async function confirmArchive() {
+    if (!pending) return
+    setPendingError(null)
     try {
-      await archive.mutateAsync(p.id)
+      await archive.mutateAsync(pending.id)
       await invalidate()
+      setPending(null)
     } catch (e) {
-      window.alert(tt(errKeyOf(e)))
+      setPendingError(tt(errKeyOf(e)))
     }
   }
 
@@ -169,6 +179,26 @@ export function PersonasPage() {
           }}
         />
       ) : null}
+
+      <ConfirmDialog
+        open={pending !== null}
+        tone="default"
+        title={t('personas.archiveTitle')}
+        description={
+          <>
+            <span>{tt('personas.archiveBody', { name: pending?.name ?? '' })}</span>
+            <span className="text-secondary">{t('personas.archiveImpact')}</span>
+          </>
+        }
+        confirmLabel={t('personas.archiveSubmit')}
+        busy={archive.isPending}
+        error={pendingError}
+        onConfirm={() => void confirmArchive()}
+        onClose={() => {
+          setPending(null)
+          setPendingError(null)
+        }}
+      />
     </>
   )
 }

@@ -28,7 +28,7 @@ import { hasPermission, useAuthStatus, AUTH_QUERY_KEY } from '../lib/auth.js'
 import { playNotificationSound, unlockNotificationSound } from '../lib/notify-sound.js'
 import type { HumanRefMeta } from '../components/QuoteCard.js'
 import { InviteLinksDialog } from '../components/InviteLinksDialog.js'
-import { Button, EmptyState, Modal, Select, Spinner } from '../components/ui.js'
+import { Button, ConfirmDialog, EmptyState, Modal, Select, Spinner } from '../components/ui.js'
 import { BoardPanel } from './room/BoardPanel.js'
 import { CommentDialog } from './room/CommentDialog.js'
 import { CommentPanel } from './room/CommentPanel.js'
@@ -168,6 +168,11 @@ export function RoomPage() {
   const [rightTab, setRightTab] = useState<RightTab | null>(null)
   const [objectionDrafts, setObjectionDrafts] = useState<Record<string, string>>({})
   const [error, setError] = useState<string | null>(null)
+  // 散桌与删除工作区文档的二次确认：同一时刻只会打开一个
+  const [closePending, setClosePending] = useState(false)
+  const [docPending, setDocPending] = useState<RoomDocDto | null>(null)
+  const [confirmBusy, setConfirmBusy] = useState(false)
+  const [confirmError, setConfirmError] = useState<string | null>(null)
   // 房间入口口令拦截态：提交中与上次失败的错误键
   const [passwordBusy, setPasswordBusy] = useState(false)
   const [passwordError, setPasswordError] = useState<string | null>(null)
@@ -868,14 +873,25 @@ export function RoomPage() {
     }
   }
 
-  async function handleClose() {
-    if (!roomId || !window.confirm(t('rooms.closeConfirm'))) return
+  function handleClose() {
+    if (!roomId) return
+    setConfirmError(null)
+    setClosePending(true)
+  }
+
+  async function confirmClose() {
+    if (!roomId || confirmBusy) return
+    setConfirmBusy(true)
+    setConfirmError(null)
     try {
       const detail = await api.closeRoom(roomId)
       setRoom(detail.room)
+      setClosePending(false)
       void queryClient.invalidateQueries({ queryKey: ['rooms'] })
     } catch (err) {
-      flashError(err instanceof ApiError ? err.messageKey : 'error.generic')
+      setConfirmError(t(err instanceof ApiError ? err.messageKey : 'error.generic'))
+    } finally {
+      setConfirmBusy(false)
     }
   }
 
@@ -1136,15 +1152,25 @@ export function RoomPage() {
     }
   }
 
-  async function deleteDoc(doc: RoomDocDto) {
+  function deleteDoc(doc: RoomDocDto) {
     if (!roomId) return
-    if (!window.confirm(t('rooms.workspaceDeleteConfirm', { title: doc.title }))) return
+    setConfirmError(null)
+    setDocPending(doc)
+  }
+
+  async function confirmDeleteDoc() {
+    if (!roomId || !docPending || confirmBusy) return
+    setConfirmBusy(true)
+    setConfirmError(null)
     try {
-      await api.deleteRoomDoc(roomId, doc.id)
+      await api.deleteRoomDoc(roomId, docPending.id)
       await queryClient.invalidateQueries({ queryKey: ['room-docs', roomId] })
       await queryClient.invalidateQueries({ queryKey: ['vector-index', roomId] })
+      setDocPending(null)
     } catch (err) {
-      flashError(err instanceof ApiError ? err.messageKey : 'error.generic')
+      setConfirmError(t(err instanceof ApiError ? err.messageKey : 'error.generic'))
+    } finally {
+      setConfirmBusy(false)
     }
   }
 
@@ -1781,6 +1807,7 @@ export function RoomPage() {
           onInvokePersona={(id) => void handleInvoke(id)}
           onAbort={() => void handleAbort()}
           onClose={() => void handleClose()}
+          onExportError={flashError}
         />
 
         {/* 工具执行中的常驻条：长任务不在视野里时也能知道分身还在干活 */}
@@ -2086,6 +2113,7 @@ export function RoomPage() {
                 onDelete={(doc) => void deleteDoc(doc)}
                 onView={(doc) => void viewDoc(doc)}
                 onClosePreview={() => setDocPreview(null)}
+                onError={flashError}
                 vectorIndex={vectorIndexQuery.data ?? null}
                 onRebuildIndex={
                   isHost ? () => void rebuildVectorIndex() : undefined
@@ -2399,6 +2427,53 @@ export function RoomPage() {
             : t('rooms.kickConfirmBody')}
         </p>
       </Modal>
+
+      {/* 散桌：可回看的收尾操作，不是删除 */}
+      <ConfirmDialog
+        open={closePending}
+        tone="default"
+        title={t('rooms.closeTitle')}
+        description={
+          <>
+            <span>{t('rooms.closeBody')}</span>
+            <span className="text-secondary">{t('rooms.closeImpact')}</span>
+            <span className="text-secondary">{t('rooms.closeKeep')}</span>
+          </>
+        }
+        confirmLabel={t('rooms.closeSubmit')}
+        busy={confirmBusy}
+        error={confirmError}
+        onConfirm={() => void confirmClose()}
+        onClose={() => {
+          if (!confirmBusy) {
+            setClosePending(false)
+            setConfirmError(null)
+          }
+        }}
+      />
+
+      {/* 删除工作区文档：记录与磁盘文件一并清理 */}
+      <ConfirmDialog
+        open={docPending !== null}
+        title={t('rooms.workspaceDeleteTitle')}
+        description={
+          <>
+            <span>{t('rooms.workspaceDeleteBody', { title: docPending?.title ?? '' })}</span>
+            <span className="text-secondary">{t('rooms.workspaceDeleteImpact')}</span>
+            <span className="font-medium text-danger">{t('rooms.workspaceDeleteIrreversible')}</span>
+          </>
+        }
+        confirmLabel={t('rooms.workspaceDeleteSubmit')}
+        busy={confirmBusy}
+        error={confirmError}
+        onConfirm={() => void confirmDeleteDoc()}
+        onClose={() => {
+          if (!confirmBusy) {
+            setDocPending(null)
+            setConfirmError(null)
+          }
+        }}
+      />
 
       {/* 被移出提示：服务端已收线，离开时同步刷新会话态 */}
       <Modal

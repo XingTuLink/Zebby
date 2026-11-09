@@ -35,6 +35,8 @@ export interface WorkspacePanelProps {
   onDelete: (doc: RoomDocDto) => void
   onView: (doc: RoomDocDto) => void
   onClosePreview: () => void
+  /** 下载等页面级错误交给房间统一提示 */
+  onError?: (key: string) => void
   /** 语义索引进度；未配置 embedding 时为 null */
   vectorIndex?: VectorIndexStatusDto | null
   onRebuildIndex?: () => void
@@ -80,6 +82,7 @@ export function WorkspacePanel({
   onDelete,
   onView,
   onClosePreview,
+  onError,
   vectorIndex,
   onRebuildIndex,
   rebuildingIndex,
@@ -268,7 +271,7 @@ export function WorkspacePanel({
                     await downloadUrl(api.roomDocDownloadUrl(doc.roomId, doc.id), roomDocFileName(doc))
                   } catch (err) {
                     console.error('[workspace] download failed', err)
-                    window.alert('下载失败，请稍后重试（详见控制台）')
+                    onError?.('rooms.workspaceDownloadFailed')
                   }
                 }}
                 className="inline-flex items-center justify-center rounded-button px-2 py-1 text-xs font-medium text-secondary transition-colors hover:bg-muted hover:text-content"

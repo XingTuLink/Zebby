@@ -72,15 +72,21 @@ export interface RoomHeaderProps {
   onOpenMembers: () => void
   /** 工作区未读/文档数角标 */
   workspaceBadge?: number
+  /** 导出失败等页面级错误交给房间统一提示 */
+  onExportError?: (key: string) => void
 }
 
-/** 导出纪要：桌面壳走原生「另存为」，浏览器走 <a download>；失败要出声，不能再静默 */
-async function triggerExport(url: string, filename?: string) {
+/** 导出纪要：桌面壳走原生「另存为」，浏览器走 <a download>；失败交给页面提示 */
+async function triggerExport(
+  url: string,
+  filename?: string,
+  onError?: (key: string) => void,
+) {
   try {
     await downloadUrl(url, filename)
   } catch (err) {
     console.error('[export] failed', err)
-    window.alert('导出失败，请稍后重试（详见控制台）')
+    onError?.('rooms.exportFailed')
   }
 }
 
@@ -110,6 +116,7 @@ export function RoomHeader({
   onOpenWorkspace,
   onOpenMembers,
   workspaceBadge,
+  onExportError,
 }: RoomHeaderProps) {
   const { t } = useTranslation()
 
@@ -179,6 +186,7 @@ export function RoomHeader({
             onSearch={onSearch}
             onManageInvite={onManageInvite}
             onManagePassword={onManagePassword}
+            onExportError={onExportError}
           />
           {streamingCount > 0 ? (
             <Button variant="danger" onClick={onAbort} className="shrink-0">
@@ -200,6 +208,7 @@ export function RoomHeader({
               onSearch={onSearch}
               onManageInvite={onManageInvite}
               onManagePassword={onManagePassword}
+              onExportError={onExportError}
             />
           ) : (
             <>
@@ -210,7 +219,7 @@ export function RoomHeader({
               {canExport ? (
                 <Button
                   variant="ghost"
-                  onClick={() => triggerExport(api.roomExportUrl(roomId, true), `${title || 'room'}-minutes.md`)}
+                  onClick={() => triggerExport(api.roomExportUrl(roomId, true), `${title || 'room'}-minutes.md`, onExportError)}
                   className="shrink-0"
                 >
                   <Download size={15} strokeWidth={1.5} />
@@ -263,6 +272,7 @@ function MoreMenu({
   onSearch,
   onManageInvite,
   onManagePassword,
+  onExportError,
 }: {
   roomId: string
   title: string
@@ -278,6 +288,7 @@ function MoreMenu({
   onSearch: () => void
   onManageInvite: () => void
   onManagePassword: () => void
+  onExportError?: (key: string) => void
 }) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
@@ -361,7 +372,11 @@ function MoreMenu({
               label={t('rooms.exportMinutes')}
               onClick={async () => {
                 setOpen(false)
-                await triggerExport(api.roomExportUrl(roomId, true), `${title || 'room'}-minutes.md`)
+                await triggerExport(
+                  api.roomExportUrl(roomId, true),
+                  `${title || 'room'}-minutes.md`,
+                  onExportError,
+                )
               }}
             />
           ) : null}
