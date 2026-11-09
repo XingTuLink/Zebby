@@ -288,6 +288,16 @@ describe('ContextBuilder 双轨', () => {
     expect(joined).toContain(conclusion)
   })
 
+  test('当前时间放在 system 末尾，稳定前缀不受影响', () => {
+    for (const mode of ['free', 'meeting'] as const) {
+      const { repos, room, persona } = setup(mode)
+      const context = buildPersonaContext(repos, room, persona, Date.now())
+      const system = contentText(context[0]!.content)
+      expect(system.startsWith('你叫')).toBe(true)
+      expect(system.trimEnd().split('\n\n').at(-1)).toMatch(/^当前时间：/)
+    }
+  })
+
   test('会议模式：看板入情境区块；钉住原文独立区块且不与窗口重复', () => {
     const { repos, room, persona, say } = setup('meeting')
     // 造 35 条把首条挤出 30 条窗口

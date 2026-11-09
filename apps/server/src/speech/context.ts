@@ -924,7 +924,6 @@ export function buildPersonaContext(
   if (room.mode !== 'meeting') {
     // 自由轨：开放群聊，话题不限，无议题时就自然闲聊
     const systemParts = [
-      `当前时间：${formatDateTime(triggerTs)}`,
       `你叫${persona.name}，正在一个多人在线群聊里和真人以及其他 AI 伙伴聊天。`,
       persona.personality ? `你的性格与表达风格：${persona.personality}` : '',
       skillsBlock ?? '',
@@ -985,6 +984,9 @@ export function buildPersonaContext(
       toolRecordsBlock,
       summaryPromptBlock,
       opts.toolResultsBlock ?? '',
+      // 时间放在末尾：身份、技能、工具目录等稳定前缀才可被上游缓存；
+      // 仍然每次调用都告诉模型现在几点，语义不丢。
+      `当前时间：${formatDateTime(triggerTs)}`,
     ]
       .filter(Boolean)
       .join('\n\n')
@@ -997,7 +999,6 @@ export function buildPersonaContext(
 
   // 会议轨：固定的技术方案评审场景，分区组装
   const systemParts = [
-    `当前时间：${formatDateTime(triggerTs)}`,
     `你叫${persona.name}，正在参与一场多人技术方案评审讨论。`,
     persona.personality ? `你的性格与表达风格：${persona.personality}` : '',
     skillsBlock ?? '',
@@ -1032,6 +1033,8 @@ export function buildPersonaContext(
     ...(functionPrompt ? ['# 你的会议职能\n' + functionPrompt] : []),
     ...(seatRole === 'facilitator' ? [FACILITATOR_BREVITY_DIRECTIVE] : []),
     signalsBlock,
+    // 时间放在稳定前缀之后，保证身份、技能与工具目录可被缓存
+    `当前时间：${formatDateTime(triggerTs)}`,
   ]
     .filter(Boolean)
     .join('\n\n')
@@ -1182,7 +1185,6 @@ function buildTaskContext(
   const requirements = buildTaskRequirements(task.outputSpec)
 
   const systemParts = [
-    `当前时间：${formatDateTime(triggerTs)}`,
     `你叫${persona.name}，正在执行房间里的一个定时任务。`,
     persona.personality ? `你的性格与表达风格：${persona.personality}` : '',
     skillsBlock ?? '',
@@ -1209,6 +1211,8 @@ function buildTaskContext(
       : opts.toolBudgetDecision
         ? TOOL_BUDGET_DECISION_DIRECTIVE
         : '',
+    // 时间放在末尾，稳定前缀仍可被上游缓存
+    `当前时间：${formatDateTime(triggerTs)}`,
   ]
   const system = systemParts.filter(Boolean).join('\n\n')
   const blocks: ChatMessage[] = [{ role: 'system', content: system }]
@@ -1230,7 +1234,6 @@ function buildReviewContext(
 ): ChatMessage[] {
   const requirements = buildTaskRequirements(task.outputSpec)
   const system = [
-    `当前时间：${formatDateTime(triggerTs)}`,
     `你叫${persona.name}，正在以审阅人身份检查房间定时任务「${task.name}」的产出。`,
     persona.personality ? `你的性格与表达风格：${persona.personality}` : '',
     task.description.trim() ? `执行说明：${task.description.trim()}` : '',
@@ -1241,6 +1244,7 @@ function buildReviewContext(
     '这是审阅环节，不是群聊：只输出一段审阅意见（产出是否可用、主要问题、具体修改建议）。' +
       '不要重写或代替执行人的正文，不要输出标题、引用块、工具动作块或静默标记。',
     ANTI_INJECTION,
+    `当前时间：${formatDateTime(triggerTs)}`,
   ]
     .filter(Boolean)
     .join('\n\n')
@@ -1258,7 +1262,6 @@ function buildSuggestReviewerContext(
   options: SuggestReviewerOptions,
 ): ChatMessage[] {
   const system = [
-    `当前时间：${formatDateTime(triggerTs)}`,
     `你叫${persona.name}，正在协助真人给房间定时任务「${task.name}」挑选审阅人。`,
     persona.personality ? `你的性格与表达风格：${persona.personality}` : '',
     task.description.trim() ? `任务说明：${task.description.trim()}` : '',
@@ -1267,6 +1270,7 @@ function buildSuggestReviewerContext(
     '这是一次建议，不是执行任务：不要产出任务正文，不要调用工具，也不要输出静默标记。',
     '只输出一行「名字：理由」，名字必须来自候选名单，理由不超过 40 字；都不合适时输出「无：理由」。',
     ANTI_INJECTION,
+    `当前时间：${formatDateTime(triggerTs)}`,
   ]
     .filter(Boolean)
     .join('\n\n')
@@ -1348,7 +1352,6 @@ function buildPlanContext(
 ): ChatMessage[] {
   const requirements = buildTaskRequirements(task.outputSpec)
   const system = [
-    `当前时间：${formatDateTime(triggerTs)}`,
     `你叫${persona.name}，正在为房间定时任务规划执行步骤。`,
     plan.revision > 0 ? PLAN_REVISION_PROMPT : PLANNER_PROMPT,
     `【任务目标】\n任务名称：${task.name}`,
@@ -1361,6 +1364,7 @@ function buildPlanContext(
     `【步骤数上限】${plan.maxSteps}`,
     '这是规划环节，不是执行：不要产出任务正文，不要调用工具，不要输出静默标记或动作块。',
     ANTI_INJECTION,
+    `当前时间：${formatDateTime(triggerTs)}`,
   ]
     .filter(Boolean)
     .join('\n\n')
