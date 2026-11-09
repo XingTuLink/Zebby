@@ -94,12 +94,23 @@ export function buildNativeTools(
 
   for (const def of BUILTIN_TOOLS) {
     if (definitions.length >= TOOL_CATALOG_MAX) break
-    if (opts.allowConfig === false && def.name.startsWith('config.')) continue
+    if (
+      opts.allowConfig === false &&
+      (def.name.startsWith('config.') || def.name.startsWith('log.'))
+    ) {
+      continue
+    }
     if (def.availability === 'shell' && !shellEnabled) continue
     if (def.availability === 'shell-disabled' && (shellEnabled || !shellAvailable)) continue
     if (def.availability === 'image' && !imageReady) continue
     if (def.availability === 'video' && !videoReady) continue
     if (def.availability === 'config' && opts.configAccess !== true) continue
+    if (
+      def.availability === 'diagnostics' &&
+      (settings.diagnostics?.enabled !== true || opts.configAccess !== true)
+    ) {
+      continue
+    }
     const name = claimName(`zebby_${asciiToken(def.name, 'tool')}`)
     definitions.push({
       name,

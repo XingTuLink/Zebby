@@ -201,6 +201,7 @@ export class ToolRunner implements ToolExecutor {
       roomSettings?.toolsEnabled !== false
     const shellEnabled = roomSettings?.shell?.enabled === true && process.env.ZEBBY_SHELL !== '0'
     const configAllowed = context?.configAccess === true
+    const diagnosticsEnabled = roomSettings?.diagnostics?.enabled === true
 
     return requests.map((request) => {
       const rawArguments = request.arguments ?? {}
@@ -211,7 +212,8 @@ export class ToolRunner implements ToolExecutor {
           builtinAllowed &&
           tool !== null &&
           (tool.availability !== 'shell' || shellEnabled) &&
-          (tool.availability !== 'config' || configAllowed)
+          (tool.availability !== 'config' || configAllowed) &&
+          (tool.availability !== 'diagnostics' || (diagnosticsEnabled && configAllowed))
         const record: ToolCallRecord = {
           callId: request.id ?? randomUUID(),
           serverId: 'builtin',

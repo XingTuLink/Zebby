@@ -57,6 +57,18 @@ export const roomShellSettingsSchema = z
 export type RoomShellSettings = z.infer<typeof roomShellSettingsSchema>
 
 /**
+ * 运行日志诊断的房间开关；缺省关闭。
+ * 开启后仍需持 admin.settings 权限的管理员触发，普通席位不能读取。
+ */
+export const roomDiagnosticsSettingsSchema = z
+  .object({
+    /** 是否允许管理员在本房使用 log.read / log.summary */
+    enabled: z.boolean().optional(),
+  })
+  .strict()
+export type RoomDiagnosticsSettings = z.infer<typeof roomDiagnosticsSettingsSchema>
+
+/**
  * 已下线的设置键：历史房间的 settingsJson 里仍可能带着它们。
  * 解析前丢弃，避免 strict 校验整袋失败把四处设置一起清空。
  */
@@ -112,6 +124,8 @@ export const roomSettingsSchema = z.preprocess(
     toolCallsPerRound: z.number().int().min(1).max(200).optional(),
     /** CLI 执行层开关与安全策略 */
     shell: roomShellSettingsSchema.optional(),
+    /** 运行日志诊断开关；缺省关闭，仅管理员可用 */
+    diagnostics: roomDiagnosticsSettingsSchema.optional(),
   }).strict(),
 )
 export type RoomSettings = z.infer<typeof roomSettingsSchema>

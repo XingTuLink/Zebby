@@ -137,13 +137,21 @@ export function buildToolsBlock(
   const imageReady = repos.modelConfigs.getDefault(room.workspaceId, 'image') !== null
   const videoReady = repos.modelConfigs.getDefault(room.workspaceId, 'video') !== null
   const defs = BUILTIN_TOOLS.filter((def) => {
-    // 定时任务等无人值守回合不提供配置工具，避免反复建无人确认的审批卡
-    if (opts.allowConfig === false && def.name.startsWith('config.')) return false
+    // 定时任务等无人值守回合不提供配置/诊断工具，避免反复建无人确认的审批卡
+    if (
+      opts.allowConfig === false &&
+      (def.name.startsWith('config.') || def.name.startsWith('log.'))
+    ) {
+      return false
+    }
     switch (def.availability) {
       case 'shell':
         return shellEnabled
       case 'config':
         return opts.configAccess === true
+      case 'diagnostics':
+        // 日志诊断只对管理员回合、且房间显式开启时列出
+        return settings.diagnostics?.enabled === true && opts.configAccess === true
       case 'image':
         return imageReady
       case 'video':

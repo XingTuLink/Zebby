@@ -154,6 +154,28 @@ export class MessageRepository {
       .reverse()
   }
 
+  /** 诊断用：按房间取指定类型、时间范围内的最近消息（倒序） */
+  listRecentByType(
+    roomId: string,
+    type: MessageRow['type'],
+    sinceMs: number,
+    limit: number,
+  ): MessageRow[] {
+    return this.db
+      .select()
+      .from(messages)
+      .where(
+        and(
+          eq(messages.roomId, roomId),
+          eq(messages.type, type),
+          sql`${messages.createdAt} >= ${sinceMs}`,
+        ),
+      )
+      .orderBy(sql`rowid DESC`)
+      .limit(limit)
+      .all()
+  }
+
   /** 游标翻页：返回 beforeId 之前（rowid 更小、更旧）的一页，正序 */
   listBefore(roomId: string, beforeId: string, limit: number): MessageRow[] {
     const cursor = this.db

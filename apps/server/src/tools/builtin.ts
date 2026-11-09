@@ -12,6 +12,7 @@ import { fsRead, fsWrite } from './fs/tools.js'
 import { configApply, configGet } from './config.js'
 import { toolDescribe, toolSearch } from './catalog.js'
 import { mediaGenerate } from './media.js'
+import { logRead, logSummary } from './logs.js'
 
 export { ARTIFACT_DIR, builtinError } from './common.js'
 export type { BuiltinToolContext, BuiltinToolResult } from './common.js'
@@ -32,9 +33,17 @@ export interface BuiltinToolDef {
   /**
    * always=始终列出；shell=房间开启 shell 后才列出；config=管理员发言触发时才列出；
    * image/video=工作区配置了对应能力的默认模型后才列出；
+   * diagnostics=房间开启诊断且为管理员回合才列出；
    * shell-disabled=房间未开启 shell 时才列出（用于主动请求开启）。
    */
-  availability?: 'always' | 'shell' | 'config' | 'image' | 'video' | 'shell-disabled'
+  availability?:
+    | 'always'
+    | 'shell'
+    | 'config'
+    | 'image'
+    | 'video'
+    | 'diagnostics'
+    | 'shell-disabled'
   inputSchema: {
     type: 'object'
     properties: Record<string, { type: string; description?: string }>
@@ -378,6 +387,43 @@ export const BUILTIN_TOOLS: readonly BuiltinToolDef[] = [
       },
     },
   },
+  {
+    name: 'log.read',
+    availability: 'diagnostics',
+    description:
+      '只读查看最近运行日志与失败记录（服务端已脱敏、按预算截断）：默认只看 WARN/ERROR，读取 INFO 需显式传 level=info；仅管理员可用，且房间需开启运行日志诊断',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        source: {
+          type: 'string',
+          description: 'server=服务端日志（缺省）、sidecar=桌面壳日志、task-runs=定时任务失败、tool-calls=工具调用失败',
+        },
+        level: { type: 'string', description: '最低级别：error、warn（缺省）、info（需显式指定）' },
+        sinceMinutes: { type: 'number', description: '回看分钟数，缺省 30，上限 1440' },
+        keyword: { type: 'string', description: '关键词过滤（不区分大小写，可选，最多 80 字）' },
+        limit: { type: 'number', description: '最多返回条数，缺省 50，上限 200' },
+      },
+    },
+  },
+  {
+    name: 'log.summary',
+    availability: 'diagnostics',
+    description:
+      '只读汇总最近日志的错误摘要：各级别计数、高频错误指纹与最近错误时间，不展开全文；参数与 log.read 相同；仅管理员可用',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        source: {
+          type: 'string',
+          description: 'server=服务端日志（缺省）、sidecar=桌面壳日志、task-runs=定时任务失败、tool-calls=工具调用失败',
+        },
+        level: { type: 'string', description: '最低级别：error、warn（缺省）、info（需显式指定）' },
+        sinceMinutes: { type: 'number', description: '回看分钟数，缺省 30，上限 1440' },
+        keyword: { type: 'string', description: '关键词过滤（不区分大小写，可选，最多 80 字）' },
+      },
+    },
+  },
 ]
 
 /** 模型写的 server 名是否指向内置工具（容忍 ASCII 别名与大小写） */
@@ -448,6 +494,8 @@ export class BuiltinTools {
     ) => void,
     /** 配置提案里附带的密钥需要加密落库；未注入时拒绝接收密钥 */
     private readonly cipher?: SecretCipher,
+    /** 运行日志目录（<dataDir>/logs）；未注入时日志诊断工具不可用 */
+    private readonly logsDir: string | null = null,
   ) {}
 
   /** 注入手动运行入口：避免构造顺序上先建工具、后建执行服务的循环依赖 */
@@ -575,6 +623,10 @@ export class BuiltinTools {
             return builtinError('未获授权：定时任务工具仅对管理员发言触发的回合开放')
           }
           return taskList(this.repos, context.room, args)
+        case 'log.read':
+          return await logRead(this.repos, this.logsDir, this.cipher, context, args)
+        case 'log.summary':
+          return await logSummary(this.repos, this.logsDir, this.cipher, context, args)
         default:
           return builtinError(`未知的内置工具 ${tool}`)
       }
