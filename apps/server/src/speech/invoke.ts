@@ -98,6 +98,10 @@ function shouldPlanChat(text: string): boolean {
   return CHAT_PLAN_CLUES.test(normalized)
 }
 
+/** 汇总轮：单条原帖注入上限与整块总上限 */
+const SUMMARY_POST_MAX = 4_000
+const SUMMARY_BLOCK_MAX = 20_000
+
 /** 步骤摘要：压成一行，够后续步骤定位产出即可 */
 function compactForSummary(text: string): string {
   return text.replace(/\s+/g, ' ').trim().slice(0, 160)
@@ -110,7 +114,7 @@ function toolRoundInjectBudget(config: ModelConfigRow): number {
 }
 
 /** AI 单条消息最多挂的引用条数 */
-const MAX_AI_REFS = 20
+const MAX_AI_REFS = 30
 
 /** 预算中止时补落的用量账（半截发言也已被计费） */
 type AbortBilling = Pick<MessagePatch, 'tokensIn' | 'tokensOut' | 'cost' | 'costEstimated'>
@@ -488,12 +492,26 @@ export class InvokeService {
     if (posts.length < 2) return
     // 只汇总实际取到的完成帖，避免引用不存在/未完成的 id
     const summaryIds = posts.map((m) => m.id)
-    const summaryBlock = posts
-      .map((m) => {
+    const summaryBlock = (() => {
+      const parts: string[] = []
+      let used = 0
+      for (const m of posts) {
         const name = (m.personaId ? this.repos.personas.get(m.personaId)?.name : null) ?? '分身'
-        return `【${name}】${payloadPlainText(m.payloadJson).slice(0, 2000)}`
-      })
-      .join('\n\n')
+        const raw = payloadPlainText(m.payloadJson)
+        const text =
+          raw.length > SUMMARY_POST_MAX
+            ? `${raw.slice(0, SUMMARY_POST_MAX)}……（原帖过长，已截断）`
+            : raw
+        const piece = `【${name}】${text}`
+        if (used + piece.length > SUMMARY_BLOCK_MAX && parts.length > 0) {
+          parts.push(`（另有 ${posts.length - parts.length} 条原帖未纳入汇总）`)
+          break
+        }
+        parts.push(piece)
+        used += piece.length
+      }
+      return parts.join('\n\n')
+    })()
 
     this.summaryRooms.add(fresh.id)
     const invokeId = randomUUID()
