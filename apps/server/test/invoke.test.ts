@@ -448,6 +448,43 @@ describe('发言主链路', () => {
     client.ws.close()
   })
 
+  test('AI 结构化引用超过上限：截断到 30 条并把省略条数写进 done 与落库载荷', async () => {
+    const replyOverrides = new Map<string, string>()
+    const h = await setup(mockFetch({ replyOverrides }))
+    const { personaId } = await makePersona(h.app, 'manyrefs', '引用狂人')
+    const roomId = await openRoom(h.app, [personaId], AUTO_CHAIN_OFF)
+
+    const client = watch(roomId, h.port)
+    await client.hello()
+    await waitEvent(client.events, (e) => e.event === 'snapshot')
+
+    const ids: string[] = []
+    for (let i = 1; i <= 32; i += 1) {
+      await postHuman(h.app, roomId, `第${i}条原文`)
+      ids.push(h.repos.messages.listLatest(roomId, 1)[0]!.id)
+    }
+
+    replyOverrides.set(
+      'manyrefs',
+      `都看过。\n\n\`\`\`zebby-refs\n${JSON.stringify(
+        ids.map((id) => ({ messageId: id, excerpt: '模型给的摘录' })),
+      )}\n\`\`\``,
+    )
+    await invoke(h.app, roomId, { target: 'personas', personaIds: [personaId] })
+    const done = await waitEvent(client.events, (e) => e.event === 'message.done')
+
+    expect(done.payload.refs).toHaveLength(30)
+    expect(done.payload.refsOmitted).toBe(2)
+    const ai = h.repos.messages
+      .listLatest(roomId, 5)
+      .find((m) => m.senderKind === 'persona')!
+    const payload = JSON.parse(ai.payloadJson)
+    expect(payload.type).toBe('quote')
+    expect(payload.refs).toHaveLength(30)
+    expect(payload.refsOmitted).toBe(2)
+    client.ws.close()
+  })
+
   test('AI 结构化引用：围栏短横 Unicode 变体仍解析；损坏 JSON 块剥离但不裸奔', async () => {
     const replyOverrides = new Map<string, string>()
     const h = await setup(mockFetch({ replyOverrides }))

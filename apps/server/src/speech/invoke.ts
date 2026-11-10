@@ -2295,7 +2295,7 @@ export class InvokeService {
     if (requests.length > 0) {
       finalizedText = cutToolFence(finalizedText).trimEnd()
     }
-    const { text: canonicalText, refs } = this.resolveRefs(room.id, finalizedText)
+    const { text: canonicalText, refs, refsOmitted } = this.resolveRefs(room.id, finalizedText)
     runState.finalText = canonicalText
     // 纯调度回合：主持人只发动作块、没有正文时不留空白气泡，
     // 载荷标记 facilitation，前端渲染为单行动作条
@@ -2325,6 +2325,7 @@ export class InvokeService {
             type: 'quote',
             text: canonicalText,
             refs,
+            ...(refsOmitted > 0 ? { refsOmitted } : {}),
             ...(reasoning.length > 0 ? { reasoning } : {}),
           })
         : facilitation
@@ -2383,6 +2384,7 @@ export class InvokeService {
         costEstimated,
         text: facilitation ? facilitationText : canonicalText,
         ...(refs.length > 0 ? { refs } : {}),
+        ...(refsOmitted > 0 ? { refsOmitted } : {}),
       })
     }
 
@@ -2775,12 +2777,17 @@ export class InvokeService {
   private resolveRefs(
     roomId: string,
     rawText: string,
-  ): { text: string; refs: Array<{ kind: 'human'; messageId: string; excerpt: string }> } {
+  ): {
+    text: string
+    refs: Array<{ kind: 'human'; messageId: string; excerpt: string }>
+    refsOmitted: number
+  } {
     const parsed = parseTrailingRefBlock(rawText)
-    if (!parsed) return { text: rawText, refs: [] }
+    if (!parsed) return { text: rawText, refs: [], refsOmitted: 0 }
 
     const seen = new Set<string>()
     const refs: Array<{ kind: 'human'; messageId: string; excerpt: string }> = []
+    let refsOmitted = 0
     for (const item of parsed.items) {
       if (seen.has(item.messageId)) continue
       seen.add(item.messageId)
@@ -2793,14 +2800,17 @@ export class InvokeService {
       ) {
         continue
       }
+      if (refs.length >= MAX_AI_REFS) {
+        refsOmitted += 1
+        continue
+      }
       refs.push({
         kind: 'human',
         messageId: source.id,
         excerpt: payloadExcerpt(source.payloadJson),
       })
-      if (refs.length >= MAX_AI_REFS) break
     }
-    return { text: parsed.text.trim(), refs }
+    return { text: parsed.text.trim(), refs, refsOmitted }
   }
 
   /**

@@ -127,6 +127,8 @@ const broadcastEventSchema = z.discriminatedUnion('event', [
         text: z.string().optional(),
         /** 终态引用；存在时消息落为 quote 类型 */
         refs: z.array(messageRefSchema).optional(),
+        /** 超过引用上限而未下发的条数；缺省表示没有截断 */
+        refsOmitted: z.number().int().nonnegative().optional(),
       })
       .strict(),
   ),

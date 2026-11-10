@@ -187,6 +187,8 @@ export const messagePayloadSchema = z.discriminatedUnion('type', [
       text: z.string(),
       reasoning: z.string().optional(),
       refs: z.array(messageRefSchema),
+      /** 超过引用上限而未展示的条数；旧数据缺省视为 0 */
+      refsOmitted: z.number().int().nonnegative().optional(),
       /** 带引用的消息同样可以携带媒体（例如「引用这条并补一段语音」） */
       attachments: z.array(mediaAttachmentSchema).max(MESSAGE_ATTACHMENTS_MAX).optional(),
     })
