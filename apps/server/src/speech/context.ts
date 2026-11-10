@@ -28,6 +28,7 @@ import {
   buildRetrievalQuery,
   isRetrievalWorthy,
   latestHumanMessage,
+  resolveContextWindowChars,
   resolveWorkspaceBudget,
   retrieveWorkspace,
   type SemanticQuery,
@@ -57,8 +58,11 @@ import {
   toSummaryVersionDto,
 } from '../serializers.js'
 
-/** 喂给模型的历史窗口条数（简版：固定窗口，不做摘要压缩） */
-const HISTORY_WINDOW = 30
+/** 历史窗口条数上限；实际注入还要受字符预算约束 */
+const HISTORY_WINDOW = 60
+/** 历史原文的字符预算：按模型窗口 40% 推导，夹在 8000–60000 字 */
+const HISTORY_CHARS_MIN = 8_000
+const HISTORY_CHARS_MAX = 60_000
 /** 钉住原文注入上限，与仓储层一致 */
 const PINNED_LIMIT = 20
 /** 旁观批注注入上限：旁注只作补充视角，不抢正文预算 */
@@ -377,7 +381,10 @@ function historyMessage(
   }
 
   // 组装多模态 content；模型不具备的模态在 multimodalUserContent 里被静默丢弃
-  const baseText = historyLine(repos, roomId, m, withId)
+  const droppedMedia = keepImages === 0
+  const baseText = droppedMedia
+    ? `${historyLine(repos, roomId, m, withId)}［图片/视频未附：超出上下文预算］`
+    : historyLine(repos, roomId, m, withId)
   const content = multimodalUserContent(
     repos,
     baseText,
@@ -404,6 +411,28 @@ function assignKeepImages(rows: MessageRow[]): number[] {
     }
   }
   return keepCounts
+}
+
+/** 历史原文的字符预算：按模型窗口推导，未知窗口时用缺省工作区预算兜底 */
+function historyCharBudget(repos: Repositories, persona: PersonaRow): number {
+  const windowChars = resolveContextWindowChars(repos.modelConfigs.get(persona.modelConfigId))
+  return Math.min(HISTORY_CHARS_MAX, Math.max(HISTORY_CHARS_MIN, Math.floor(windowChars * 0.4)))
+}
+
+/** 从旧到新整条丢弃直到落进字符预算；至少保留最新一条，避免窗口清空 */
+function trimHistoryRows(
+  rows: MessageRow[],
+  budget: number,
+): { rows: MessageRow[]; omitted: number } {
+  let used = 0
+  let start = rows.length
+  for (let i = rows.length - 1; i >= 0; i -= 1) {
+    const cost = payloadText(rows[i]!.payloadJson).length
+    if (used + cost > budget && start < rows.length) break
+    used += cost
+    start = i
+  }
+  return { rows: rows.slice(start), omitted: start }
 }
 
 /** 工具载荷 → 一行记账；不是工具消息或没有可读调用时返回空串 */
@@ -981,10 +1010,16 @@ export function buildPersonaContext(
           (m.senderKind === 'human' || m.senderKind === 'persona' || isSystemNotice(m)),
       )
       .filter((m) => isContentful(m, speakerNames))
-    const keepCounts = assignKeepImages(filteredHistory)
-    const window = filteredHistory.map((m, i) =>
+    const trimmedHistory = trimHistoryRows(filteredHistory, historyCharBudget(repos, persona))
+    const keepCounts = assignKeepImages(trimmedHistory.rows)
+    const window = trimmedHistory.rows.map((m, i) =>
       historyMessage(repos, room.id, m, persona, false, keepCounts[i] ?? 0, mediaCaps),
     )
+    if (trimmedHistory.omitted > 0) {
+      systemParts.push(
+        `（更早的 ${trimmedHistory.omitted} 条讨论因上下文预算未注入；需要时可让我复述或检索。）`,
+      )
+    }
     const system = [
       systemParts.filter(Boolean).join('\n'),
       signalsBlock,
@@ -1134,11 +1169,18 @@ export function buildPersonaContext(
         (m.senderKind === 'human' || m.senderKind === 'persona' || isSystemNotice(m)),
     )
     .filter((m) => isContentful(m, speakerNames))
-  const keepCounts = assignKeepImages(windowRows)
-  const window = windowRows.map((m, i) =>
+  const trimmedWindow = trimHistoryRows(windowRows, historyCharBudget(repos, persona))
+  const keepCounts = assignKeepImages(trimmedWindow.rows)
+  const window = trimmedWindow.rows.map((m, i) =>
     historyMessage(repos, room.id, m, persona, true, keepCounts[i] ?? 0, mediaCaps),
   )
 
+  if (trimmedWindow.omitted > 0) {
+    blocks.push({
+      role: 'system',
+      content: `（更早的 ${trimmedWindow.omitted} 条讨论因上下文预算未注入；需要时可让我复述或检索。）`,
+    })
+  }
   blocks.push({ role: 'system', content: '【最近讨论原文】（真人发言为逐字原话）' })
   blocks.push(...window)
   blocks.push(...nativeExchangeMessages(opts.nativeToolExchange))
@@ -1680,7 +1722,13 @@ function buildRestWorkspaceBlock(
     })
     onEvidence?.(row)
   }
-  return evidence.block
+  const retrieved = new Set(evidence.items.map((item) => item.docId))
+  const missing = docs.filter((doc) => !retrieved.has(doc.id)).length
+  const notice =
+    missing > 0
+      ? `\n（房间内另有 ${missing} 份资料本轮未注入；需要时请说明要看哪一份，我再读取。）`
+      : ''
+  return `${evidence.block}${notice}`
 }
 
 /**
@@ -1693,6 +1741,7 @@ function buildDirectWorkspaceBlock(
 ): string | null {
   const parts = [WORKSPACE_PREAMBLE]
   let used = WORKSPACE_PREAMBLE.length + 1
+  let included = 0
   let truncated = false
   for (const doc of docs) {
     const header = `— ${doc.title} —`
@@ -1706,10 +1755,16 @@ function buildDirectWorkspaceBlock(
     if (slice.length < body.length) truncated = true
     parts.push(header, slice)
     used += header.length + 1 + slice.length
+    included += 1
     if (truncated) break
   }
   if (parts.length === 1) return null
-  if (truncated) parts.push(`（工作区资料超出本轮注入预算 ${budget} 字，其余内容已省略）`)
+  if (truncated) {
+    const missing = docs.length - included
+    parts.push(
+      `（工作区资料超出本轮注入预算 ${budget} 字，其余内容已省略${missing > 0 ? `；另有 ${missing} 份资料未注入` : ''}）`,
+    )
+  }
   return parts.join('\n')
 }
 
