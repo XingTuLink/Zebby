@@ -31,6 +31,7 @@ import {
   type TaskPlanStepOptions,
 } from './context.js'
 import { PlanService } from '../domain/plan.js'
+import { resolveContextWindowChars } from '../domain/doc-retrieval.js'
 import {
   MeetingActionService,
   SEAT_ROLE_KEYWORDS,
@@ -47,7 +48,7 @@ import {
 } from './budget-guard.js'
 import type { DraftService } from './decision.js'
 import type { EmbeddingService } from '../domain/embedding.js'
-import { MAX_TOOL_ROUNDS, failureText, type ToolExecutor } from '../mcp/tool-runner.js'
+import { MAX_TOOL_ROUNDS, ROUND_INJECT_MAX, RESULT_INJECT_MAX, capResultTexts, failureText, type ToolExecutor } from '../mcp/tool-runner.js'
 import {
   TOOL_REQUESTS_PER_ROUND,
   extractToolRequests,
@@ -100,6 +101,12 @@ function shouldPlanChat(text: string): boolean {
 /** 步骤摘要：压成一行，够后续步骤定位产出即可 */
 function compactForSummary(text: string): string {
   return text.replace(/\s+/g, ' ').trim().slice(0, 160)
+}
+
+/** 单轮工具结果注入预算：窗口的 25%，夹在单条上限与单轮总上限之间 */
+function toolRoundInjectBudget(config: ModelConfigRow): number {
+  const windowChars = resolveContextWindowChars(config)
+  return Math.min(ROUND_INJECT_MAX, Math.max(RESULT_INJECT_MAX, Math.floor(windowChars * 0.25)))
 }
 
 /** AI 单条消息最多挂的引用条数 */
@@ -2137,9 +2144,21 @@ export class InvokeService {
     // JSON 不合规、超过单轮上限都会让请求静默失效。以前只剥块不留话，
     // 界面表现为"它说了要做，然后没有然后"
     // 汇总轮与审阅轮本来就不受理工具，这里不再补说明，避免把记录混进汇总正文
-    if (!hidden && !invokeOptions.summaryBlock && requests.length === 0) {
-      const note = describeUnexecutedToolBlocks(toolExtraction)
-      if (note) {
+    if (!hidden && !invokeOptions.summaryBlock) {
+      const notes: string[] = []
+      if (nativeResolution) {
+        // 原生路径超限调用以前直接丢弃：模型会以为全部执行了，下一轮基于错误前提继续
+        if (nativeResolution.dropped > 0) {
+          notes.push(
+            `（本轮有 ${nativeResolution.dropped} 个工具调用超过每轮上限 ${runState.maxToolCalls}，未执行；请拆成更少的调用或放到下一轮。）`,
+          )
+        }
+      } else if (requests.length === 0) {
+        const note = describeUnexecutedToolBlocks(toolExtraction)
+        if (note) notes.push(note)
+      }
+      if (notes.length > 0) {
+        const note = notes.join('\n\n')
         finalizedText =
           finalizedText.trim().length > 0 ? `${finalizedText}\n\n${note}` : note
       }
@@ -2421,12 +2440,14 @@ export class InvokeService {
     const sink = this.hub.sinkFor(room.id)
     const hidden = invokeOptions.quiet === true
     const round = runState.toolRound + 1
+    const roundInjectBudget = toolRoundInjectBudget(target.config)
     const toolContext = {
       room,
       personaId: target.persona.id,
       messageId: parentMessageId,
       turnId: runState.turnId,
       configAccess: invokeOptions.configAccess,
+      roundInjectBudget,
       delegate: (name: string, task: string) =>
         this.delegateTask(room, target.persona.id, name, task, runState.delegationDepth),
     }
@@ -2475,6 +2496,14 @@ export class InvokeService {
       (request, index) => request.id && result.records[index],
     )
     if (nativeExchangeReady) {
+      // 原生回填与文本围栏注入共用同一套截断口径，避免绕过注入上限
+      const nativeTexts = capResultTexts(
+        requests.map((_request, index) => {
+          const record = result.records[index]!
+          return record.status === 'ok' ? (record.resultText ?? '') : failureText(record)
+        }),
+        roundInjectBudget,
+      )
       runState.nativeExchange = {
         assistantMessageId,
         assistantText,
@@ -2485,14 +2514,11 @@ export class InvokeService {
           name: request.nativeName ?? request.tool,
           arguments: JSON.stringify(request.arguments),
         })),
-        results: requests.map((request, index) => {
-          const record = result.records[index]!
-          return {
-            callId: request.id!,
-            name: request.nativeName ?? request.tool,
-            text: record.status === 'ok' ? (record.resultText ?? '') : failureText(record),
-          }
-        }),
+        results: requests.map((request, index) => ({
+          callId: request.id!,
+          name: request.nativeName ?? request.tool,
+          text: nativeTexts[index]!,
+        })),
       }
     }
     if (controller.signal.aborted) return 'spoken'

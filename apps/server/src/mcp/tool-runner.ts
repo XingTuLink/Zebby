@@ -26,11 +26,11 @@ import type { ToolRequest } from './tool-block.js'
  */
 export const MAX_TOOL_ROUNDS = TOOL_ROUNDS_DEFAULT
 /** 注入下一轮上下文的单条结果上限 */
-const RESULT_INJECT_MAX = 6000
-/** 注入下一轮上下文的单轮总上限 */
-const ROUND_INJECT_MAX = 12_000
-/** 落库结果全文上限 */
-const RESULT_STORE_MAX = 8000
+export const RESULT_INJECT_MAX = 12_000
+/** 注入下一轮上下文的单轮总上限（大窗口模型可放宽到这个值） */
+export const ROUND_INJECT_MAX = 30_000
+/** 落库结果全文上限：必须不小于注入上限，原生回填直接使用这份文本 */
+const RESULT_STORE_MAX = 20_000
 /** 折叠态展示的结果摘要上限 */
 const SUMMARY_MAX = 200
 
@@ -70,6 +70,8 @@ export interface ToolRunContext {
   configAccess?: boolean
   /** 转派任务给本房间其他分身；由发言链路注入，未注入时 room.delegate 不可用 */
   delegate?: (target: string, task: string) => BuiltinToolResult
+  /** 本轮工具结果注入预算；缺省用单轮总上限，大窗口模型由调用方按窗口放大 */
+  roundInjectBudget?: number
 }
 
 /** 发言链路依赖的最小执行器接口（测试可注入替身） */
@@ -383,7 +385,7 @@ export class ToolRunner implements ToolExecutor {
           record.progressText = undefined
           record.durationMs = Date.now() - started
           collectArtifacts(result.artifacts)
-          record.resultText = neutralize(result.text).slice(0, RESULT_STORE_MAX)
+          record.resultText = capStoredResult(neutralize(result.text))
           record.resultSummary = summarize(record.resultText)
           if (signal.aborted) {
             record.status = 'aborted'
@@ -404,7 +406,7 @@ export class ToolRunner implements ToolExecutor {
           { signal },
         )
         record.durationMs = Date.now() - started
-        record.resultText = neutralize(result.text).slice(0, RESULT_STORE_MAX)
+        record.resultText = capStoredResult(neutralize(result.text))
         record.resultSummary = summarize(record.resultText)
         if (result.isError) {
           record.status = 'error'
@@ -440,14 +442,44 @@ export class ToolRunner implements ToolExecutor {
     onUpdate?.(snapshot())
     return {
       records,
-      injection: buildInjection(records),
+      injection: buildInjection(records, context?.roundInjectBudget),
       ...(artifacts.length > 0 ? { artifacts } : {}),
     }
   }
 }
 
+/** 结果被截断时给模型的可执行说明：指出续读方式，避免模型把「没看到」当成「不存在」 */
+export function truncationNote(cap: number): string {
+  return `…（结果过长，已截断：仅保留前 ${cap} 字；需要后续内容请用 fs.read 的 offset/limit 继续读取，或缩小查询范围。）`
+}
+
+/** 落库截断：用户与模型看到的是同一份文本，标记同时告知两端 */
+function capStoredResult(text: string): string {
+  if (text.length <= RESULT_STORE_MAX) return text
+  return `${text.slice(0, RESULT_STORE_MAX)}…（结果过长，仅保留前 ${RESULT_STORE_MAX} 字）`
+}
+
+/**
+ * 按单条与单轮预算裁剪一组工具结果，返回与输入等长的文本数组。
+ * 原生回填与文本围栏注入共用这一份口径，避免两套上限。
+ */
+export function capResultTexts(
+  texts: string[],
+  roundBudget: number = ROUND_INJECT_MAX,
+): string[] {
+  let used = 0
+  return texts.map((text) => {
+    const room = roundBudget - used
+    if (room <= 0) return '（本轮工具结果总量已达上限，本条结果未注入；需要时请单独重新调用该工具）'
+    const cap = Math.min(RESULT_INJECT_MAX, room)
+    const capped = text.length > cap ? `${text.slice(0, cap)}${truncationNote(cap)}` : text
+    used += capped.length
+    return capped
+  })
+}
+
 /** 组装注入块：成功结果给出全文（按上限截断），失败只给失败说明 */
-function buildInjection(records: ToolCallRecord[]): string | null {
+function buildInjection(records: ToolCallRecord[], roundBudget = ROUND_INJECT_MAX): string | null {
   const parts: string[] = []
   let used = 0
   for (const record of records) {
@@ -458,11 +490,11 @@ function buildInjection(records: ToolCallRecord[]): string | null {
     } else continue
     const header = `## ${parts.length + 1}. ${record.serverName} / ${record.toolName}`
     let chunk = `${header}\n${body}`
-    const room = ROUND_INJECT_MAX - used
+    const room = roundBudget - used
     if (room <= 0) break
     if (chunk.length > Math.min(RESULT_INJECT_MAX, room)) {
       const cap = Math.min(RESULT_INJECT_MAX, room)
-      chunk = `${chunk.slice(0, cap)}…（结果过长，已截断）`
+      chunk = `${chunk.slice(0, cap)}${truncationNote(cap)}`
     }
     parts.push(chunk)
     used += chunk.length

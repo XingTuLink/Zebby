@@ -590,6 +590,95 @@ describe('工具调用多轮链路', () => {
     expect((nativeCaptured[1] ?? '').match(/我查一下。/g) ?? []).toHaveLength(1)
   }, 10000)
 
+  test('原生调用超过每轮上限：未执行数量写进可见正文', async () => {
+    const nativeFetch = (): FetchLike => {
+      let calls = 0
+      return (_input, init) => {
+        calls += 1
+        const frames =
+          calls === 1
+            ? [
+                { choices: [{ index: 0, delta: { content: '我同时查两处。' } }] },
+                {
+                  choices: [
+                    {
+                      index: 0,
+                      delta: {
+                        tool_calls: [
+                          {
+                            index: 0,
+                            id: 'call_native_a',
+                            function: { name: 'mcp_1_search', arguments: '{"query":"a"}' },
+                          },
+                          {
+                            index: 1,
+                            id: 'call_native_b',
+                            function: { name: 'mcp_1_search', arguments: '{"query":"b"}' },
+                          },
+                        ],
+                      },
+                    },
+                  ],
+                },
+                { choices: [], usage: { prompt_tokens: 10, completion_tokens: 5 } },
+              ]
+            : [
+                { choices: [{ index: 0, delta: { content: '只查了一处。' } }] },
+                { choices: [], usage: { prompt_tokens: 10, completion_tokens: 5 } },
+              ]
+        const body =
+          frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join('') +
+          'data: [DONE]\n\n'
+        return Promise.resolve(
+          new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+        )
+      }
+    }
+
+    const h = await setup([], {}, 'free', nativeFetch())
+    const server = h.repos.mcpServers.create({
+      workspaceId: DEFAULT_WORKSPACE_ID,
+      name: '搜索服务器',
+      nameKey: '搜索服务器',
+      transport: 'stdio',
+      command: 'bun',
+      argsJson: '[]',
+    })
+    h.repos.mcpServers.replaceTools(server.id, [
+      {
+        name: 'search',
+        description: '联网搜索',
+        inputSchemaJson: JSON.stringify({
+          type: 'object',
+          properties: { query: { type: 'string' } },
+          required: ['query'],
+        }),
+      },
+    ])
+    h.repos.mcpServers.setBindings(h.personaId, [{ serverId: server.id, toolName: 'search' }])
+    const patch = await h.app.request(`/api/rooms/${h.roomId}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ settings: { toolCallsPerRound: 1 } }),
+    })
+    expect(patch.status).toBe(200)
+    await postHuman(h.app, h.roomId, h.personaId)
+
+    const timeline = await waitFor<TimelineMessage[]>(async () => {
+      const messages = await listMessages(h.app, h.roomId)
+      return messages.some((m) => m.type === 'tool' && m.status === 'done') &&
+        messages.some((m) => m.type === 'text' && m.senderKind === 'persona' && m.status === 'done') &&
+        messages.every((m) => m.status !== 'streaming')
+        ? messages
+        : null
+    })
+
+    const tool = timeline.find((m) => m.type === 'tool')!
+    expect(tool.payload.calls).toHaveLength(1)
+    const firstText = timeline.find((m) => m.type === 'text' && m.senderKind === 'persona')!
+    expect(firstText.payload.text).toContain('超过每轮上限 1')
+  }, 10000)
+
   test('端点拒绝 tools：自动去掉声明重试一次，文本围栏照常执行且后续轮次不再声明', async () => {
     const nativeCaptured: string[] = []
     const incompatibleFetch = (): FetchLike => {
