@@ -498,6 +498,7 @@ export const zhCN = {
       serverDisabled: 'MCP 服务器已停用，请到「外部工具」里启用该服务器',
       serverArchived: 'MCP 服务器已删除，请重新接入服务器并重新勾选工具',
       serverNotFound: '找不到这个 MCP 服务器，请核对服务器名称',
+      toolUnavailable: '该工具暂时不可用，请刷新工具清单后重试',
       toolMissing: '工具已不在服务器清单里，请到「外部工具」刷新工具后重新勾选',
       serverAmbiguous: '存在多台同名 MCP 服务器，无法确定调用哪一台',
       roomToolsOff: '房间已关闭工具能力，请在房间设置里打开工具开关',

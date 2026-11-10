@@ -309,6 +309,14 @@ export class McpClientManager {
     return next
   }
 
+  /** 连接池里持有连接、且当前可用（未归档、已启用）的服务器 id */
+  usableServerIds(): string[] {
+    return [...this.connections.keys()].filter((id) => {
+      const row = this.repos.mcpServers.get(id)
+      return row !== null && row.archivedAt === null && row.enabled
+    })
+  }
+
   /** 读取工具清单；force 表示绕过缓存重新握手 */
   async listTools(serverId: string): Promise<McpToolDescriptor[]> {
     const row = this.requireUsable(serverId)

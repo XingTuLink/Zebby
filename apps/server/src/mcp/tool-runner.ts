@@ -16,6 +16,7 @@ import {
   type BuiltinTools,
 } from '../tools/builtin.js'
 import { McpRuntimeError, type McpClientManager } from './client-manager.js'
+import { NATIVE_UNKNOWN_SERVER } from './native-tools.js'
 import { redactArguments } from './secrets.js'
 import type { ToolRequest } from './tool-block.js'
 
@@ -91,12 +92,19 @@ export interface ToolExecutor {
 }
 
 /**
- * 服务器名归一：去掉首尾空白与末尾成对的括注（版本号、备注）。
+ * 服务器名里的空白归一：连续空白、不换行空格、全角空格一律折成单个半角空格。
+ * 模型常把名字里的空格多打几个或打成全角，折叠后仍应命中同一台服务器。
+ */
+function foldServerSpaces(name: string): string {
+  return name.replace(/[\s\u00a0\u3000]+/gu, ' ').trim()
+}
+
+/**
+ * 服务器名归一：折叠空白并去掉末尾成对的括注（版本号、备注）。
  * 模型常把「z-search（0.3.1）」简写成「z-search」，归一后仍能命中同一台服务器。
  */
 function normalizeServerName(name: string): string {
-  return name
-    .trim()
+  return foldServerSpaces(name)
     .replace(/\s*[（(][^（）()]*[）)]\s*$/u, '')
     .trim()
     .toLowerCase()
@@ -120,12 +128,18 @@ const DENIED_TEXT: Record<ToolDeniedReason, string> = {
   serverDisabled: '该工具所在的 MCP 服务器已停用，请在「外部工具」里启用该服务器',
   serverArchived: '该工具所在的 MCP 服务器已删除，请重新接入服务器并重新勾选工具',
   serverNotFound: '找不到该工具所在的 MCP 服务器，请核对服务器名称',
+  toolUnavailable: '该工具暂时不可用，请稍后重试或刷新工具清单',
   toolMissing: '该工具已不在服务器的工具清单里，请到「外部工具」刷新工具后重新勾选',
   serverAmbiguous: '存在多台同名 MCP 服务器，无法确定调用哪一台',
   roomToolsOff: '该房间已关闭工具能力，请在房间设置里打开工具开关',
   shellOff: '该房间未开启脚本执行能力，请在房间设置里开启',
   configOff: '配置类工具只对管理员/主持人开放',
   diagnosticsOff: '房间未开启日志诊断，请在房间设置里打开诊断开关',
+}
+
+/** 拒绝即留痕：事后排查「为什么没有调用」时只看这一行 */
+function logToolDenied(reason: ToolDeniedReason, server: string, tool: string): void {
+  console.warn(`[mcp] 工具调用被拒绝 reason=${reason} server="${server}" tool="${tool}"`)
 }
 
 export function failureText(record: ToolCallRecord): string {
@@ -196,6 +210,25 @@ export class ToolRunner implements ToolExecutor {
     private readonly builtin: BuiltinTools | null = null,
   ) {}
 
+  /**
+   * 请求里的服务器是否正被连接池持有且可用：命中说明「服务器在跑，只是这一次取不到工具」，
+   * 与「没有这台服务器」区分开。连接池可缺省（测试替身），缺省按未命中处理。
+   */
+  private usableInPool(nameOrId: string): boolean {
+    const pool = this.mcp as Partial<Pick<McpClientManager, 'usableServerIds'>>
+    const ids = typeof pool.usableServerIds === 'function' ? pool.usableServerIds() : []
+    if (ids.length === 0) return false
+    const normalizedKey = normalizeServerName(nameOrId)
+    return ids.some((id) => {
+      if (id === nameOrId) return true
+      const row = this.repos.mcpServers.get(id)
+      if (!row) return false
+      return (
+        foldServerSpaces(row.name) === nameOrId || normalizeServerName(row.name) === normalizedKey
+      )
+    })
+  }
+
   /** 建立调用记录（默认 running）；未授权请求直接记 denied */
   prepare(
     persona: PersonaRow,
@@ -207,13 +240,26 @@ export class ToolRunner implements ToolExecutor {
       includeArchived: true,
     })
     const servers = allServers.filter((server) => server.archivedAt === null)
-    const byName = new Map(servers.map((server) => [server.name.trim(), server]))
-    // 已归档服务器的名字单独记一份：模型写到已删除的服务器时给出「重新接入」的指引
-    const archivedNames = new Set(
-      allServers
-        .filter((server) => server.archivedAt !== null)
-        .map((server) => server.name.trim()),
-    )
+    // id 与名字都能命中：调用方直接给 id 时不必再猜名字
+    const byId = new Map(allServers.map((server) => [server.id, server]))
+    const byName = new Map(servers.map((server) => [foldServerSpaces(server.name), server]))
+    // 归档/停用服务器的名字各留一份（精确写法与省略括注的写法都收）：
+    // 模型写到已删除或已停用的服务器时，拒绝原因要落到对应分类，而不是「找不到服务器」
+    const archivedNames = new Set<string>()
+    const disabledNames = new Set<string>()
+    const archivedNormalized = new Set<string>()
+    const disabledNormalized = new Set<string>()
+    for (const server of allServers) {
+      const exact = foldServerSpaces(server.name)
+      const normalized = normalizeServerName(server.name)
+      if (server.archivedAt !== null) {
+        archivedNames.add(exact)
+        archivedNormalized.add(normalized)
+      } else if (!server.enabled) {
+        disabledNames.add(exact)
+        disabledNormalized.add(normalized)
+      }
+    }
     // 归一名字只收录启用中的服务器：模型省略括注时不会误命中已停用的旧版本
     const byNormalizedName = new Map<string, McpServerRow[]>()
     for (const server of servers) {
@@ -271,6 +317,7 @@ export class ToolRunner implements ToolExecutor {
             deniedReason = 'diagnosticsOff'
           } else deniedReason = 'roomToolsOff'
         }
+        if (deniedReason) logToolDenied(deniedReason, request.server, request.tool)
         const record: ToolCallRecord = {
           callId: request.id ?? randomUUID(),
           serverId: 'builtin',
@@ -284,10 +331,13 @@ export class ToolRunner implements ToolExecutor {
         return { record, rawArguments, builtin: true }
       }
 
-      const exact = byName.get(request.server.trim())
+      const requestName = foldServerSpaces(request.server)
+      const normalizedKey = normalizeServerName(request.server)
+      // id 优先：id 全局唯一，命中即确定；名字按折叠空白后的完整名字匹配
+      const exact = byId.get(requestName) ?? byName.get(requestName)
       // 精确名命中已停用服务器时，若归一名字只对应一台启用服务器就回退到它，
       // 避免旧版本名字遮住同源的唯一启用服务器；同名启用服务器多于一台仍不猜。
-      const normalized = byNormalizedName.get(normalizeServerName(request.server)) ?? []
+      const normalized = byNormalizedName.get(normalizedKey) ?? []
       const server = exact?.enabled
         ? exact
         : normalized.length === 1
@@ -306,14 +356,23 @@ export class ToolRunner implements ToolExecutor {
       let deniedReason: ToolDeniedReason | undefined
       if (status === 'running' && !allowed) {
         if (!server) {
-          if (archivedNames.has(request.server.trim())) deniedReason = 'serverArchived'
+          // 内置工具的合成名字不是真实服务器：单独归类，不落到「找不到服务器」
+          if (requestName.toLowerCase() === NATIVE_UNKNOWN_SERVER) {
+            deniedReason = 'toolUnavailable'
+          } else if (archivedNames.has(requestName)) deniedReason = 'serverArchived'
+          else if (disabledNames.has(requestName)) deniedReason = 'serverDisabled'
           else if (normalized.length > 1) deniedReason = 'serverAmbiguous'
+          else if (archivedNormalized.has(normalizedKey)) deniedReason = 'serverArchived'
+          else if (disabledNormalized.has(normalizedKey)) deniedReason = 'serverDisabled'
+          // 连接池里还在跑的服务器：不是「没有这台服务器」，而是这次取不到工具
+          else if (this.usableInPool(requestName)) deniedReason = 'toolUnavailable'
           else deniedReason = 'serverNotFound'
         } else if (server.archivedAt !== null) deniedReason = 'serverArchived'
         else if (!server.enabled) deniedReason = 'serverDisabled'
         else if (!toolExists) deniedReason = 'toolMissing'
         else deniedReason = 'notBound'
       }
+      if (deniedReason) logToolDenied(deniedReason, request.server, request.tool)
       const record: ToolCallRecord = {
         callId: request.id ?? randomUUID(),
         serverId: server?.id ?? '',

@@ -8,7 +8,7 @@ import type { ToolRequest } from './tool-block.js'
 /** 原生工具描述在请求体里的长度上限：太长会持续挤占上下文 */
 const NATIVE_DESCRIPTION_MAX = 300
 /** 未命中映射的调用记到这个名字下，执行器按未绑定处理并给出可见失败说明 */
-const UNKNOWN_SERVER = 'native'
+export const NATIVE_UNKNOWN_SERVER = 'native'
 
 /** 原生函数名映射回宿主语义：server 为'内置工具'时表示内置工具 */
 export interface NativeToolTarget {
@@ -196,7 +196,7 @@ export function resolveNativeToolCalls(
     requests.push({
       id: call.id,
       nativeName: call.name,
-      server: target?.server ?? UNKNOWN_SERVER,
+      server: target?.server ?? NATIVE_UNKNOWN_SERVER,
       tool: target?.tool ?? call.name,
       arguments: parseCallArguments(call.arguments),
     })

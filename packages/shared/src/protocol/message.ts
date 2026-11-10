@@ -112,6 +112,8 @@ export const toolDeniedReasonSchema = z.enum([
   'serverArchived',
   /** 找不到模型写的服务器名 */
   'serverNotFound',
+  /** 服务器仍可用但工具这一次取不到：连接池里在跑、或模型用的是合成服务器名 */
+  'toolUnavailable',
   /** 工具已不在服务器的工具清单里 */
   'toolMissing',
   /** 归一后命中多台启用中的同名服务器，无法确定 */

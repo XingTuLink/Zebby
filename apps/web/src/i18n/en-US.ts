@@ -291,6 +291,7 @@ export const enUS: TranslationDict = {
       serverDisabled: 'The MCP server is disabled. Enable it under Tools.',
       serverArchived: 'The MCP server was deleted. Reconnect it and select its tools again.',
       serverNotFound: 'No MCP server matches this name. Check the server name.',
+      toolUnavailable: 'This tool is temporarily unavailable. Refresh tools and try again.',
       toolMissing: 'The tool is no longer in the server list. Refresh tools and select it again.',
       serverAmbiguous: 'Several MCP servers share this name, so the call is ambiguous.',
       roomToolsOff: 'This table has tools turned off. Turn tools on in table settings.',
