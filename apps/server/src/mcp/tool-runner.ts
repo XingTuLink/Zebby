@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import {
   ARTIFACT_REFS_MAX,
+  TOOL_ROUNDS_DEFAULT,
   type ArtifactRef,
   type ToolCallRecord,
   type ToolDeniedReason,
@@ -23,7 +24,7 @@ import type { ToolRequest } from './tool-block.js'
  * 这是软上限：用完后还会给模型一次「继续或收口」的判断机会，
  * 选择继续时最多再执行 1 轮，随后强制收口（上限 +1 有界，不会无限循环）。
  */
-export const MAX_TOOL_ROUNDS = 8
+export const MAX_TOOL_ROUNDS = TOOL_ROUNDS_DEFAULT
 /** 注入下一轮上下文的单条结果上限 */
 const RESULT_INJECT_MAX = 6000
 /** 注入下一轮上下文的单轮总上限 */

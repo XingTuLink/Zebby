@@ -21,7 +21,11 @@ import type {
   TaskProposalConfirm,
   TaskReviewerSuggestion,
 } from '@zebby/shared'
-import { XLSX_MIME } from '@zebby/shared'
+import {
+  TOOL_CALLS_PER_ROUND_DEFAULT,
+  TOOL_ROUNDS_DEFAULT,
+  XLSX_MIME,
+} from '@zebby/shared'
 import { api, ApiError } from '../lib/api.js'
 import { isTauriRuntime } from '../lib/tauri.js'
 import { hasPermission, useAuthStatus, AUTH_QUERY_KEY } from '../lib/auth.js'
@@ -2246,8 +2250,10 @@ export function RoomPage() {
                   onToggleAutoRetrieval={() => void handleAutoRetrievalChange()}
                   toolsEnabled={room.settings.toolsEnabled !== false}
                   onToggleTools={() => void handleToolsEnabledChange()}
-                  toolMaxRounds={room.settings.toolMaxRounds ?? 4}
-                  toolCallsPerRound={room.settings.toolCallsPerRound ?? 3}
+                  toolMaxRounds={room.settings.toolMaxRounds ?? TOOL_ROUNDS_DEFAULT}
+                  toolCallsPerRound={
+                    room.settings.toolCallsPerRound ?? TOOL_CALLS_PER_ROUND_DEFAULT
+                  }
                   onToolLimitChange={(patch) => void handleToolLimitChange(patch)}
                   diagnosticsEnabled={room.settings.diagnostics?.enabled === true}
                   onToggleDiagnostics={() => void handleDiagnosticsChange()}

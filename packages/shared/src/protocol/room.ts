@@ -8,6 +8,14 @@ export const ROOM_TITLE_MAX = 80
 export const ROOM_PASSWORD_MIN = 8
 export const ROOM_PASSWORD_MAX = 128
 
+/**
+ * 单条发言的常规工具轮数缺省值。
+ * 软上限：用完后模型还有一次「继续/收口」判断，选择继续时最多再执行 1 轮。
+ */
+export const TOOL_ROUNDS_DEFAULT = 20
+/** 每轮最多发起的工具调用数缺省值 */
+export const TOOL_CALLS_PER_ROUND_DEFAULT = 6
+
 /* --------------------------------- 席位 --------------------------------- */
 
 export const seatRoleSchema = z.enum(['facilitator', 'clerk', 'draftsperson'])
@@ -116,11 +124,11 @@ export const roomSettingsSchema = z.preprocess(
      */
     toolsEnabled: z.boolean().optional(),
     /**
-     * 单条发言的常规工具轮数（缺省 8，上限 200）。
+     * 单条发言的常规工具轮数（缺省 20，上限 200）。
      * 软上限：用完后模型还有一次「继续/收口」判断，选择继续时最多再执行 1 轮。
      */
     toolMaxRounds: z.number().int().min(1).max(200).optional(),
-    /** 每轮最多发起的工具调用数（缺省 4，上限 200） */
+    /** 每轮最多发起的工具调用数（缺省 6，上限 200） */
     toolCallsPerRound: z.number().int().min(1).max(200).optional(),
     /** CLI 执行层开关与安全策略 */
     shell: roomShellSettingsSchema.optional(),
