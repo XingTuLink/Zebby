@@ -43,7 +43,7 @@ export interface TaskExecutor {
 }
 
 /** 步骤产出注入后续步骤的上限：够用又不撑爆上下文 */
-const PLAN_STEP_OUTPUT_MAX = 1_200
+const PLAN_STEP_OUTPUT_MAX = 2_400
 /** 一次运行最多重规划次数：防止失败循环无限烧预算 */
 const MAX_PLAN_REPLANS = 1
 

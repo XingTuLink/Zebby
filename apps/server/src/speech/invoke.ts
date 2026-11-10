@@ -79,7 +79,7 @@ import { builtinError, type BuiltinToolResult } from '../tools/common.js'
 const PERSIST_INTERVAL_MS = 250
 
 /** 群聊计划：步骤产出注入后续步骤的上限 */
-const CHAT_PLAN_STEP_OUTPUT_MAX = 1_200
+const CHAT_PLAN_STEP_OUTPUT_MAX = 2_400
 /** 群聊计划：一次发言最多重规划次数，防止失败循环烧预算 */
 const MAX_CHAT_PLAN_REPLANS = 1
 
