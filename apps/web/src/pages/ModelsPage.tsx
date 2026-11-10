@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Archive,
@@ -32,11 +32,14 @@ import {
   ConfirmDialog,
   EmptyState,
   Field,
+  fieldErrorsFromApi,
+  focusFirstFieldError,
   Input,
   Modal,
   Select,
   Spinner,
   Toggle,
+  type FieldErrors,
 } from '../components/ui.js'
 import { TemplateEditor } from '../components/TemplateEditor.js'
 import { PageHeader } from '../App.js'
@@ -150,6 +153,43 @@ function suffixOf(url: string): string {
 
 function errKeyOf(e: unknown): string {
   return e instanceof ApiError ? e.messageKey : 'error.generic'
+}
+
+/** 服务端字段名 → 表单里能就近展示错误的字段 */
+const MODEL_SERVER_FIELDS: Record<string, string> = {
+  name: 'name',
+  modelName: 'modelName',
+  baseUrl: 'baseUrl',
+  apiKey: 'apiKey',
+  priceInputPerMtok: 'priceInput',
+  priceOutputPerMtok: 'priceOutput',
+  numCtx: 'numCtx',
+  contextBudget: 'contextBudget',
+  capability: 'template',
+}
+
+const EMBEDDING_SERVER_FIELDS: Record<string, string> = {
+  name: 'name',
+  modelName: 'modelName',
+  baseUrl: 'baseUrl',
+  apiKey: 'apiKey',
+}
+
+/** 接口地址是否可用：千问 WS 允许不带协议的域名，其余要求 http(s) */
+function baseUrlInvalid(raw: string, protocol: ModelConfig['protocol']): boolean {
+  const value = raw.trim()
+  if (!value || /\s/.test(value)) return true
+  if (protocol === 'dashscope_ws') return false
+  return !/^https?:\/\/[^/\s]+/i.test(value)
+}
+
+/** 留空视为未填写；填写时必须是不小于 min 的数字 */
+function optionalNumberInvalid(raw: string, integer: boolean, min: number): boolean {
+  const value = raw.trim()
+  if (!value) return false
+  const n = Number(value)
+  if (!Number.isFinite(n) || n < min) return true
+  return integer && !Number.isInteger(n)
 }
 
 export function ModelsPage() {
@@ -523,9 +563,67 @@ function ModelFormModal({
   )
   const [clearKey, setClearKey] = useState(false)
   const [errorKey, setErrorKey] = useState<string | null>(null)
+  const [fieldErrors, setFieldErrors] = useState<FieldErrors>({})
+  // 仅在提交校验或服务端校验失败时触发一次聚焦，避免用户改字段时焦点被抢走
+  const [errorFocus, setErrorFocus] = useState(0)
+  const bodyRef = useRef<HTMLDivElement>(null)
 
-  const set = <K extends keyof FormState>(key: K, value: FormState[K]) =>
+  const set = <K extends keyof FormState>(key: K, value: FormState[K]) => {
     setForm((f) => ({ ...f, [key]: value }))
+    setFieldErrors((prev) => {
+      const field = String(key)
+      if (!prev[field]) return prev
+      const next = { ...prev }
+      delete next[field]
+      return next
+    })
+  }
+
+  useEffect(() => {
+    if (errorFocus > 0) focusFirstFieldError(bodyRef.current)
+  }, [errorFocus])
+
+  /** 提交前逐字段校验：一次标出全部不合格字段 */
+  function validate(): FieldErrors {
+    const errors: FieldErrors = {}
+    if (!form.name.trim()) errors.name = tt('validation.required')
+    if (!form.modelName.trim()) errors.modelName = tt('validation.required')
+    if (!form.baseUrl.trim()) errors.baseUrl = tt('validation.required')
+    else if (baseUrlInvalid(form.baseUrl, form.protocol)) {
+      errors.baseUrl = tt('validation.invalidUrl')
+    }
+    if (optionalNumberInvalid(form.priceInput, false, 0)) {
+      errors.priceInput = tt('validation.invalidNonNegative')
+    }
+    if (optionalNumberInvalid(form.priceOutput, false, 0)) {
+      errors.priceOutput = tt('validation.invalidNonNegative')
+    }
+    if (form.kind === 'llm' && optionalNumberInvalid(form.numCtx, true, 1)) {
+      errors.numCtx = tt('validation.invalidNumber')
+    }
+    if (optionalNumberInvalid(form.contextBudget, true, 1)) {
+      errors.contextBudget = tt('validation.invalidNumber')
+    }
+    if (form.protocol === 'custom_http' && form.template.trim()) {
+      try {
+        JSON.parse(form.template)
+      } catch {
+        errors.template = tt('validation.invalidJson')
+      }
+    }
+    return errors
+  }
+
+  function submit() {
+    setErrorKey(null)
+    const errors = validate()
+    setFieldErrors(errors)
+    if (Object.keys(errors).length > 0) {
+      setErrorFocus((n) => n + 1)
+      return
+    }
+    save.mutate()
+  }
 
   const save = useMutation({
     mutationFn: async () => {
@@ -575,7 +673,19 @@ function ModelFormModal({
       }
     },
     onSuccess: onSaved,
-    onError: (e) => setErrorKey(errKeyOf(e)),
+    onError: (e) => {
+      const serverFields = { ...MODEL_SERVER_FIELDS }
+      // 模板字段只在 custom_http 时渲染，避免错误映射到看不见的控件
+      if (form.protocol !== 'custom_http') delete serverFields.capability
+      const mapped = fieldErrorsFromApi(
+        e instanceof ApiError ? e.detail : undefined,
+        serverFields,
+        tt('validation.invalidField'),
+      )
+      setFieldErrors(mapped.fields)
+      if (Object.keys(mapped.fields).length > 0) setErrorFocus((n) => n + 1)
+      setErrorKey(mapped.hasUnmapped ? errKeyOf(e) : null)
+    },
   })
 
   const [draftProbe, setDraftProbe] = useState<ModelProbeResult | null>(null)
@@ -609,6 +719,7 @@ function ModelFormModal({
       open
       title={title}
       onClose={onClose}
+      bodyRef={bodyRef}
       footer={
         <>
           <Button variant="secondary" onClick={() => void probeDraft()} disabled={draftProbing}>
@@ -618,7 +729,7 @@ function ModelFormModal({
           <Button variant="secondary" onClick={onClose}>
             {t('common.cancel')}
           </Button>
-          <Button onClick={() => save.mutate()} disabled={save.isPending}>
+          <Button onClick={submit} disabled={save.isPending}>
             {save.isPending ? <Spinner /> : null}
             {t('common.save')}
           </Button>
@@ -627,11 +738,12 @@ function ModelFormModal({
     >
       <div className="flex flex-col gap-4">
         {draftProbe ? <ProbeResult result={draftProbe} pending={draftProbing} /> : null}
-        <Field label={t('models.name')} required htmlFor="m-name">
+        <Field label={t('models.name')} required htmlFor="m-name" error={fieldErrors.name}>
           <Input
             id="m-name"
             value={form.name}
             maxLength={40}
+            invalid={Boolean(fieldErrors.name)}
             placeholder={t('models.namePlaceholder')}
             onChange={(e) => set('name', e.target.value)}
           />
@@ -737,15 +849,17 @@ function ModelFormModal({
         ) : null}
 
         {form.protocol === 'custom_http' ? (
-          <div className="flex flex-col gap-1.5">
-            <div className="text-[13px] font-medium text-content">{t('models.template')}</div>
-            <div className="text-xs text-tertiary">{t('models.templateHint')}</div>
+          <Field
+            label={t('models.template')}
+            hint={t('models.templateHint')}
+            error={fieldErrors.template}
+          >
             <TemplateEditor
               value={form.template}
               onChange={(v) => set('template', v)}
               kind={form.kind === 'tts' ? 'tts' : 'asr'}
             />
-          </div>
+          </Field>
         ) : null}
 
         <div className="grid grid-cols-2 gap-3">
@@ -763,10 +877,11 @@ function ModelFormModal({
               <option value="custom_http">{t('models.protocolCustomHttp')}</option>
             </Select>
           </Field>
-          <Field label={t('models.modelName')} required htmlFor="m-model">
+          <Field label={t('models.modelName')} required htmlFor="m-model" error={fieldErrors.modelName}>
             <Input
               id="m-model"
               value={form.modelName}
+              invalid={Boolean(fieldErrors.modelName)}
               placeholder={t('models.modelNamePlaceholder')}
               onChange={(e) => set('modelName', e.target.value)}
             />
@@ -778,12 +893,14 @@ function ModelFormModal({
           required
           htmlFor="m-url"
           hint={t('models.baseUrlSuffixHint')}
+          error={fieldErrors.baseUrl}
         >
           <div className="flex items-center gap-2">
             <Input
               id="m-url"
               value={form.baseUrl}
               dir="ltr"
+              invalid={Boolean(fieldErrors.baseUrl)}
               placeholder={t('models.baseUrlPlaceholder')}
               onChange={(e) => set('baseUrl', e.target.value)}
               className="flex-1"
@@ -810,6 +927,7 @@ function ModelFormModal({
         <Field
           label={t('models.apiKey')}
           htmlFor="m-key"
+          error={fieldErrors.apiKey}
           hint={
             editing
               ? t('models.apiKeySetHint')
@@ -824,6 +942,7 @@ function ModelFormModal({
             dir="ltr"
             value={clearKey ? '' : form.apiKey}
             disabled={clearKey}
+            invalid={Boolean(fieldErrors.apiKey)}
             autoComplete="new-password"
             onChange={(e) => set('apiKey', e.target.value)}
           />
@@ -842,7 +961,12 @@ function ModelFormModal({
         ) : null}
 
         <div className="grid grid-cols-2 gap-3">
-          <Field label={t('models.priceInput')} hint={t('models.priceHint')} htmlFor="m-pi">
+          <Field
+            label={t('models.priceInput')}
+            hint={t('models.priceHint')}
+            htmlFor="m-pi"
+            error={fieldErrors.priceInput}
+          >
             <Input
               id="m-pi"
               type="number"
@@ -851,10 +975,16 @@ function ModelFormModal({
               dir="ltr"
               value={form.priceInput}
               placeholder="0"
+              invalid={Boolean(fieldErrors.priceInput)}
               onChange={(e) => set('priceInput', e.target.value)}
             />
           </Field>
-          <Field label={t('models.priceOutput')} hint={t('models.priceHint')} htmlFor="m-po">
+          <Field
+            label={t('models.priceOutput')}
+            hint={t('models.priceHint')}
+            htmlFor="m-po"
+            error={fieldErrors.priceOutput}
+          >
             <Input
               id="m-po"
               type="number"
@@ -863,6 +993,7 @@ function ModelFormModal({
               dir="ltr"
               value={form.priceOutput}
               placeholder="0"
+              invalid={Boolean(fieldErrors.priceOutput)}
               onChange={(e) => set('priceOutput', e.target.value)}
             />
           </Field>
@@ -873,6 +1004,7 @@ function ModelFormModal({
             label={t('models.numCtx')}
             htmlFor="m-numctx"
             hint={t('models.numCtxHint')}
+            error={fieldErrors.numCtx}
           >
             <Input
               id="m-numctx"
@@ -881,6 +1013,7 @@ function ModelFormModal({
               step="1"
               dir="ltr"
               value={form.numCtx}
+              invalid={Boolean(fieldErrors.numCtx)}
               onChange={(e) => set('numCtx', e.target.value)}
             />
           </Field>
@@ -890,6 +1023,7 @@ function ModelFormModal({
           label={t('models.contextBudget')}
           htmlFor="m-budget"
           hint={t('models.contextBudgetHint')}
+          error={fieldErrors.contextBudget}
         >
           <Input
             id="m-budget"
@@ -899,6 +1033,7 @@ function ModelFormModal({
             dir="ltr"
             value={form.contextBudget}
             placeholder="16000"
+            invalid={Boolean(fieldErrors.contextBudget)}
             onChange={(e) => set('contextBudget', e.target.value)}
           />
         </Field>
@@ -1194,9 +1329,48 @@ function EmbeddingFormModal({
   )
   const [clearKey, setClearKey] = useState(false)
   const [errorKey, setErrorKey] = useState<string | null>(null)
+  const [fieldErrors, setFieldErrors] = useState<FieldErrors>({})
+  // 仅在提交校验或服务端校验失败时触发一次聚焦，避免用户改字段时焦点被抢走
+  const [errorFocus, setErrorFocus] = useState(0)
+  const bodyRef = useRef<HTMLDivElement>(null)
 
-  const set = <K extends keyof EmbeddingFormState>(key: K, value: EmbeddingFormState[K]) =>
+  const set = <K extends keyof EmbeddingFormState>(key: K, value: EmbeddingFormState[K]) => {
     setForm((f) => ({ ...f, [key]: value }))
+    setFieldErrors((prev) => {
+      const field = String(key)
+      if (!prev[field]) return prev
+      const next = { ...prev }
+      delete next[field]
+      return next
+    })
+  }
+
+  useEffect(() => {
+    if (errorFocus > 0) focusFirstFieldError(bodyRef.current)
+  }, [errorFocus])
+
+  /** 提交前逐字段校验：一次标出全部不合格字段 */
+  function validate(): FieldErrors {
+    const errors: FieldErrors = {}
+    if (!form.name.trim()) errors.name = tt('validation.required')
+    if (!form.modelName.trim()) errors.modelName = tt('validation.required')
+    if (!form.baseUrl.trim()) errors.baseUrl = tt('validation.required')
+    else if (!/^https?:\/\/[^/\s]+/i.test(form.baseUrl.trim())) {
+      errors.baseUrl = tt('validation.invalidUrl')
+    }
+    return errors
+  }
+
+  function submit() {
+    setErrorKey(null)
+    const errors = validate()
+    setFieldErrors(errors)
+    if (Object.keys(errors).length > 0) {
+      setErrorFocus((n) => n + 1)
+      return
+    }
+    save.mutate()
+  }
 
   const save = useMutation({
     mutationFn: async () => {
@@ -1222,7 +1396,16 @@ function EmbeddingFormModal({
       }
     },
     onSuccess: onSaved,
-    onError: (e) => setErrorKey(errKeyOf(e)),
+    onError: (e) => {
+      const mapped = fieldErrorsFromApi(
+        e instanceof ApiError ? e.detail : undefined,
+        EMBEDDING_SERVER_FIELDS,
+        tt('validation.invalidField'),
+      )
+      setFieldErrors(mapped.fields)
+      if (Object.keys(mapped.fields).length > 0) setErrorFocus((n) => n + 1)
+      setErrorKey(mapped.hasUnmapped ? errKeyOf(e) : null)
+    },
   })
 
   return (
@@ -1230,12 +1413,13 @@ function EmbeddingFormModal({
       open
       title={title}
       onClose={onClose}
+      bodyRef={bodyRef}
       footer={
         <>
           <Button variant="secondary" onClick={onClose}>
             {t('common.cancel')}
           </Button>
-          <Button onClick={() => save.mutate()} disabled={save.isPending}>
+          <Button onClick={submit} disabled={save.isPending}>
             {save.isPending ? <Spinner /> : null}
             {t('common.save')}
           </Button>
@@ -1243,11 +1427,12 @@ function EmbeddingFormModal({
       }
     >
       <div className="flex flex-col gap-4">
-        <Field label={t('models.name')} required htmlFor="e-name">
+        <Field label={t('models.name')} required htmlFor="e-name" error={fieldErrors.name}>
           <Input
             id="e-name"
             value={form.name}
             maxLength={40}
+            invalid={Boolean(fieldErrors.name)}
             placeholder={t('embedding.namePlaceholder')}
             onChange={(e) => set('name', e.target.value)}
           />
@@ -1264,21 +1449,28 @@ function EmbeddingFormModal({
               <option value="ollama">{t('models.protocolOllama')}</option>
             </Select>
           </Field>
-          <Field label={t('models.modelName')} required htmlFor="e-model">
+          <Field label={t('models.modelName')} required htmlFor="e-model" error={fieldErrors.modelName}>
             <Input
               id="e-model"
               value={form.modelName}
+              invalid={Boolean(fieldErrors.modelName)}
               placeholder={t('embedding.modelNamePlaceholder')}
               onChange={(e) => set('modelName', e.target.value)}
             />
           </Field>
         </div>
 
-        <Field label={t('models.baseUrl')} required htmlFor="e-url">
+        <Field
+          label={t('models.baseUrl')}
+          required
+          htmlFor="e-url"
+          error={fieldErrors.baseUrl}
+        >
           <Input
             id="e-url"
             value={form.baseUrl}
             dir="ltr"
+            invalid={Boolean(fieldErrors.baseUrl)}
             placeholder={t('models.baseUrlPlaceholder')}
             onChange={(e) => set('baseUrl', e.target.value)}
           />
@@ -1287,6 +1479,7 @@ function EmbeddingFormModal({
         <Field
           label={t('models.apiKey')}
           htmlFor="e-key"
+          error={fieldErrors.apiKey}
           hint={
             editing
               ? t('models.apiKeySetHint')
@@ -1301,6 +1494,7 @@ function EmbeddingFormModal({
             dir="ltr"
             value={clearKey ? '' : form.apiKey}
             disabled={clearKey}
+            invalid={Boolean(fieldErrors.apiKey)}
             autoComplete="new-password"
             onChange={(e) => set('apiKey', e.target.value)}
           />

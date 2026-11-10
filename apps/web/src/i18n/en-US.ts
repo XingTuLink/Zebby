@@ -265,6 +265,7 @@ export const enUS: TranslationDict = {
       cwd: 'Working directory',
       url: 'Endpoint URL',
       urlRequired: 'Endpoint URL is required',
+      urlInvalid: 'The endpoint URL must start with http:// or https://',
       env: 'Environment variables',
       headers: 'Headers',
       pairsHint: 'One KEY=VALUE per line; only key names are shown after saving',
@@ -1113,6 +1114,14 @@ export const enUS: TranslationDict = {
     hint: 'This page hit an error. It has been written to local logs. You can retry or reload the page.',
     retry: 'Retry',
   },
+  validation: {
+    required: 'This field is required',
+    invalidUrl: 'Enter a valid http(s) URL',
+    invalidNonNegative: 'Enter a number no less than 0',
+    invalidNumber: 'Enter a whole number greater than 0',
+    invalidJson: 'Invalid JSON. Check it and try again.',
+    invalidField: 'This field is invalid. Check it and try again.',
+  },
   errors: {
     'room.speak': 'Read aloud',
     'room.stopSpeaking': 'Stop',
@@ -1364,6 +1373,7 @@ export const enUS: TranslationDict = {
     modelRequired: 'Choose a model configuration',
     name: 'Persona name',
     namePlaceholder: 'e.g. Diandian',
+    nameRequired: 'Enter a persona name',
     defaultRole: 'Default meeting role',
     defaultRoleHint:
       'This role is applied automatically when entering a meeting room; only one active persona can hold each role',

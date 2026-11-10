@@ -19,11 +19,14 @@ import {
   ConfirmDialog,
   EmptyState,
   Field,
+  fieldErrorsFromApi,
+  focusFirstFieldError,
   Input,
   Modal,
   Select,
   Spinner,
   TextArea,
+  type FieldErrors,
 } from '../components/ui.js'
 import { PageHeader } from '../App.js'
 import { PersonaSignals } from '../components/PersonaSignals.js'
@@ -37,6 +40,12 @@ const SEAT_ROLE_LABEL: Record<SeatRole, string> = {
   facilitator: 'rooms.seatFacilitator',
   clerk: 'rooms.seatClerk',
   draftsperson: 'rooms.seatDraftsperson',
+}
+
+/** 服务端字段名 → 表单里能就近展示错误的字段 */
+const PERSONA_SERVER_FIELDS: Record<string, string> = {
+  modelConfigId: 'modelConfigId',
+  name: 'name',
 }
 
 export function PersonasPage() {
@@ -258,6 +267,10 @@ function PersonaFormModal({
     voiceId: persona?.voiceId ?? null,
   })
   const [errorKey, setErrorKey] = useState<string | null>(null)
+  const [fieldErrors, setFieldErrors] = useState<FieldErrors>({})
+  // 仅在提交校验或服务端校验失败时触发一次聚焦，避免用户改字段时焦点被抢走
+  const [errorFocus, setErrorFocus] = useState(0)
+  const bodyRef = useRef<HTMLDivElement>(null)
   // 分身只能绑定对话模型：生图/语音等配置不参与候选
   const chatModels = useMemo(
     () => (modelsQuery.data ?? []).filter((m) => m.kind === 'llm'),
@@ -314,16 +327,44 @@ function PersonaFormModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chatModels])
 
-  const set = <K extends keyof PersonaForm>(key: K, value: PersonaForm[K]) =>
+  const set = <K extends keyof PersonaForm>(key: K, value: PersonaForm[K]) => {
     setForm((f) => ({ ...f, [key]: value }))
+    // 用户改动后即清掉该字段的旧错误，避免提示停留在已修正的字段上
+    setFieldErrors((prev) => {
+      const field = String(key)
+      if (!prev[field]) return prev
+      const next = { ...prev }
+      delete next[field]
+      return next
+    })
+  }
+
+  useEffect(() => {
+    if (errorFocus > 0) focusFirstFieldError(bodyRef.current)
+  }, [errorFocus])
+
+  /** 提交前逐字段校验：一次标出全部不合格字段 */
+  function validate(): FieldErrors {
+    const errors: FieldErrors = {}
+    if (!form.modelConfigId) errors.modelConfigId = tt('personas.modelRequired')
+    if (!form.name.trim()) errors.name = tt('personas.nameRequired')
+    return errors
+  }
+
+  function submit() {
+    setErrorKey(null)
+    const errors = validate()
+    setFieldErrors(errors)
+    if (Object.keys(errors).length > 0) {
+      setErrorFocus((n) => n + 1)
+      return
+    }
+    save.mutate()
+  }
 
   const save = useMutation({
-    mutationFn: async (): Promise<'saved' | 'rejected' | undefined> => {
+    mutationFn: async (): Promise<'saved' | 'rejected'> => {
       setBindWarning([])
-      if (!form.modelConfigId) {
-        setErrorKey('personas.modelRequired')
-        return
-      }
       if (persona) {
         await api.patchPersona(persona.id, {
           modelConfigId: form.modelConfigId,
@@ -354,9 +395,18 @@ function PersonaFormModal({
     },
     // 有未保存的绑定就留在弹窗里，让提示可见
     onSuccess: (status) => {
-      if (form.modelConfigId && status !== 'rejected') onSaved()
+      if (status !== 'rejected') onSaved()
     },
-    onError: (e) => setErrorKey(errKeyOf(e)),
+    onError: (e) => {
+      const mapped = fieldErrorsFromApi(
+        e instanceof ApiError ? e.detail : undefined,
+        PERSONA_SERVER_FIELDS,
+        tt('validation.invalidField'),
+      )
+      setFieldErrors(mapped.fields)
+      if (Object.keys(mapped.fields).length > 0) setErrorFocus((n) => n + 1)
+      setErrorKey(mapped.hasUnmapped ? errKeyOf(e) : null)
+    },
   })
 
   const [refining, setRefining] = useState(false)
@@ -421,12 +471,13 @@ function PersonaFormModal({
       wide
       title={title}
       onClose={onClose}
+      bodyRef={bodyRef}
       footer={
         <>
           <Button variant="secondary" onClick={onClose}>
             {t('common.cancel')}
           </Button>
-          <Button onClick={() => save.mutate()} disabled={save.isPending}>
+          <Button onClick={submit} disabled={save.isPending}>
             {save.isPending ? <Spinner /> : null}
             {t('common.save')}
           </Button>
@@ -456,10 +507,16 @@ function PersonaFormModal({
             </div>
           ) : null}
 
-          <Field label={t('personas.model')} required htmlFor="p-model">
+          <Field
+            label={t('personas.model')}
+            required
+            htmlFor="p-model"
+            error={fieldErrors.modelConfigId}
+          >
             <Select
               id="p-model"
               value={form.modelConfigId}
+              invalid={Boolean(fieldErrors.modelConfigId)}
               onChange={(e) => set('modelConfigId', e.target.value)}
             >
               <option value="" disabled>
@@ -473,11 +530,12 @@ function PersonaFormModal({
             </Select>
           </Field>
 
-          <Field label={t('personas.name')} required htmlFor="p-name">
+          <Field label={t('personas.name')} required htmlFor="p-name" error={fieldErrors.name}>
             <Input
               id="p-name"
               value={form.name}
               maxLength={40}
+              invalid={Boolean(fieldErrors.name)}
               placeholder={t('personas.namePlaceholder')}
               onChange={(e) => set('name', e.target.value)}
             />

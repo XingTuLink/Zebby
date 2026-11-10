@@ -18,16 +18,26 @@ import {
   ConfirmDialog,
   EmptyState,
   Field,
+  fieldErrorsFromApi,
+  focusFirstFieldError,
   Input,
   Modal,
   Spinner,
   TextArea,
   Toggle,
+  type FieldErrors,
 } from '../components/ui.js'
 import { PageHeader } from '../App.js'
 
 function errKeyOf(e: unknown): string {
   return e instanceof ApiError ? e.messageKey : 'error.generic'
+}
+
+/** 服务端字段名 → 表单里能就近展示错误的字段 */
+const SKILL_SERVER_FIELDS: Record<string, string> = {
+  name: 'name',
+  description: 'description',
+  body: 'body',
 }
 
 /** 依赖输入按行或逗号分隔，去空去重并截断到上限 */
@@ -454,6 +464,10 @@ function SkillFormModal({
   const [alwaysInject, setAlwaysInject] = useState(skill?.alwaysInject ?? false)
   const [requiresText, setRequiresText] = useState((skill?.requires ?? []).join('\n'))
   const [errorKey, setErrorKey] = useState<string | null>(null)
+  const [fieldErrors, setFieldErrors] = useState<FieldErrors>({})
+  // 仅在提交校验或服务端校验失败时触发一次聚焦，避免用户改字段时焦点被抢走
+  const [errorFocus, setErrorFocus] = useState(0)
+  const bodyRef = useRef<HTMLDivElement>(null)
   const [pickerOpen, setPickerOpen] = useState(false)
   const serversQuery = useQuery({
     queryKey: ['mcp-servers'],
@@ -477,12 +491,39 @@ function SkillFormModal({
     setRequiresText([...current, value].join('\n'))
   }
 
+  useEffect(() => {
+    if (errorFocus > 0) focusFirstFieldError(bodyRef.current)
+  }, [errorFocus])
+
+  const clearError = (key: string) =>
+    setFieldErrors((prev) => {
+      if (!prev[key]) return prev
+      const next = { ...prev }
+      delete next[key]
+      return next
+    })
+
+  /** 提交前逐字段校验：一次标出全部不合格字段 */
+  function validate(): FieldErrors {
+    const errors: FieldErrors = {}
+    if (!name.trim()) errors.name = tt('validation.required')
+    if (!body.trim()) errors.body = tt('validation.required')
+    return errors
+  }
+
+  function submit() {
+    setErrorKey(null)
+    const errors = validate()
+    setFieldErrors(errors)
+    if (Object.keys(errors).length > 0) {
+      setErrorFocus((n) => n + 1)
+      return
+    }
+    save.mutate()
+  }
+
   const save = useMutation({
     mutationFn: async () => {
-      if (!name.trim() || !body.trim()) {
-        setErrorKey('error.badRequest')
-        return
-      }
       const requires = parseRequiresInput(requiresText)
       if (skill) {
         await api.patchSkill(skill.id, {
@@ -498,7 +539,16 @@ function SkillFormModal({
       }
     },
     onSuccess: onSaved,
-    onError: (e) => setErrorKey(errKeyOf(e)),
+    onError: (e) => {
+      const mapped = fieldErrorsFromApi(
+        e instanceof ApiError ? e.detail : undefined,
+        SKILL_SERVER_FIELDS,
+        tt('validation.invalidField'),
+      )
+      setFieldErrors(mapped.fields)
+      if (Object.keys(mapped.fields).length > 0) setErrorFocus((n) => n + 1)
+      setErrorKey(mapped.hasUnmapped ? errKeyOf(e) : null)
+    },
   })
 
   return (
@@ -507,12 +557,13 @@ function SkillFormModal({
       wide
       title={title}
       onClose={onClose}
+      bodyRef={bodyRef}
       footer={
         <>
           <Button variant="secondary" onClick={onClose}>
             {t('common.cancel')}
           </Button>
-          <Button onClick={() => save.mutate()} disabled={save.isPending}>
+          <Button onClick={submit} disabled={save.isPending}>
             {save.isPending ? <Spinner /> : null}
             {t('common.save')}
           </Button>
@@ -520,23 +571,36 @@ function SkillFormModal({
       }
     >
       <div className="flex flex-col gap-4">
-        <Field label={t('skills.name')} required htmlFor="s-name">
+        <Field label={t('skills.name')} required htmlFor="s-name" error={fieldErrors.name}>
           <Input
             id="s-name"
             value={name}
             maxLength={SKILL_NAME_MAX}
+            invalid={Boolean(fieldErrors.name)}
             placeholder={t('skills.namePlaceholder')}
-            onChange={(e) => setName(e.target.value)}
+            onChange={(e) => {
+              setName(e.target.value)
+              clearError('name')
+            }}
           />
         </Field>
 
-        <Field label={t('skills.description')} htmlFor="s-desc" hint={t('skills.descriptionHint')}>
+        <Field
+          label={t('skills.description')}
+          htmlFor="s-desc"
+          hint={t('skills.descriptionHint')}
+          error={fieldErrors.description}
+        >
           <Input
             id="s-desc"
             value={description}
             maxLength={SKILL_DESCRIPTION_MAX}
+            invalid={Boolean(fieldErrors.description)}
             placeholder={t('skills.descriptionPlaceholder')}
-            onChange={(e) => setDescription(e.target.value)}
+            onChange={(e) => {
+              setDescription(e.target.value)
+              clearError('description')
+            }}
           />
         </Field>
 
@@ -545,14 +609,19 @@ function SkillFormModal({
           required
           htmlFor="s-body"
           hint={t('skills.bodyHint')}
+          error={fieldErrors.body}
         >
           <TextArea
             id="s-body"
             rows={10}
             maxLength={SKILL_BODY_MAX}
             value={body}
+            invalid={Boolean(fieldErrors.body)}
             placeholder={t('skills.bodyPlaceholder')}
-            onChange={(e) => setBody(e.target.value)}
+            onChange={(e) => {
+              setBody(e.target.value)
+              clearError('body')
+            }}
           />
           <span className="self-end text-xs text-tertiary">
             {body.length} / {SKILL_BODY_MAX}

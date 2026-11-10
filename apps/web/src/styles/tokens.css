@@ -245,6 +245,16 @@
     outline: none;
   }
 
+  /* 字段级校验失败：只换语义色，不引入新的视觉体系 */
+  .zb-input[aria-invalid='true'] {
+    border-color: var(--color-danger);
+  }
+
+  .zb-input[aria-invalid='true']:focus {
+    border-color: var(--color-danger);
+    box-shadow: 0 0 0 3px var(--color-danger-bg);
+  }
+
   /* 消息正文 Markdown 排版（气泡内继承字号/行色） */
   .md-body {
     font-size: inherit;

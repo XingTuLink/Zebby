@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   CheckCircle2,
@@ -22,17 +22,27 @@ import {
   ConfirmDialog,
   EmptyState,
   Field,
+  fieldErrorsFromApi,
+  focusFirstFieldError,
   Input,
   Modal,
   Select,
   Spinner,
   TextArea,
   Toggle,
+  type FieldErrors,
 } from '../components/ui.js'
 import { PageHeader } from '../App.js'
 
 function errKeyOf(e: unknown): string {
   return e instanceof ApiError ? e.messageKey : 'error.generic'
+}
+
+/** 服务端字段名 → 表单里能就近展示错误的字段 */
+const MCP_SERVER_FIELDS: Record<string, string> = {
+  name: 'name',
+  command: 'command',
+  url: 'url',
 }
 
 /** 每行一个 "KEY=VALUE"；格式非法返回 null */
@@ -108,6 +118,10 @@ export function McpServersPage() {
   const [editing, setEditing] = useState<McpServerDto | null>(null)
   const [form, setForm] = useState<FormState>(emptyForm)
   const [formError, setFormError] = useState<string | null>(null)
+  const [fieldErrors, setFieldErrors] = useState<FieldErrors>({})
+  // 仅在提交校验或服务端校验失败时触发一次聚焦，避免用户改字段时焦点被抢走
+  const [errorFocus, setErrorFocus] = useState(0)
+  const bodyRef = useRef<HTMLDivElement>(null)
   const [clearEnv, setClearEnv] = useState(false)
   const [clearHeaders, setClearHeaders] = useState(false)
   const [probes, setProbes] = useState<Record<string, McpProbeResult>>({})
@@ -133,6 +147,7 @@ export function McpServersPage() {
   function openCreate() {
     setForm(emptyForm())
     setFormError(null)
+    setFieldErrors({})
     setClearEnv(false)
     setClearHeaders(false)
     setCreating(true)
@@ -141,34 +156,51 @@ export function McpServersPage() {
   function openEdit(server: McpServerDto) {
     setForm(formOf(server))
     setFormError(null)
+    setFieldErrors({})
     setClearEnv(false)
     setClearHeaders(false)
     setEditing(server)
   }
 
-  function buildPayload(): McpServerCreate | McpServerPatchInput | null {
-    if (!form.name.trim()) {
-      setFormError(tt('mcp.form.nameRequired'))
-      return null
-    }
+  const update = (patch: Partial<FormState>) => {
+    setForm((f) => ({ ...f, ...patch }))
+    setFieldErrors((prev) => {
+      // 切换传输方式后，另一种凭据输入框不再可见，旧错误也一并清掉
+      const keys = Object.keys(patch)
+      if (patch.transport) keys.push('envText', 'headersText')
+      if (!keys.some((key) => prev[key])) return prev
+      const next = { ...prev }
+      for (const key of keys) delete next[key]
+      return next
+    })
+  }
+
+  useEffect(() => {
+    if (errorFocus > 0) focusFirstFieldError(bodyRef.current)
+  }, [errorFocus])
+
+  /** 提交前逐字段校验：一次标出全部不合格字段 */
+  function collectErrors(): FieldErrors {
+    const errors: FieldErrors = {}
+    if (!form.name.trim()) errors.name = tt('mcp.form.nameRequired')
     if (form.transport === 'stdio' && !form.command.trim()) {
-      setFormError(tt('mcp.form.commandRequired'))
-      return null
+      errors.command = tt('mcp.form.commandRequired')
     }
-    if (form.transport !== 'stdio' && !form.url.trim()) {
-      setFormError(tt('mcp.form.urlRequired'))
-      return null
+    if (form.transport !== 'stdio') {
+      const url = form.url.trim()
+      if (!url) errors.url = tt('mcp.form.urlRequired')
+      else if (!/^https?:\/\/\S+$/i.test(url)) errors.url = tt('mcp.form.urlInvalid')
     }
-    const env = parsePairs(form.envText)
-    if (env === null) {
-      setFormError(tt('mcp.form.pairsInvalid'))
-      return null
+    const secretsKey = form.transport === 'stdio' ? 'envText' : 'headersText'
+    if (parsePairs(form[secretsKey]) === null) {
+      errors[secretsKey] = tt('mcp.form.pairsInvalid')
     }
-    const headers = parsePairs(form.headersText)
-    if (headers === null) {
-      setFormError(tt('mcp.form.pairsInvalid'))
-      return null
-    }
+    return errors
+  }
+
+  function buildPayload(): McpServerCreate | McpServerPatchInput {
+    const env = parsePairs(form.envText) ?? {}
+    const headers = parsePairs(form.headersText) ?? {}
     const payload: McpServerPatchInput = {
       name: form.name.trim(),
       transport: form.transport,
@@ -199,16 +231,32 @@ export function McpServersPage() {
   }
 
   async function submit() {
-    const payload = buildPayload()
-    if (!payload) return
     setFormError(null)
+    const errors = collectErrors()
+    setFieldErrors(errors)
+    if (Object.keys(errors).length > 0) {
+      setErrorFocus((n) => n + 1)
+      return
+    }
+    const payload = buildPayload()
     try {
       if (editing) await patchServer.mutateAsync({ id: editing.id, patch: payload })
       else await createServer.mutateAsync(payload as McpServerCreate)
       setCreating(false)
       setEditing(null)
     } catch (e) {
-      setFormError(tt(errKeyOf(e)))
+      const serverFields = { ...MCP_SERVER_FIELDS }
+      // 凭据框随传输方式切换，只映射当前可见的那一个
+      if (form.transport === 'stdio') serverFields.env = 'envText'
+      else serverFields.headers = 'headersText'
+      const mapped = fieldErrorsFromApi(
+        e instanceof ApiError ? e.detail : undefined,
+        serverFields,
+        tt('validation.invalidField'),
+      )
+      setFieldErrors(mapped.fields)
+      if (Object.keys(mapped.fields).length > 0) setErrorFocus((n) => n + 1)
+      setFormError(mapped.hasUnmapped ? tt(errKeyOf(e)) : null)
     }
   }
 
@@ -385,6 +433,7 @@ export function McpServersPage() {
           setEditing(null)
         }}
         title={editing ? t('mcp.editTitle') : t('mcp.addTitle')}
+        bodyRef={bodyRef}
         footer={
           <>
             <Button
@@ -404,10 +453,11 @@ export function McpServersPage() {
         }
       >
         <div className="flex flex-col gap-3">
-          <Field label={t('mcp.form.name')} required>
+          <Field label={t('mcp.form.name')} required error={fieldErrors.name}>
             <Input
               value={form.name}
-              onChange={(e) => setForm({ ...form, name: e.target.value })}
+              invalid={Boolean(fieldErrors.name)}
+              onChange={(e) => update({ name: e.target.value })}
               placeholder={t('mcp.form.namePlaceholder')}
             />
           </Field>
@@ -416,7 +466,7 @@ export function McpServersPage() {
             <Select
               value={form.transport}
               onChange={(e) =>
-                setForm({ ...form, transport: e.target.value as 'stdio' | 'http' | 'sse' })
+                update({ transport: e.target.value as 'stdio' | 'http' | 'sse' })
               }
             >
               <option value="stdio">{t('mcp.transport.stdio')}</option>
@@ -427,10 +477,16 @@ export function McpServersPage() {
 
           {form.transport === 'stdio' ? (
             <>
-              <Field label={t('mcp.form.command')} required hint={t('mcp.form.commandHint')}>
+              <Field
+                label={t('mcp.form.command')}
+                required
+                hint={t('mcp.form.commandHint')}
+                error={fieldErrors.command}
+              >
                 <Input
                   value={form.command}
-                  onChange={(e) => setForm({ ...form, command: e.target.value })}
+                  invalid={Boolean(fieldErrors.command)}
+                  onChange={(e) => update({ command: e.target.value })}
                   placeholder="npx"
                 />
               </Field>
@@ -438,22 +494,23 @@ export function McpServersPage() {
                 <TextArea
                   rows={3}
                   value={form.argsText}
-                  onChange={(e) => setForm({ ...form, argsText: e.target.value })}
+                  onChange={(e) => update({ argsText: e.target.value })}
                   placeholder={'-y\n@modelcontextprotocol/server-filesystem'}
                 />
               </Field>
               <Field label={t('mcp.form.cwd')}>
                 <Input
                   value={form.cwd}
-                  onChange={(e) => setForm({ ...form, cwd: e.target.value })}
+                  onChange={(e) => update({ cwd: e.target.value })}
                 />
               </Field>
             </>
           ) : (
-            <Field label={t('mcp.form.url')} required>
+            <Field label={t('mcp.form.url')} required error={fieldErrors.url}>
               <Input
                 value={form.url}
-                onChange={(e) => setForm({ ...form, url: e.target.value })}
+                invalid={Boolean(fieldErrors.url)}
+                onChange={(e) => update({ url: e.target.value })}
                 placeholder="https://example.com/mcp"
               />
             </Field>
@@ -485,14 +542,20 @@ export function McpServersPage() {
                   : t('mcp.form.secretsKeep')
                 : t('mcp.form.pairsHint')
             }
+            error={
+              form.transport === 'stdio' ? fieldErrors.envText : fieldErrors.headersText
+            }
           >
             <TextArea
               rows={2}
               value={form.transport === 'stdio' ? form.envText : form.headersText}
+              invalid={Boolean(
+                form.transport === 'stdio' ? fieldErrors.envText : fieldErrors.headersText,
+              )}
               onChange={(e) =>
                 form.transport === 'stdio'
-                  ? (setClearEnv(false), setForm({ ...form, envText: e.target.value }))
-                  : (setClearHeaders(false), setForm({ ...form, headersText: e.target.value }))
+                  ? (setClearEnv(false), update({ envText: e.target.value }))
+                  : (setClearHeaders(false), update({ headersText: e.target.value }))
               }
               placeholder={'API_KEY=sk-...'}
             />
@@ -506,7 +569,7 @@ export function McpServersPage() {
                 max={120}
                 value={Math.round(Number(form.callTimeoutMs) / 1000) || 30}
                 onChange={(e) =>
-                  setForm({ ...form, callTimeoutMs: String(Number(e.target.value) * 1000) })
+                  update({ callTimeoutMs: String(Number(e.target.value) * 1000) })
                 }
               />
             </Field>
@@ -517,7 +580,7 @@ export function McpServersPage() {
                 max={120}
                 value={Math.round(Number(form.connectTimeoutMs) / 1000) || 30}
                 onChange={(e) =>
-                  setForm({ ...form, connectTimeoutMs: String(Number(e.target.value) * 1000) })
+                  update({ connectTimeoutMs: String(Number(e.target.value) * 1000) })
                 }
               />
             </Field>
@@ -525,10 +588,7 @@ export function McpServersPage() {
 
           <div className="flex items-center justify-between rounded-card border border-line px-3 py-2">
             <span className="text-[13px] text-secondary">{t('mcp.form.enabled')}</span>
-            <Toggle
-              checked={form.enabled}
-              onChange={(enabled) => setForm({ ...form, enabled })}
-            />
+            <Toggle checked={form.enabled} onChange={(enabled) => update({ enabled })} />
           </div>
 
           {editing ? (

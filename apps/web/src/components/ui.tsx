@@ -4,6 +4,7 @@ import type {
   InputHTMLAttributes,
   KeyboardEvent as ReactKeyboardEvent,
   ReactNode,
+  RefObject,
   SelectHTMLAttributes,
   TextareaHTMLAttributes,
 } from 'react'
@@ -56,6 +57,59 @@ export function Card({
   return <div className={cn('zb-card p-5', className)}>{children}</div>
 }
 
+/** 表单字段级错误：key 与表单状态字段同名 */
+export type FieldErrors = Record<string, string>
+
+/**
+ * 滚动并聚焦到容器内第一个带错误的字段。
+ * 依赖 Field 输出的 data-field-error 标记；下拉框的触发按钮也满足聚焦选择器。
+ */
+export function focusFirstFieldError(container: HTMLElement | null): boolean {
+  const field = container?.querySelector<HTMLElement>('[data-field-error="true"]')
+  if (!field) return false
+  field.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  // 先找输入控件；下拉框的触发按钮其次，避免误聚焦字段标签里的辅助按钮
+  const target =
+    field.querySelector<HTMLElement>('input, textarea, select') ??
+    field.querySelector<HTMLElement>('button, [tabindex]')
+  target?.focus({ preventScroll: true })
+  return true
+}
+
+/** 服务端 badRequest 的 detail 是 Zod issues 数组，path[0] 即提交体里的字段名 */
+export function serverErrorFields(detail: unknown): string[] {
+  if (!Array.isArray(detail)) return []
+  const fields: string[] = []
+  for (const issue of detail) {
+    if (typeof issue !== 'object' || issue === null) continue
+    const path = (issue as { path?: unknown }).path
+    if (Array.isArray(path) && typeof path[0] === 'string') fields.push(path[0])
+  }
+  return [...new Set(fields)]
+}
+
+/**
+ * 把服务端校验失败映射到表单字段：能对应上的写字段错误，
+ * 对应不上的由调用方保留为表单级错误，避免信息丢失。
+ */
+export function fieldErrorsFromApi(
+  detail: unknown,
+  fieldByServerKey: Record<string, string>,
+  message: string,
+): { fields: FieldErrors; hasUnmapped: boolean } {
+  const serverFields = serverErrorFields(detail)
+  const fields: FieldErrors = {}
+  for (const field of serverFields) {
+    const key = fieldByServerKey[field]
+    if (key) fields[key] = message
+  }
+  return {
+    fields,
+    hasUnmapped:
+      serverFields.length === 0 || serverFields.some((field) => !fieldByServerKey[field]),
+  }
+}
+
 export function Field({
   label,
   hint,
@@ -72,7 +126,10 @@ export function Field({
   htmlFor?: string
 }) {
   return (
-    <div className="flex flex-col gap-1.5">
+    <div
+      className="flex flex-col gap-1.5"
+      data-field-error={error ? 'true' : undefined}
+    >
       <label
         htmlFor={htmlFor}
         className="text-[13px] font-medium text-secondary"
@@ -82,7 +139,9 @@ export function Field({
       </label>
       {children}
       {error ? (
-        <span className="text-xs text-danger">{error}</span>
+        <span className="text-xs text-danger" role="alert">
+          {error}
+        </span>
       ) : hint ? (
         <span className="text-xs text-tertiary">{hint}</span>
       ) : null}
@@ -90,15 +149,32 @@ export function Field({
   )
 }
 
-export function Input(props: InputHTMLAttributes<HTMLInputElement>) {
-  return <input {...props} className={cn('zb-input', props.className)} />
+export function Input({
+  invalid,
+  ...props
+}: InputHTMLAttributes<HTMLInputElement> & { invalid?: boolean }) {
+  return (
+    <input
+      {...props}
+      aria-invalid={invalid || undefined}
+      className={cn('zb-input', props.className)}
+    />
+  )
 }
 
-export const TextArea = forwardRef<HTMLTextAreaElement, TextareaHTMLAttributes<HTMLTextAreaElement>>(
-  function TextArea(props, ref) {
-    return <textarea {...props} ref={ref} className={cn('zb-input resize-none', props.className)} />
-  },
-)
+export const TextArea = forwardRef<
+  HTMLTextAreaElement,
+  TextareaHTMLAttributes<HTMLTextAreaElement> & { invalid?: boolean }
+>(function TextArea({ invalid, ...props }, ref) {
+  return (
+    <textarea
+      {...props}
+      ref={ref}
+      aria-invalid={invalid || undefined}
+      className={cn('zb-input resize-none', props.className)}
+    />
+  )
+})
 
 /** 从 <option> 子节点提取的选项 */
 interface SelectItem {
@@ -151,8 +227,9 @@ export function Select({
   className,
   id,
   disabled,
+  invalid,
   ...rest
-}: SelectHTMLAttributes<HTMLSelectElement>) {
+}: SelectHTMLAttributes<HTMLSelectElement> & { invalid?: boolean }) {
   const baseId = useId()
   const items = readSelectItems(children)
   const selected = String(value ?? '')
@@ -260,6 +337,7 @@ export function Select({
         disabled={disabled}
         aria-haspopup="listbox"
         aria-expanded={open}
+        aria-invalid={invalid || undefined}
         {...(open ? { 'aria-activedescendant': `${baseId}-${active}` } : {})}
         onClick={() => (open ? setOpen(false) : openMenu())}
         onKeyDown={onKeyDown}
@@ -399,6 +477,7 @@ export function Modal({
   children,
   footer,
   wide,
+  bodyRef,
 }: {
   open: boolean
   title: string
@@ -406,6 +485,8 @@ export function Modal({
   children: ReactNode
   footer?: ReactNode
   wide?: boolean
+  /** 弹窗正文滚动容器：表单用它定位第一个出错字段 */
+  bodyRef?: RefObject<HTMLDivElement>
 }) {
   useEffect(() => {
     if (!open) return
@@ -446,7 +527,7 @@ export function Modal({
             <X size={18} strokeWidth={1.5} />
           </button>
         </div>
-        <div className="overflow-x-hidden overflow-y-auto px-5 py-4">{children}</div>
+        <div ref={bodyRef} className="overflow-x-hidden overflow-y-auto px-5 py-4">{children}</div>
         {footer ? (
           <div className="flex justify-end gap-2 border-t border-line px-5 py-3.5">
             {footer}
