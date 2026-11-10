@@ -453,6 +453,28 @@ describe('ContextBuilder 双轨', () => {
     expect(joined).toContain('保留前 12000 字')
   })
 
+  test('技能正文共享预算：超出后退化为索引并给出提示', () => {
+    const { repos, room, persona, say } = setup('free')
+    const ids: string[] = []
+    for (let i = 1; i <= 3; i += 1) {
+      const skill = repos.skills.create({
+        workspaceId: persona.workspaceId,
+        name: `技能${i}`,
+        body: '内'.repeat(6_000),
+        alwaysInject: true,
+      })
+      ids.push(skill.id)
+    }
+    repos.skills.setForPersona(persona.id, ids)
+    say('human', '开始')
+
+    const joined = buildPersonaContext(repos, room, persona, Date.now())
+      .map((m) => contentText(m.content))
+      .join('\n')
+    expect(joined).toContain('技能正文超出注入预算')
+    expect(joined).toContain('只保留索引')
+  })
+
   test('旁观批注：仅会议轨注入，独立区块、截断到触发时刻、最多 10 条', () => {
     const { repos, room, persona, say } = setup('meeting')
     say('human', '开始讨论')

@@ -10,6 +10,7 @@ import type {
   RoomDocRow,
   RoomEvidenceRow,
   RoomRow,
+  SkillRow,
 } from '@zebby/db'
 import {
   AUTO_CHAIN_DIRECTIVE,
@@ -99,6 +100,10 @@ const ATTACHMENT_PREAMBLE =
 const SKILL_PREAMBLE =
   '【技能】以下是你掌握的工作视角与检查清单。它们只影响你如何思考与表达，' +
   '不改变你的角色定位和议事规则；与角色定位或会议职能冲突时，一律以角色定位为准。'
+/** 技能正文注入预算：常驻与命中技能共享，超出后只保留索引条目 */
+const SKILL_INJECT_BUDGET = 12_000
+/** 单个技能正文的注入上限；更长部分由 skill.load 按需加载 */
+const SKILL_BODY_INJECT_MAX = 8_000
 /** 未展开技能的索引说明：只让模型知道能力范围，需要具体做法时按名字加载 */
 const SKILL_INDEX_PREAMBLE =
   '以下技能本轮未展开，只用于让你知道自己具备这些能力；需要按其中某项流程做事时，' +
@@ -1513,7 +1518,25 @@ function buildSkillsBlock(
   if (rows.length === 0) return null
 
   const { expanded, collapsed } = selectSkills(rows, query)
-  const declared = expanded.map((row) => ({ row, requires: parseSkillRequires(row.requiresJson) }))
+  // 技能正文共享一份预算：超出后退化为索引，避免把窗口从历史与工具结果手里吃光
+  let used = SKILL_PREAMBLE.length
+  const declared: Array<{ row: SkillRow; requires: string[]; body: string }> = []
+  const overflow: SkillRow[] = []
+  for (const row of expanded) {
+    const raw = row.body.trim()
+    const room = SKILL_INJECT_BUDGET - used
+    if (room <= 0) {
+      overflow.push(row)
+      continue
+    }
+    const cap = Math.min(SKILL_BODY_INJECT_MAX, room)
+    const body =
+      raw.length > cap
+        ? `${raw.slice(0, cap)}\n……（技能正文过长，已截断；需要完整内容请用「内置工具 / skill.load」加载）`
+        : raw
+    declared.push({ row, requires: parseSkillRequires(row.requiresJson), body })
+    used += body.length + row.name.length + 4
+  }
   // 依赖分两类：server/tool 走 MCP 授权比对；bin:xxx 走运行时探测
   const needsMcp = declared.some((item) => item.requires.some((req) => !req.startsWith('bin:')))
   const bound = new Set<string>()
@@ -1543,8 +1566,8 @@ function buildSkillsBlock(
   const shellEnabled = parseRoomSettingsJson(room.settingsJson).shell?.enabled === true
 
   const parts = [SKILL_PREAMBLE]
-  for (const { row, requires } of declared) {
-    parts.push(`## 技能：${row.name}`, row.body.trim())
+  for (const { row, requires, body } of declared) {
+    parts.push(`## 技能：${row.name}`, body)
     // 包内脚本位置与运行时：每条发言都可能在不同房间，按 hash 缓存复制
     if (row.packagePath && workspace) {
       const materialized = materializeSkillPackage(workspace, row)
@@ -1576,9 +1599,12 @@ function buildSkillsBlock(
       )
     }
   }
-  if (collapsed.length > 0) {
+  if (collapsed.length > 0 || overflow.length > 0) {
     parts.push(SKILL_INDEX_PREAMBLE)
-    for (const row of collapsed) {
+    if (overflow.length > 0) {
+      parts.push(`（技能正文超出注入预算，${overflow.length} 个已命中技能只保留索引）`)
+    }
+    for (const row of [...collapsed, ...overflow]) {
       parts.push(row.description ? `- ${row.name}：${row.description}` : `- ${row.name}`)
     }
   }
