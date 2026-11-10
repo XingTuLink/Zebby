@@ -517,7 +517,8 @@ export const zhCN = {
   },
   tools: {
     cardTitle: '工具调用',
-    round: '第 {{round}} 轮',
+    round: '第 {{round}} 步',
+    process: '执行过程 · {{count}} 步',
     runningFor: '已执行 {{s}}s',
     runningBanner: '正在执行 {{tool}}',
     runningMore: '另有 {{n}} 个工具在执行',

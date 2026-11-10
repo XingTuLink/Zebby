@@ -310,7 +310,8 @@ export const enUS: TranslationDict = {
   },
   tools: {
     cardTitle: 'Tool call',
-    round: 'Round {{round}}',
+    round: 'Step {{round}}',
+    process: 'Process · {{count}} steps',
     runningFor: 'Running for {{s}}s',
     runningBanner: 'Running {{tool}}',
     runningMore: '{{n}} more tool calls running',

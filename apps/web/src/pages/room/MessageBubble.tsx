@@ -62,6 +62,57 @@ function ArtifactList({ roomId, artifacts }: { roomId: string; artifacts?: Artif
   )
 }
 
+/** 同一任务的工具轮：收进气泡内的可折叠过程区，展开后保留原有调用详情交互 */
+export function ToolProcessSection({ roomId, parts }: { roomId: string; parts: MessageDto[] }) {
+  const { t } = useTranslation()
+  const running = parts.some(
+    (part) =>
+      part.payload.type === 'tool' && part.payload.calls.some((call) => call.status === 'running'),
+  )
+  const [open, setOpen] = useState(running)
+  const userToggled = useRef(false)
+  // 运行中自动展开，让实时工具进度仍可见；用户手动收合后不再强制打开
+  useEffect(() => {
+    if (running && !userToggled.current) setOpen(true)
+  }, [running])
+  if (parts.length === 0) return null
+  return (
+    <div className="mt-2 min-w-0 rounded-tag border border-line bg-muted/40">
+      <button
+        type="button"
+        onClick={() => {
+          userToggled.current = true
+          setOpen((v) => !v)
+        }}
+        aria-expanded={open}
+        className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-[11px] text-tertiary transition-colors hover:text-content"
+      >
+        <Layers size={11} strokeWidth={1.7} className="shrink-0" />
+        <span className="flex-1 truncate text-left">
+          {t('tools.process', { count: parts.length })}
+        </span>
+        <ChevronDown
+          size={11}
+          strokeWidth={1.8}
+          className={cn('shrink-0 transition-transform duration-[180ms]', open && 'rotate-180')}
+        />
+      </button>
+      {open ? (
+        <div className="flex flex-col gap-1.5 px-2.5 pb-2.5">
+          {parts.map((part) =>
+            part.payload.type === 'tool' ? (
+              <div key={part.id} className="flex flex-col gap-1.5">
+                <ToolCallCard embedded calls={part.payload.calls} round={part.payload.round} />
+                <ArtifactList roomId={roomId} artifacts={part.payload.artifacts} />
+              </div>
+            ) : null,
+          )}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
 /** 总结帖折叠条里的一条原始回答 */
 export interface SummarySource {
   id: string
@@ -99,6 +150,11 @@ export interface MessageBubbleProps {
   onCite?: (index: number) => void
   /** 同一轮工具调用的后续片段（工具记录与续答正文），合并进当前气泡 */
   chainParts?: MessageDto[]
+  /** 新式任务组：后续正文片段与折叠的工具过程；旧消息走 chainParts */
+  taskGroup?: {
+    contentParts: MessageDto[]
+    processParts: MessageDto[]
+  }
   /** 任务卡跳转任务面板；无权查看面板时缺省 */
   onOpenTask?: () => void
   /** 任务卡结算待审运行；房主或持配置权限时开启 */
@@ -130,6 +186,7 @@ export function MessageBubble({
   isOwn = false,
   onCite,
   chainParts,
+  taskGroup,
   onOpenTask,
   canReviewTasks,
   summarySources,
@@ -174,9 +231,20 @@ export function MessageBubble({
     message.status === 'done' &&
     (message.payload.type === 'text' || message.payload.type === 'quote')
 
+  /** 任务组后续正文：复制、朗读、全屏都应与锚点正文一起呈现 */
+  const taskContentText = (taskGroup?.contentParts ?? [])
+    .map((part) =>
+      part.payload.type === 'text' || part.payload.type === 'quote'
+        ? part.payload.text.trim()
+        : '',
+    )
+    .filter(Boolean)
+    .join('\n\n')
   /** 可复制纯文本：仅正文/引用消息 */
-  const copyText =
+  const ownText =
     message.payload.type === 'text' || message.payload.type === 'quote' ? message.payload.text : null
+  const copyText =
+    ownText === null ? null : [ownText.trim(), taskContentText].filter(Boolean).join('\n\n')
   const { copied, copy } = useCopyAction(copyText)
   /** 本人最近一次触发动效的时间戳：用于抑制同一次点击被回执事件重复播放 */
   const lastLocalFxAt = useRef(0)
@@ -188,8 +256,10 @@ export function MessageBubble({
     message.payload.type === 'text' || message.payload.type === 'quote'
       ? (message.payload.attachments ?? []).filter((a) => a.mediaKind === 'audio')
       : []
-  /** 只有分身发言且有正文时才提供朗读 */
-  const speakableText = 'text' in message.payload ? (message.payload.text ?? '').trim() : ''
+  /** 只有分身发言且有正文时才提供朗读；任务组把后续正文一并朗读 */
+  const speakableText = 'text' in message.payload
+    ? [String(message.payload.text ?? '').trim(), taskContentText].filter(Boolean).join('\n\n')
+    : taskContentText
   const canSpeak = message.senderKind === 'persona' && speakableText.length > 0
   /** 终态且正文非空时可全屏阅读（图表/长文档在窄气泡里挤） */
   const canFullscreen = message.status !== 'streaming' && speakableText.length > 0
@@ -650,6 +720,36 @@ export function MessageBubble({
                 )
               })}
             </div>
+          ) : null}
+          {taskGroup ? (
+            <>
+              <ToolProcessSection roomId={message.roomId} parts={taskGroup.processParts} />
+              {taskGroup.contentParts.length > 0 ? (
+                <div className="mt-2 flex flex-col gap-2">
+                  {taskGroup.contentParts.map((part) => {
+                    if (part.payload.type !== 'text' && part.payload.type !== 'quote') return null
+                    return (
+                      <div key={part.id} className="border-t border-line pt-2">
+                        <Markdown text={part.payload.text} onCite={onCite} status={part.status} />
+                        {part.payload.type === 'quote' &&
+                        (part.payload.refs.length > 0 || refsOmittedOf(part.payload) > 0) ? (
+                          <QuoteCards
+                            refs={part.payload.refs}
+                            omitted={refsOmittedOf(part.payload)}
+                            resolveHuman={resolveRefMeta}
+                            onJump={onJumpRef}
+                            highlightId={cardHighlightId}
+                          />
+                        ) : null}
+                        {part.status === 'streaming' ? (
+                          <span className="animate-pulse text-accent">▍</span>
+                        ) : null}
+                      </div>
+                    )
+                  })}
+                </div>
+              ) : null}
+            </>
           ) : null}
         </div>
         {replyCount > 0 && onOpenThread ? (

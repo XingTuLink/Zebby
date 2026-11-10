@@ -51,6 +51,7 @@ import { DecisionsPanel } from './room/DecisionsPanel.js'
 import { EvidenceCard } from './room/EvidenceCard.js'
 import { MembersPanel } from './room/MembersPanel.js'
 import { MessageBubble } from './room/MessageBubble.js'
+import { ProcessBubble } from './room/ProcessBubble.js'
 import { ChainTypingRow, QueueBar, RoomHeader } from './room/RoomHeader.js'
 import { RightRail } from './room/RightRail.js'
 import { RoomConfigPanel } from './room/RoomConfigPanel.js'
@@ -63,9 +64,21 @@ import { SummaryPanel, type SummaryDraft } from './room/SummaryPanel.js'
 import { TasksPanel } from './room/TasksPanel.js'
 import { ThreadPopover } from './room/ThreadPopover.js'
 import { roomDocFileName, WorkspacePanel, type DocPreview } from './room/WorkspacePanel.js'
-import type { RailTab, RightTab, SeatRole, TimelineNode } from './room/types.js'
+import type { InvokeGroup, RailTab, RightTab, SeatRole, TimelineNode } from './room/types.js'
 import { useRoomLive } from './room/useRoomLive.js'
 import { isOwnMessage, resolveAvatar, resolveName } from './room/messageView.js'
+
+/** 新式任务消息：同一 invokeId + 片段序号；旧消息没有 seq，继续走父消息并链 */
+function invokeGroupMeta(m: MessageDto): { invokeId: string; seq: number } | null {
+  const p = m.payload
+  if (p.type !== 'tool' && p.type !== 'text' && p.type !== 'quote') return null
+  if (typeof p.invokeId !== 'string' || typeof p.seq !== 'number') return null
+  return { invokeId: p.invokeId, seq: p.seq }
+}
+
+function invokeSeqOf(m: MessageDto): number {
+  return invokeGroupMeta(m)?.seq ?? 0
+}
 
 export function RoomPage() {
   const { roomId } = useParams<{ roomId: string }>()
@@ -431,7 +444,16 @@ export function RoomPage() {
   }, [budgetHit, closeCriteriaQuery.data, room?.budgetTokens])
   const timelineRef = useRef<HTMLDivElement>(null)
   const threadScrollRef = useRef<HTMLDivElement>(null)
-  const timeline = useMemo(() => messages.filter((m) => !m.threadRootId), [messages])
+  const timeline = useMemo(
+    () =>
+      messages.filter(
+        (m) =>
+          !m.threadRootId &&
+          // 计划中间步骤等内部工具记录只用于审计，不上时间线
+          !(m.payload.type === 'tool' && m.payload.hidden === true),
+      ),
+    [messages],
+  )
   /** 时间线发送者筛选：all=全部，personas=全部分身，humans=真人，其余值=分身 id */
   const [senderFilter, setSenderFilter] = useState<string>('all')
   /** 用户向上翻历史时新到达的消息数；贴底时为 0 */
@@ -449,8 +471,39 @@ export function RoomPage() {
     })
   }, [timeline, senderFilter, filteringTimeline])
   /**
-   * 工具调用链：以发起调用的分身正文为根，把工具记录消息与续答正文归到同一条链，
+   * 任务聚合：同一 invokeId 的正文与工具轮归成一组。
+   * 组内第一条正文是锚点；没有正文时由过程卡承载。旧消息没有 seq，保持原有并链逻辑。
+   */
+  const taskGrouping = useMemo(() => {
+    const groups = new Map<string, InvokeGroup>()
+    const groupOf = new Map<string, InvokeGroup>()
+    for (const m of filteredTimeline) {
+      const meta = invokeGroupMeta(m)
+      if (!meta) continue
+      let group = groups.get(meta.invokeId)
+      if (!group) {
+        group = { invokeId: meta.invokeId, rows: [], contents: [], tools: [], anchor: m }
+        groups.set(meta.invokeId, group)
+      }
+      group.rows.push(m)
+      if (m.payload.type === 'tool') group.tools.push(m)
+      else group.contents.push(m)
+    }
+    for (const group of groups.values()) {
+      group.rows.sort((a, b) => invokeSeqOf(a) - invokeSeqOf(b) || a.createdAt - b.createdAt)
+      group.contents.sort((a, b) => invokeSeqOf(a) - invokeSeqOf(b) || a.createdAt - b.createdAt)
+      group.tools.sort((a, b) => invokeSeqOf(a) - invokeSeqOf(b) || a.createdAt - b.createdAt)
+      group.anchor = group.contents[0] ?? group.rows[0]!
+      for (const m of group.rows) groupOf.set(m.id, group)
+    }
+    return { groups, groupOf }
+  }, [filteredTimeline])
+  const invokeGroups = taskGrouping.groups
+  const invokeGroupOf = taskGrouping.groupOf
+  /**
+   * 旧消息工具调用链：以发起调用的分身正文为根，把工具记录消息与续答正文归到同一条链，
    * 时间线上只保留根气泡，链内片段嵌入气泡展示。
+   * 新式任务消息已由 invokeId 聚合，这里只处理没有片段序号的旧数据。
    */
   const messageChains = useMemo(() => {
     const byId = new Map(filteredTimeline.map((m) => [m.id, m]))
@@ -458,6 +511,7 @@ export function RoomPage() {
     /** 分身 id → 等待续答的链（工具刚执行完） */
     const pending = new Map<string, { root: MessageDto; parts: MessageDto[] }>()
     for (const m of filteredTimeline) {
+      if (invokeGroupOf.has(m.id)) continue
       if (m.type === 'tool' && m.payload.type === 'tool') {
         const parent = byId.get(m.payload.parentMessageId)
         // 只有挂在可见分身正文下的工具记录才并入气泡；父消息被静默隐藏时单独展示
@@ -492,7 +546,7 @@ export function RoomPage() {
       if (m.personaId) pending.delete(m.personaId)
     }
     return chainOf
-  }, [filteredTimeline])
+  }, [filteredTimeline, invokeGroupOf])
   const lastTimeline = filteredTimeline[filteredTimeline.length - 1]
   /** 证据卡默认收起；点正文角标时自动展开并定位 */
   const [expandedEvidences, setExpandedEvidences] = useState<Set<string>>(new Set())
@@ -517,16 +571,26 @@ export function RoomPage() {
     )
   }, [])
 
-  /** 根消息、进出贴条与证据卡按时间交错；证据卡紧随触发它的真人消息 */
+  /** 根消息、任务组、进出贴条与证据卡按时间交错；证据卡紧随触发它的真人消息 */
   const timelineItems = useMemo(() => {
     const items: Array<{ at: number; key: string; node: TimelineNode }> = [
-      // 链内片段（工具记录、续答）不单独上时间线，随根气泡一起渲染
+      // 旧链内片段（工具记录、续答）不单独上时间线，随根气泡一起渲染
       ...filteredTimeline
         .filter((m) => {
+          if (invokeGroupOf.has(m.id)) return false
           const chain = messageChains.get(m.id)
           return !chain || chain.root.id === m.id
         })
         .map((m) => ({ at: m.createdAt, key: `m-${m.id}`, node: { kind: 'msg' as const, msg: m } })),
+      // 新式任务组只保留一个锚点：有正文时渲染正文气泡，没有正文时渲染过程卡
+      ...Array.from(invokeGroups.values()).map((group) => ({
+        at: group.rows[0]?.createdAt ?? group.anchor.createdAt,
+        key: `g-${group.invokeId}`,
+        node:
+          group.contents.length > 0
+            ? ({ kind: 'msg' as const, msg: group.anchor } satisfies TimelineNode)
+            : ({ kind: 'process' as const, group } satisfies TimelineNode),
+      })),
       // 筛选时不混入成员进出、证据卡，避免与「只看某分身」的语义打架
       ...(filteringTimeline
         ? []
@@ -544,7 +608,16 @@ export function RoomPage() {
           }))),
     ]
     return items.sort((a, b) => a.at - b.at || (a.key < b.key ? -1 : 1))
-  }, [filteredTimeline, notices, evidences, messageById, messageChains, filteringTimeline])
+  }, [
+    filteredTimeline,
+    notices,
+    evidences,
+    messageById,
+    messageChains,
+    invokeGroups,
+    invokeGroupOf,
+    filteringTimeline,
+  ])
 
   /** 一条分身发言对应的证据卡：触发消息不晚于该发言的最近一张 */
   const evidenceForMessage = useCallback(
@@ -1934,6 +2007,25 @@ export function RoomPage() {
                     </div>
                   )
                 }
+                if (item.node.kind === 'process') {
+                  const group = item.node.group
+                  const anchor = group.anchor
+                  return (
+                    <ProcessBubble
+                      key={item.key}
+                      roomId={roomId}
+                      displayName={resolveName(anchor, members, personaById)}
+                      avatarRef={resolveAvatar(
+                        anchor,
+                        members,
+                        personaById,
+                        profileQuery.data?.avatarRef ?? null,
+                      )}
+                      personaLabel={personaSeatLabel(anchor.personaId)}
+                      tools={group.tools}
+                    />
+                  )
+                }
                 const m: MessageDto = item.node.msg
                 // 点名缓冲期的占位消息（streaming 但正文/推理/图都为空）在"三点正显示着
                 // 这个分身"时隐藏——缓冲期只留 ChainTypingRow 一份。服务端在真正调用模型
@@ -1947,6 +2039,11 @@ export function RoomPage() {
                   chainTypingPersonaId === m.personaId
                 if (emptyPlaceholder) return null
                 const chain = messageChains.get(m.id)
+                const group = invokeGroupOf.get(m.id)
+                const taskGroup =
+                  group && group.contents[0]?.id === m.id
+                    ? { contentParts: group.contents.slice(1), processParts: group.tools }
+                    : undefined
                 // 总结帖折叠条：按 summaryOf 顺序取原帖，缺失时只显示条数
                 const summarySources =
                   m.payload.type === 'text' && m.payload.summaryOf?.length
@@ -1970,6 +2067,7 @@ export function RoomPage() {
                     key={item.key}
                     message={m}
                     chainParts={chain?.parts}
+                    taskGroup={taskGroup}
                     displayName={resolveName(m, members, personaById)}
                     avatarRef={resolveAvatar(m, members, personaById, profileQuery.data?.avatarRef ?? null)}
                     personaLabel={personaSeatLabel(m.personaId)}

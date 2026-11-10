@@ -72,6 +72,7 @@ import {
   payloadExcerpt,
   payloadPlainText,
   toolPayloadJson,
+  type PayloadTaskMeta,
 } from './payload.js'
 import { builtinError, type BuiltinToolResult } from '../tools/common.js'
 
@@ -143,6 +144,10 @@ interface InvokeRunState {
   invokeId: string
   /** 同一 invoke 的全部轮次消息（首轮 + 续答轮） */
   messageIds: string[]
+  /** 本次受理内消息片段序号分配器；前端按 invokeId 聚合并按 seq 排序 */
+  nextSeq: number
+  /** 消息 id → 片段序号：失败/中止补写载荷时保留任务锚点 */
+  seqByMessageId: Map<string, number>
   /** 已执行的工具轮数 */
   toolRound: number
   /** 本次受理生效的工具轮数软上限（房间设置覆盖缺省值） */
@@ -394,7 +399,7 @@ export class InvokeService {
         modelConfigId: target.config.id,
         type: 'text',
         status: 'streaming',
-        payloadJson: JSON.stringify({ type: 'text', text: '' }),
+        payloadJson: JSON.stringify({ type: 'text', text: '', invokeId, seq: 0 }),
       })
       const messageIds = [message.id]
       const ok = session.registerInvoke({
@@ -524,7 +529,13 @@ export class InvokeService {
       modelConfigId: target.config.id,
       type: 'text',
       status: 'streaming',
-      payloadJson: JSON.stringify({ type: 'text', text: '', summaryOf: summaryIds }),
+      payloadJson: JSON.stringify({
+        type: 'text',
+        text: '',
+        summaryOf: summaryIds,
+        invokeId,
+        seq: 0,
+      }),
     })
     const runState = this.newRunState(fresh, invokeId, [message.id])
     // 汇总轮只读：禁用工具轮，避免边汇总边跑命令或改文件
@@ -600,7 +611,7 @@ export class InvokeService {
       modelConfigId: target.config.id,
       type: quiet ? 'status' : 'text',
       status: 'streaming',
-      payloadJson: JSON.stringify({ type: 'text', text: '' }),
+      payloadJson: JSON.stringify({ type: 'text', text: '', invokeId, seq: 0 }),
     })
     const runState = this.newRunState(room, invokeId, [message.id])
     if (silent) {
@@ -839,7 +850,7 @@ export class InvokeService {
         modelConfigId: target.config.id,
         type: 'text',
         status: 'streaming',
-        payloadJson: JSON.stringify({ type: 'text', text: '' }),
+        payloadJson: JSON.stringify({ type: 'text', text: '', invokeId, seq: 0 }),
       })
       const messageIds = [message.id]
       const ok = session.registerInvoke({
@@ -1366,7 +1377,7 @@ export class InvokeService {
       modelConfigId: target.config.id,
       type: 'text',
       status: 'streaming',
-      payloadJson: JSON.stringify({ type: 'text', text: '' }),
+      payloadJson: JSON.stringify({ type: 'text', text: '', invokeId, seq: 0 }),
     })
     const messageIds = [message.id]
     const ok = session.registerInvoke({
@@ -1481,9 +1492,14 @@ export class InvokeService {
     delegationDepth = 0,
   ): InvokeRunState {
     const settings = parseRoomSettingsJson(room.settingsJson)
+    const seqByMessageId = new Map<string, number>()
+    // 首条消息在进入 runOne 前就已创建，固定占 0；续答与工具轮依次向后取号
+    if (messageIds[0]) seqByMessageId.set(messageIds[0], 0)
     return {
       invokeId,
       messageIds,
+      nextSeq: messageIds.length > 0 ? 1 : 0,
+      seqByMessageId,
       turnId,
       delegationDepth,
       toolRound: 0,
@@ -1498,6 +1514,16 @@ export class InvokeService {
       lastVisibleMessageId: null,
       nativeExchange: null,
     }
+  }
+
+  /** 本次受理的下一个消息片段序号；用于前端任务聚合与排序 */
+  private takeMessageSeq(runState: InvokeRunState): number {
+    return runState.nextSeq++
+  }
+
+  /** 补写载荷时沿用的任务锚点；编号在消息创建时已登记 */
+  private payloadMeta(runState: InvokeRunState, messageId: string): PayloadTaskMeta {
+    return { invokeId: runState.invokeId, seq: runState.seqByMessageId.get(messageId) ?? 0 }
   }
 
   /**
@@ -1630,6 +1656,7 @@ export class InvokeService {
     plan: TaskPlanOptions,
     controller: AbortController,
   ): Promise<TaskInvokeResult | null> {
+    const invokeId = randomUUID()
     const message = this.repos.messages.create({
       roomId: room.id,
       senderKind: 'persona',
@@ -1638,9 +1665,9 @@ export class InvokeService {
       modelConfigId: target.config.id,
       type: 'status',
       status: 'streaming',
-      payloadJson: JSON.stringify({ type: 'status', text: '' }),
+      payloadJson: JSON.stringify({ type: 'status', text: '', invokeId, seq: 0 }),
     })
-    const state = this.newRunState(room, randomUUID(), [message.id])
+    const state = this.newRunState(room, invokeId, [message.id])
     state.maxToolRounds = 0
     state.maxToolCalls = 0
     const outcome = await this.runOne(
@@ -1680,6 +1707,7 @@ export class InvokeService {
     let stepMessageId = messageId
     let stepState = runState
     if (!step.isFinal) {
+      const seq = this.takeMessageSeq(runState)
       const row = this.repos.messages.create({
         roomId: room.id,
         senderKind: 'persona',
@@ -1688,7 +1716,7 @@ export class InvokeService {
         modelConfigId: target.config.id,
         type: 'status',
         status: 'streaming',
-        payloadJson: JSON.stringify({ type: 'status', text: '' }),
+        payloadJson: JSON.stringify({ type: 'status', text: '', invokeId: runState.invokeId, seq }),
       })
       stepMessageId = row.id
       stepState = this.newRunState(room, runState.invokeId, [row.id], runState.turnId)
@@ -1862,7 +1890,7 @@ export class InvokeService {
       if (!createdEmitted) {
         this.repos.messages.persistContent(
           messageId,
-          buildPayloadJson(robust, reasoningSoFar),
+          buildPayloadJson(robust, reasoningSoFar, this.payloadMeta(runState, messageId)),
           robust,
         )
         ensureCreated()
@@ -2021,7 +2049,12 @@ export class InvokeService {
             if (robust !== null) pushStableDelta(robust, reasoning)
             const now = Date.now()
             if (now - lastPersist >= PERSIST_INTERVAL_MS) {
-              this.persistPartial(messageId, displayedText, reasoning)
+              this.persistPartial(
+                messageId,
+                displayedText,
+                reasoning,
+                this.payloadMeta(runState, messageId),
+              )
               lastPersist = now
               checkStreamBudget(text)
             }
@@ -2030,7 +2063,12 @@ export class InvokeService {
             if (!hidden) sink.emit('message.reasoning', { messageId, textDelta: ev.text })
             const now = Date.now()
             if (now - lastPersist >= PERSIST_INTERVAL_MS) {
-              this.persistPartial(messageId, displayedText, reasoning)
+              this.persistPartial(
+                messageId,
+                displayedText,
+                reasoning,
+                this.payloadMeta(runState, messageId),
+              )
               lastPersist = now
             }
           } else if (ev.type === 'usage') {
@@ -2047,7 +2085,14 @@ export class InvokeService {
       } catch (err) {
         if (controller.signal.aborted) {
           if (text.trim().length > 0 || reasoning.trim().length > 0) ensureCreated()
-          this.markAborted(room.id, messageId, text, reasoning, budgetAbortBilling())
+          this.markAborted(
+            room.id,
+            messageId,
+            text,
+            reasoning,
+            budgetAbortBilling(),
+            this.payloadMeta(runState, messageId),
+          )
           if (budgetHitReason) {
             this.reportBudgetHit(room.id, readBudget(this.repos, room), budgetHitReason, 'stream')
           }
@@ -2130,7 +2175,14 @@ export class InvokeService {
           }${upstream ? `｜上游明细：${upstream}` : ''}`,
         )
         if (text.trim().length > 0 || reasoning.trim().length > 0) ensureCreated()
-        this.markFailed(room.id, messageId, key, text, reasoning)
+        this.markFailed(
+          room.id,
+          messageId,
+          key,
+          text,
+          reasoning,
+          this.payloadMeta(runState, messageId),
+        )
         return 'failed'
       }
     }
@@ -2138,7 +2190,14 @@ export class InvokeService {
     // 部分适配器在中止时静默结束生成器，这里统一按中止收口
     if (controller.signal.aborted) {
       if (text.trim().length > 0 || reasoning.trim().length > 0) ensureCreated()
-      this.markAborted(room.id, messageId, text, reasoning, budgetAbortBilling())
+      this.markAborted(
+        room.id,
+        messageId,
+        text,
+        reasoning,
+        budgetAbortBilling(),
+        this.payloadMeta(runState, messageId),
+      )
       if (budgetHitReason) {
         this.reportBudgetHit(room.id, readBudget(this.repos, room), budgetHitReason, 'stream')
       }
@@ -2327,10 +2386,18 @@ export class InvokeService {
             refs,
             ...(refsOmitted > 0 ? { refsOmitted } : {}),
             ...(reasoning.length > 0 ? { reasoning } : {}),
+            invokeId: runState.invokeId,
+            seq: this.payloadMeta(runState, messageId).seq,
           })
         : facilitation
-          ? JSON.stringify({ type: 'text', text: facilitationText, kind: 'facilitation' })
-          : buildPayloadJson(canonicalText, reasoning)
+          ? JSON.stringify({
+              type: 'text',
+              text: facilitationText,
+              kind: 'facilitation',
+              invokeId: runState.invokeId,
+              seq: this.payloadMeta(runState, messageId).seq,
+            })
+          : buildPayloadJson(canonicalText, reasoning, this.payloadMeta(runState, messageId))
     // 汇总帖的原帖索引必须在落库终稿里保留，否则用时更新会把它覆盖掉
     if (invokeOptions.summaryOf?.length && !facilitation) {
       try {
@@ -2460,6 +2527,7 @@ export class InvokeService {
     const sink = this.hub.sinkFor(room.id)
     const hidden = invokeOptions.quiet === true
     const round = runState.toolRound + 1
+    const seq = this.takeMessageSeq(runState)
     const roundInjectBudget = toolRoundInjectBudget(target.config)
     const toolContext = {
       room,
@@ -2480,6 +2548,8 @@ export class InvokeService {
       round,
       prepared.map((item) => item.record),
       'streaming',
+      seq,
+      hidden,
     )
     if (!hidden) sink.emit('message.created', { message: toMessageDto(message) })
 
@@ -2489,7 +2559,7 @@ export class InvokeService {
       (calls) => {
         const updated = this.repos.messages.finish(message.id, {
           status: 'streaming',
-          payloadJson: toolPayloadJson(round, runState.invokeId, parentMessageId, calls),
+          payloadJson: toolPayloadJson(round, runState.invokeId, parentMessageId, calls, undefined, seq, hidden),
         })
         if (updated && !hidden) sink.emit('message.updated', { message: toMessageDto(updated) })
       },
@@ -2505,6 +2575,8 @@ export class InvokeService {
         parentMessageId,
         result.records,
         result.artifacts,
+        seq,
+        hidden,
       ),
     })
     if (finished && !hidden) sink.emit('message.updated', { message: toMessageDto(finished) })
@@ -2545,6 +2617,8 @@ export class InvokeService {
     if (!result.injection) return 'spoken'
 
     // 续答：新一轮独立消息；工具结果只作为本轮不可信资料，不写入历史
+    // 同一 invoke 的续答沿用任务锚点与递增序号，前端据此与工具轮聚合成一张卡
+    const nextSeq = this.takeMessageSeq(runState)
     const next = this.repos.messages.create({
       roomId: room.id,
       senderKind: 'persona',
@@ -2553,9 +2627,15 @@ export class InvokeService {
       modelConfigId: target.config.id,
       type: invokeOptions.quiet === true ? 'status' : 'text',
       status: 'streaming',
-      payloadJson: JSON.stringify({ type: 'text', text: '' }),
+      payloadJson: JSON.stringify({
+        type: 'text',
+        text: '',
+        invokeId: runState.invokeId,
+        seq: nextSeq,
+      }),
     })
     runState.messageIds.push(next.id)
+    runState.seqByMessageId.set(next.id, nextSeq)
     return this.runOne(
       room,
       target,
@@ -2650,6 +2730,7 @@ export class InvokeService {
       room,
       personaId: target.persona.id,
     })
+    const seq = this.takeMessageSeq(runState)
     const message = this.createToolMessage(
       room,
       target,
@@ -2658,6 +2739,8 @@ export class InvokeService {
       round,
       prepared.map((item) => item.record),
       'done',
+      seq,
+      hidden,
     )
     if (!hidden) {
       this.hub.sinkFor(room.id).emit('message.created', { message: toMessageDto(message) })
@@ -2673,6 +2756,8 @@ export class InvokeService {
     round: number,
     calls: ToolCallRecord[],
     status: 'streaming' | 'done',
+    seq: number,
+    hidden: boolean,
   ): MessageRow {
     return this.repos.messages.create({
       roomId: room.id,
@@ -2682,7 +2767,7 @@ export class InvokeService {
       modelConfigId: null,
       type: 'tool',
       status,
-      payloadJson: toolPayloadJson(round, invokeId, parentMessageId, calls),
+      payloadJson: toolPayloadJson(round, invokeId, parentMessageId, calls, undefined, seq, hidden),
       searchText: null,
     })
   }
@@ -2817,11 +2902,16 @@ export class InvokeService {
    * 半截正文落盘：无论成功、失败还是中止，控制标记都不进入载荷。
    * 否则断线重连或失败留档会把模型原始调用标记当成正文展示。
    */
-  private persistPartial(messageId: string, text: string, reasoning: string): void {
+  private persistPartial(
+    messageId: string,
+    text: string,
+    reasoning: string,
+    meta: PayloadTaskMeta,
+  ): void {
     const safeText = cutControlMarkers(text)
     this.repos.messages.persistContent(
       messageId,
-      buildPayloadJson(safeText, reasoning),
+      buildPayloadJson(safeText, reasoning, meta),
       safeText,
     )
   }
@@ -2836,8 +2926,11 @@ export class InvokeService {
     partial: string,
     reasoning: string,
     billing?: AbortBilling,
+    meta: PayloadTaskMeta = {},
   ): void {
-    if (partial.length > 0 || reasoning.length > 0) this.persistPartial(messageId, partial, reasoning)
+    if (partial.length > 0 || reasoning.length > 0) {
+      this.persistPartial(messageId, partial, reasoning, meta)
+    }
     this.repos.messages.finish(messageId, { status: 'aborted', ...billing })
     this.hub.sinkFor(roomId).emit('message.aborted', {
       messageId,
@@ -2852,9 +2945,10 @@ export class InvokeService {
     errorKey: string,
     partial = '',
     reasoning = '',
+    meta: PayloadTaskMeta = {},
   ): void {
     if (partial.length > 0 || reasoning.length > 0) {
-      this.persistPartial(messageId, partial, reasoning)
+      this.persistPartial(messageId, partial, reasoning, meta)
     }
     this.repos.messages.finish(messageId, { status: 'failed' })
     this.hub.sinkFor(roomId).emit('message.failed', { messageId, errorKey })

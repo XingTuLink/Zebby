@@ -17,6 +17,12 @@ export function payloadPlainText(payloadJson: string): string {
   return ''
 }
 
+/** 一次受理的任务锚点与片段序号：前端据此把同一任务的多条消息聚合成一张卡片 */
+export interface PayloadTaskMeta {
+  invokeId?: string
+  seq?: number
+}
+
 /** 工具记录消息载荷；calls 为当前全量快照，artifacts 为本轮新增产物 */
 export function toolPayloadJson(
   round: number,
@@ -24,6 +30,8 @@ export function toolPayloadJson(
   parentMessageId: string,
   calls: ToolCallRecord[],
   artifacts?: ArtifactRef[],
+  seq?: number,
+  hidden?: boolean,
 ): string {
   return JSON.stringify({
     type: 'tool',
@@ -32,15 +40,23 @@ export function toolPayloadJson(
     parentMessageId,
     calls,
     ...(artifacts && artifacts.length > 0 ? { artifacts } : {}),
+    ...(seq !== undefined ? { seq } : {}),
+    ...(hidden ? { hidden: true } : {}),
   })
 }
 
 /** 思考过程为空时不写 reasoning 字段，保持载荷简洁 */
-export function buildPayloadJson(text: string, reasoning: string): string {
+export function buildPayloadJson(
+  text: string,
+  reasoning: string,
+  meta: PayloadTaskMeta = {},
+): string {
   return JSON.stringify({
     type: 'text',
     text,
     ...(reasoning.length > 0 ? { reasoning } : {}),
+    ...(meta.invokeId ? { invokeId: meta.invokeId } : {}),
+    ...(meta.seq !== undefined ? { seq: meta.seq } : {}),
   })
 }
 

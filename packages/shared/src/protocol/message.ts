@@ -174,6 +174,10 @@ export const messagePayloadSchema = z.discriminatedUnion('type', [
       summaryOf: z.array(z.string().min(1)).max(10).optional(),
       /** presentation 标记：facilitation=纯调度记录，前端渲染为单行动作条 */
       kind: z.literal('facilitation').optional(),
+      /** 本次受理的任务锚点；旧消息没有，前端按父消息兼容旧并链 */
+      invokeId: z.string().min(1).optional(),
+      /** 本次受理内的消息片段序号；旧消息没有 */
+      seq: z.number().int().nonnegative().optional(),
     })
     .strict(),
   z
@@ -193,13 +197,25 @@ export const messagePayloadSchema = z.discriminatedUnion('type', [
       refsOmitted: z.number().int().nonnegative().optional(),
       /** 带引用的消息同样可以携带媒体（例如「引用这条并补一段语音」） */
       attachments: z.array(mediaAttachmentSchema).max(MESSAGE_ATTACHMENTS_MAX).optional(),
+      /** 本次受理的任务锚点；旧消息没有，前端按父消息兼容旧并链 */
+      invokeId: z.string().min(1).optional(),
+      /** 本次受理内的消息片段序号；旧消息没有 */
+      seq: z.number().int().nonnegative().optional(),
     })
     .strict(),
   z
     .object({ type: z.literal('system'), text: z.string(), kind: z.string().max(80).optional() })
     .strict(),
   z
-    .object({ type: z.literal('status'), text: z.string(), kind: z.string().max(80).optional() })
+    .object({
+      type: z.literal('status'),
+      text: z.string(),
+      kind: z.string().max(80).optional(),
+      /** 本次受理的任务锚点；旧消息没有 */
+      invokeId: z.string().min(1).optional(),
+      /** 本次受理内的消息片段序号；旧消息没有 */
+      seq: z.number().int().nonnegative().optional(),
+    })
     .strict(),
   z
     .object({
@@ -212,6 +228,10 @@ export const messagePayloadSchema = z.discriminatedUnion('type', [
       calls: z.array(toolCallRecordSchema),
       /** 本轮工具调用新增/变更的工作区文件，挂在本轮工具消息上 */
       artifacts: artifactRefsSchema.optional(),
+      /** 本次受理内的消息片段序号；旧消息没有 */
+      seq: z.number().int().nonnegative().optional(),
+      /** 计划中间步骤等内部工具记录：只落库追溯，不上时间线 */
+      hidden: z.boolean().optional(),
     })
     .strict(),
   // 纯产物输出：没有正文，只承载产物卡（定时任务报告用）

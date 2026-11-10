@@ -26,8 +26,18 @@ export interface RoomNotice {
   leaves: string[]
 }
 
+/** 同一 invoke 的任务组：正文片段按序展示，工具轮收进可折叠过程区 */
+export interface InvokeGroup {
+  invokeId: string
+  rows: MessageDto[]
+  contents: MessageDto[]
+  tools: MessageDto[]
+  anchor: MessageDto
+}
+
 export type TimelineNode =
   | { kind: 'msg'; msg: MessageDto }
+  | { kind: 'process'; group: InvokeGroup }
   | { kind: 'notice'; notice: RoomNotice }
   | { kind: 'evidence'; evidence: EvidenceDto }
 

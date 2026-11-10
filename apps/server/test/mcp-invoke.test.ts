@@ -301,6 +301,11 @@ describe('工具调用多轮链路', () => {
     expect(timeline[1]!.payload.text).toBe('让我查一下。')
     expect(timeline[3]!.payload.text).toContain('Zebby 是一个多模型讨论室')
 
+    // 同一任务的多条消息共享任务锚点，片段序号按创建顺序递增
+    const taskRows = timeline.filter((m) => m.type === 'tool' || m.senderKind === 'persona')
+    expect(new Set(taskRows.map((m) => m.payload.invokeId)).size).toBe(1)
+    expect(taskRows.map((m) => m.payload.seq)).toEqual([0, 1, 2])
+
     const tool = timeline[2]!
     expect(tool.senderKind).toBe('system')
     expect(tool.payload.round).toBe(1)
@@ -392,6 +397,9 @@ describe('工具调用多轮链路', () => {
     expect(tool.payload.calls[0].status).toBe('ok')
     const answer = timeline.find((m) => m.type === 'text' && m.senderKind === 'persona')!
     expect(answer.payload.text).toContain('Zebby 是一个多模型讨论室')
+    // 首轮正文被静默隐藏后，工具轮与续答仍共享同一任务锚点，供前端聚合成一张卡
+    expect(tool.payload.invokeId).toBe(answer.payload.invokeId)
+    expect(tool.payload.seq).toBeLessThan(answer.payload.seq)
     expect(h.captured).toHaveLength(2)
     expect(h.captured[1]).toContain('外部工具结果')
   }, 10000)
