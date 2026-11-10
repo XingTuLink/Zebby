@@ -3,6 +3,12 @@
  * 宿主执行后另起一条工具记录消息，再让模型继续作答。
  */
 
+/**
+ * 单个工具请求块的正文上限：宿主解析工具块时按同一常量截断，
+ * 提示词只引用它、不另写数字，避免两处口径漂移。
+ */
+export const TOOL_REQUEST_BODY_MAX = 12_000
+
 export const TOOLS_PREAMBLE =
   '【可用工具】\n' +
   '你可以调用下列工具。工具由宿主执行，你只需要在正文最末尾输出一个工具请求块，不要自己编造工具结果。'
@@ -18,7 +24,7 @@ export function toolsRules(maxCalls: number, shellEnabled = false): string {
       '再 sheet.write 生成新文件，正文写“已生成 月报.xlsx，1—3 月合计 320 万”，不要复述表格。\n',
     `- 每次最多请求 ${maxCalls} 个调用，每个调用单独一个块，全部放在正文最末尾。\n`,
     '- 请求格式：```zebby-tool\n{"server":"服务器名","tool":"工具名","arguments":{}}\n```\n',
-    '- 单个工具块尽量控制在 3000 字符以内：块太长会把模型的单次输出额度用光，块会被截断而无法执行。\n',
+    `- 单个工具块尽量控制在 ${TOOL_REQUEST_BODY_MAX} 字符以内：块太长会把模型的单次输出额度用光，块会被截断而无法执行。\n`,
     '- 说了"现在开始生成/执行"就必须在本次回复末尾带上对应的工具块；只宣布下一步却不调用，视为没做。\n',
     '- `内置工具` 直接读写本房间工作区：表格用 sheet.list / sheet.read / sheet.write，文档用 doc.write / pdf.write，计算转换用 run_js。\n',
   ]

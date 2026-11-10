@@ -1,10 +1,11 @@
 import { TOOL_CALLS_PER_ROUND_DEFAULT } from '@zebby/shared'
+import { TOOL_REQUEST_BODY_MAX } from '@zebby/prompts'
 import { z } from 'zod'
 
 /** 单轮最多采纳的工具请求数 */
 export const TOOL_REQUESTS_PER_ROUND = TOOL_CALLS_PER_ROUND_DEFAULT
-/** 单个请求块的正文上限（大脚本命令靠 fs.write 落盘，这里留出余量） */
-const REQUEST_BODY_MAX = 12000
+/** 单个请求块的正文上限（大脚本命令靠 fs.write 落盘，这里留出余量）；与提示词同源 */
+const REQUEST_BODY_MAX = TOOL_REQUEST_BODY_MAX
 /** 块后单独一行收尾语的字数上限：模型常写"（正在执行）"这类收尾，不该把请求作废 */
 const TAIL_SLACK = 40
 

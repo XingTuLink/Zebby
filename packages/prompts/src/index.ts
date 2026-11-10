@@ -27,6 +27,7 @@ export {
 } from './plan.js'
 export {
   TOOLS_PREAMBLE,
+  TOOL_REQUEST_BODY_MAX,
   toolsRules,
   buildToolsDirective,
 } from './tools.js'
