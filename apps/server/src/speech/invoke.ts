@@ -35,7 +35,7 @@ import {
   type TaskPlanOptions,
   type TaskPlanStepOptions,
 } from './context.js'
-import { PlanService, type PlanBundle } from '../domain/plan.js'
+import { PlanService, parseStepDependsOn, type PlanBundle } from '../domain/plan.js'
 import { resolveContextWindowChars } from '../domain/doc-retrieval.js'
 import {
   MeetingActionService,
@@ -1586,6 +1586,8 @@ export class InvokeService {
         status: step.status,
         ...(step.outputSummary ? { outputSummary: step.outputSummary } : {}),
         ...(step.error ? { error: step.error } : {}),
+        ...(step.assigneeName ? { assignee: step.assigneeName } : {}),
+        ...(step.assigneeFallback ? { assigneeFallback: true } : {}),
       })),
     })
   }
@@ -1654,11 +1656,26 @@ export class InvokeService {
       )
     if (!goal || !shouldPlanChat(goal) || controller.signal.aborted) return fallback()
 
+    // 可分工名额：只给在席且模型可用的分身，规划按显示名匹配
+    const roster = this.eligibleTargets(room).map((member) => ({
+      personaId: member.persona.id,
+      name: member.persona.name,
+    }))
     const invokePlanner = (plan: TaskPlanOptions) =>
-      this.invokePlanPhase(room, target, triggerTs, plan, controller)
-    let bundle = await this.plans.start({ roomId: room.id, goal }, invokePlanner)
+      this.invokePlanPhase(
+        room,
+        target,
+        triggerTs,
+        { ...plan, roster: roster.map((member) => member.name) },
+        controller,
+      )
+    const started = await this.plans.start(
+      { roomId: room.id, goal, roster },
+      invokePlanner,
+    )
     // 拆不出两步就按原样回答，不把规划失败变成发言失败
-    if (!bundle) return fallback()
+    if (!started) return fallback()
+    let bundle: PlanBundle = started
 
     // 计划卡：整份计划挂一条消息，执行中持续刷新，结束后保留回看
     const planCardId = this.createPlanCard(room.id, bundle, runState.invokeId)
@@ -1674,6 +1691,8 @@ export class InvokeService {
       exhausted: null,
     }
     runState.planBudget = planBudget
+    /** 同批计划步骤并发上限：复用会议点名的并行人数上限（缺省 3） */
+    const maxParallel = Math.min(5, Math.max(1, settings.maxParallelCallOns ?? 3))
     // 总时长到点：中止当前步骤；收口环节用独立控制器，保证还能给出一句结论
     const deadlineTimer = setTimeout(() => {
       if (planBudget.exhausted) return
@@ -1693,8 +1712,8 @@ export class InvokeService {
         /** 预算耗尽的维度：不再启动后续步骤，转去收口 */
         let budgetStop: 'rounds' | 'duration' | null = null
 
-        for (const step of bundle.steps) {
-          if (step.status !== 'pending') continue
+        // 依赖调度：按就绪批次执行，同批步骤共享批次开始前的快照、互不可见
+        for (;;) {
           if (planBudget.exhausted) {
             budgetStop = planBudget.exhausted
             break
@@ -1704,60 +1723,155 @@ export class InvokeService {
             this.syncPlanCard(room.id, planCardId, bundle, runState.invokeId, 'abandoned', 'aborted')
             return 'aborted'
           }
-          const isFinal = step.ordinal === bundle.steps.length
-          this.plans.markStep(step, 'running', { startedAt: new Date() })
-          this.syncPlanCard(room.id, planCardId, bundle, runState.invokeId, 'running', 'streaming')
-          const result = await this.runChatStep(
-            room,
-            target,
-            messageId,
-            controller,
-            triggerTs,
-            autoChain,
-            invokeOptions,
-            runState,
-            preCreated,
-            {
-              index: step.ordinal,
-              total: bundle.steps.length,
-              title: step.title,
-              instruction: step.instruction,
-              priorSteps,
-              isFinal,
-            },
+          const rows = this.repos.plans.listSteps(bundle.plan.id)
+          const pending = rows.filter((step) => step.status === 'pending')
+          if (pending.length === 0) break
+          const succeeded = new Set(
+            rows.filter((step) => step.status === 'succeeded').map((step) => step.ordinal),
           )
-          lastOutcome = result.outcome
-          if (isFinal) finalAttempted = true
+          const ready = pending.filter((step) =>
+            this.planStepDeps(step, bundle.steps.length).every((dep) => succeeded.has(dep)),
+          )
+          if (ready.length === 0) {
+            // 依赖的步骤已被跳过或失败，这些步骤永远等不到：交给重规划补位
+            failure = 'deps-unavailable'
+            break
+          }
+
+          const targets = new Map(this.eligibleTargets(room).map((item) => [item.persona.id, item]))
+          const executorOf = (step: PlanStepRow): string =>
+            step.ordinal === bundle.steps.length
+              ? target.persona.id
+              : (step.assigneePersonaId && targets.get(step.assigneePersonaId)?.persona.id) ||
+                target.persona.id
+          // 同批最多 maxParallel 步，且同一个分身不在同批并发
+          const batch: PlanStepRow[] = []
+          const usedExecutors = new Set<string>()
+          for (const step of ready) {
+            if (batch.length >= maxParallel) break
+            const executorId = executorOf(step)
+            if (usedExecutors.has(executorId)) continue
+            usedExecutors.add(executorId)
+            batch.push(step)
+          }
+          const batchPrior = priorSteps.slice()
+
+          const attempts = await Promise.all(
+            batch.map((step) => {
+              const isFinal = step.ordinal === bundle.steps.length
+              // 汇总步固定由触发人执行，答复气泡归属于发起请求的人
+              const stepTarget = isFinal ? target : (targets.get(executorOf(step)) ?? target)
+              return this.runPlanStep(
+                room,
+                stepTarget,
+                messageId,
+                controller,
+                triggerTs,
+                autoChain,
+                invokeOptions,
+                runState,
+                preCreated,
+                step,
+                bundle.steps.length,
+                batchPrior,
+                isFinal,
+              )
+            }),
+          )
+
+          const failedSteps: PlanStepRow[] = []
+          for (let index = 0; index < batch.length; index += 1) {
+            const step = batch[index]!
+            const result = attempts[index]!
+            lastOutcome = result.outcome
+            if (step.ordinal === bundle.steps.length) finalAttempted = true
+            const text = result.outcome === 'spoken' ? result.text.trim() : ''
+            if (text.length === 0) {
+              failedSteps.push(step)
+              continue
+            }
+            const summary = compactForSummary(text)
+            this.plans.markStep(step, 'succeeded', {
+              outputSummary: summary,
+              finishedAt: new Date(),
+            })
+            priorSteps.push({
+              title: step.title,
+              status: 'succeeded',
+              outputSummary: summary,
+              outputText: text.slice(0, CHAT_PLAN_STEP_OUTPUT_MAX),
+            })
+          }
+
+          // 中止优先处理：整批结果可能都不完整，不把未完成算成失败
           if (controller.signal.aborted) {
-            // 总时长耗尽触发的中止按预算收口，不记为失败或用户放弃
             if (planBudget.exhausted === 'duration') {
               budgetStop = 'duration'
               break
             }
-            // 用户中止：计划整体标记放弃，不再把当前步算作失败
             this.plans.finish(bundle, 'abandoned', 'aborted')
             this.syncPlanCard(room.id, planCardId, bundle, runState.invokeId, 'abandoned', 'aborted')
             return 'aborted'
           }
-          const text = result.outcome === 'spoken' ? result.text.trim() : ''
-          if (text.length === 0) {
-            failure = `step-${step.ordinal}-${result.outcome}`
-            this.plans.markStep(step, 'failed', { error: failure, finishedAt: new Date() })
-            this.syncPlanCard(room.id, planCardId, bundle, runState.invokeId, 'running', 'streaming')
-            break
-          }
-          const summary = compactForSummary(text)
-          this.plans.markStep(step, 'succeeded', {
-            outputSummary: summary,
-            finishedAt: new Date(),
-          })
           this.syncPlanCard(room.id, planCardId, bundle, runState.invokeId, 'running', 'streaming')
-          priorSteps.push({
-            title: step.title,
-            status: 'succeeded',
-            outputSummary: summary,
-            outputText: text.slice(0, CHAT_PLAN_STEP_OUTPUT_MAX),
-          })
+
+          // 只重试失败的步骤，同批成功结果保留；仍失败再走重规划
+          for (const step of failedSteps) {
+            const latest =
+              this.repos.plans.listSteps(bundle.plan.id).find((row) => row.id === step.id) ?? step
+            const isFinal = latest.ordinal === bundle.steps.length
+            const retryTarget = isFinal
+              ? target
+              : (targets.get(executorOf(latest)) ?? target)
+            const retry = await this.runPlanStep(
+              room,
+              retryTarget,
+              messageId,
+              controller,
+              triggerTs,
+              autoChain,
+              invokeOptions,
+              runState,
+              preCreated,
+              latest,
+              bundle.steps.length,
+              priorSteps,
+              isFinal,
+            )
+            lastOutcome = retry.outcome
+            if (controller.signal.aborted) {
+              if (planBudget.exhausted === 'duration') {
+                budgetStop = 'duration'
+              } else {
+                this.plans.finish(bundle, 'abandoned', 'aborted')
+                this.syncPlanCard(room.id, planCardId, bundle, runState.invokeId, 'abandoned', 'aborted')
+                return 'aborted'
+              }
+              break
+            }
+            const retryText = retry.outcome === 'spoken' ? retry.text.trim() : ''
+            if (retryText.length === 0) {
+              failure = `step-${latest.ordinal}-${retry.outcome}`
+              this.plans.markStep(latest, 'failed', {
+                error: failure,
+                finishedAt: new Date(),
+              })
+              continue
+            }
+            const summary = compactForSummary(retryText)
+            this.plans.markStep(latest, 'succeeded', {
+              outputSummary: summary,
+              finishedAt: new Date(),
+            })
+            priorSteps.push({
+              title: latest.title,
+              status: 'succeeded',
+              outputSummary: summary,
+              outputText: retryText.slice(0, CHAT_PLAN_STEP_OUTPUT_MAX),
+            })
+          }
+          if (budgetStop || failure) break
+          this.syncPlanCard(room.id, planCardId, bundle, runState.invokeId, 'running', 'streaming')
           // 工具轮额度用完：后续步骤不再执行，交给收口把已完成部分讲清楚
           if (planBudget.usedToolRounds >= planBudget.maxToolRounds) {
             planBudget.exhausted = 'rounds'
@@ -1940,6 +2054,57 @@ export class InvokeService {
       outcome,
       text: row ? payloadText(row.payloadJson) : '',
     }
+  }
+
+  /**
+   * 本步依赖：缺省沿用「依赖上一步」的串行默认，[] 表示无依赖可并行；
+   * 汇总步强制依赖全部前序步骤，保证并行产出被合并进来。
+   */
+  private planStepDeps(step: PlanStepRow, total: number): number[] {
+    const declared = parseStepDependsOn(step.dependsOn)?.filter((n) => n < step.ordinal) ?? null
+    if (step.ordinal === total) {
+      const all = Array.from({ length: Math.max(0, total - 1) }, (_, index) => index + 1)
+      return [...new Set([...(declared ?? []), ...all])]
+    }
+    return declared ?? (step.ordinal > 1 ? [step.ordinal - 1] : [])
+  }
+
+  /** 执行计划中的一个步骤：标记运行、刷新计划卡，再走静默/最终答复链路 */
+  private async runPlanStep(
+    room: RoomRow,
+    stepTarget: InvokeTarget,
+    messageId: string,
+    controller: AbortController,
+    triggerTs: number,
+    autoChain: boolean,
+    invokeOptions: RunInvokeOptions,
+    runState: InvokeRunState,
+    preCreated: boolean,
+    step: PlanStepRow,
+    total: number,
+    priorSteps: PlanStepSummary[],
+    isFinal: boolean,
+  ): Promise<{ outcome: RunOutcome; text: string }> {
+    this.plans.markStep(step, 'running', { startedAt: new Date() })
+    return this.runChatStep(
+      room,
+      stepTarget,
+      messageId,
+      controller,
+      triggerTs,
+      autoChain,
+      invokeOptions,
+      runState,
+      preCreated,
+      {
+        index: step.ordinal,
+        total,
+        title: step.title,
+        instruction: step.instruction,
+        priorSteps,
+        isFinal,
+      },
+    )
   }
 
   /**

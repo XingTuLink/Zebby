@@ -218,6 +218,13 @@
       "when": 1793859997093,
       "tag": "0030_fantastic_khan",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "6",
+      "when": 1794321471078,
+      "tag": "0031_panoramic_famine",
+      "breakpoints": true
     }
   ]
 }

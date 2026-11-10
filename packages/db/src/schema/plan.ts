@@ -60,6 +60,14 @@ export const planSteps = sqliteTable(
     outputSummary: text('output_summary'),
     /** 失败原因键 */
     error: text('error'),
+    /** 分派给的席位分身；为空表示由触发人本人执行 */
+    assigneePersonaId: text('assignee_persona_id'),
+    /** 执行人显示名：规划里写了但不可用时保留原名字，便于卡片标注回退 */
+    assigneeName: text('assignee_name'),
+    /** 规划指定的人不在席或模型不可用，执行时已回退给触发人 */
+    assigneeFallback: integer('assignee_fallback', { mode: 'boolean' }).notNull().default(false),
+    /** 依赖的前序步骤序号 JSON 数组；为空表示默认依赖上一步 */
+    dependsOn: text('depends_on'),
     startedAt: integer('started_at', { mode: 'timestamp_ms' }),
     finishedAt: integer('finished_at', { mode: 'timestamp_ms' }),
     createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),

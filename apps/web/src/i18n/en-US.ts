@@ -49,6 +49,8 @@ export const enUS: TranslationDict = {
     stop: 'Stop',
     stopping: 'Stopping…',
     failedReason: 'Failed: {{reason}}',
+    assignee: 'By {{name}}',
+    assigneeFallback: '{{name}} unavailable, fell back',
     status: {
       running: 'Running',
       succeeded: 'Done',

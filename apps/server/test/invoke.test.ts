@@ -765,6 +765,140 @@ describe('群聊计划', () => {
     client.ws.close()
   })
 
+  test('计划按依赖分批：不同分身并行执行，汇总步合并全部产出', async () => {
+    let planJson = ''
+    let active = 0
+    let peak = 0
+    const captured: any[] = []
+    const fetchImpl: FetchLike = async (_input, init) => {
+      const body = JSON.parse(String(init?.body ?? '{}'))
+      captured.push(body)
+      const system = JSON.stringify(body.messages ?? [])
+      const content =
+        system.includes('先规划再执行') || system.includes('重规划模式')
+          ? planJson
+          : system.includes('本步是最后一步')
+            ? '最终答复'
+            : system.includes('查产品定位')
+              ? '产品结论'
+              : system.includes('查竞品差异')
+                ? '竞品结论'
+                : '普通回复'
+      // 并行步骤同时请求模型：用一小段延迟让两路真正重叠
+      if (system.includes('本步不是最后一步')) {
+        active += 1
+        peak = Math.max(peak, active)
+        await new Promise((resolve) => setTimeout(resolve, 40))
+        active -= 1
+      }
+      const encoder = new TextEncoder()
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(
+            encoder.encode(`data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n`),
+          )
+          controller.enqueue(
+            encoder.encode(
+              `data: ${JSON.stringify({ usage: { prompt_tokens: 10, completion_tokens: 4 } })}\n\n`,
+            ),
+          )
+          controller.enqueue(encoder.encode('data: [DONE]\n\n'))
+          controller.close()
+        },
+      })
+      return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    }
+
+    const h = await setup(fetchImpl)
+    const leader = await makePersona(h.app, 'leader', '主理人')
+    const researcherB = await makePersona(h.app, 'research-b', '调研乙')
+    const researcherC = await makePersona(h.app, 'research-c', '调研丙')
+    const roomId = await openRoom(
+      h.app,
+      [leader.personaId, researcherB.personaId, researcherC.personaId],
+      AUTO_CHAIN_OFF,
+    )
+    planJson = JSON.stringify({
+      steps: [
+        {
+          title: '查产品定位',
+          instruction: '查产品定位',
+          assignee: researcherB.personaName,
+          dependsOn: [],
+        },
+        {
+          title: '查竞品差异',
+          instruction: '查竞品差异',
+          assignee: researcherC.personaName,
+          dependsOn: [],
+        },
+        {
+          title: '汇总答复',
+          instruction: '合并两份调研并答复',
+          assignee: '不在席的人',
+        },
+      ],
+    })
+
+    const client = watch(roomId, h.port)
+    await client.hello()
+    await waitEvent(client.events, (e) => e.event === 'snapshot')
+
+    const question =
+      '请帮我系统梳理一下这个方案：先查清产品定位，再对照同类工具整理竞品差异，' +
+      '然后把两份调研合并成一段能直接发到群里的话，让大家一眼看懂重点和下一步。'
+    await postHuman(h.app, roomId, question)
+    const res = await invoke(h.app, roomId, { target: 'personas', personaIds: [leader.personaId] })
+    expect(res.status).toBe(202)
+    const done = await waitEvent(client.events, (e) => e.event === 'message.done')
+    expect(done.payload.text).toBe('最终答复')
+
+    // 两个无依赖步骤确实同时在跑
+    expect(peak).toBeGreaterThanOrEqual(2)
+
+    // 同一批共享批次开始前的快照：互相看不到对方的产出
+    const stepBodies = captured.filter((body) =>
+      JSON.stringify(body.messages).includes('本步不是最后一步'),
+    )
+    const productBody = stepBodies.find((body) =>
+      JSON.stringify(body.messages).includes('查产品定位'),
+    )!
+    const rivalBody = stepBodies.find((body) =>
+      JSON.stringify(body.messages).includes('查竞品差异'),
+    )!
+    expect(JSON.stringify(productBody.messages)).not.toContain('竞品结论')
+    expect(JSON.stringify(rivalBody.messages)).not.toContain('产品结论')
+
+    // 汇总步等全部前序完成，能同时看到两份产出
+    const finalBody = captured.find((body) =>
+      JSON.stringify(body.messages).includes('本步是最后一步'),
+    )!
+    const finalPrompt = JSON.stringify(finalBody.messages)
+    expect(finalPrompt).toContain('产品结论')
+    expect(finalPrompt).toContain('竞品结论')
+
+    // 计划卡展示分工与回退标注
+    const timeline = h.repos.messages.listLatest(roomId, 10)
+    const planPayload = timeline
+      .map((message) => JSON.parse(message.payloadJson))
+      .find((payload) => payload.type === 'plan')!
+    expect(planPayload.status).toBe('succeeded')
+    expect(planPayload.steps.map((step: any) => step.assignee)).toEqual([
+      researcherB.personaName,
+      researcherC.personaName,
+      '不在席的人',
+    ])
+    // 最后一步固定由触发人执行：没在席的执行人标为回退
+    expect(planPayload.steps[2].assigneeFallback).toBe(true)
+    expect(planPayload.steps[0].assigneeFallback).toBeUndefined()
+    expect(planPayload.steps.map((step: any) => step.outputSummary)).toEqual([
+      '产品结论',
+      '竞品结论',
+      '最终答复',
+    ])
+    client.ws.close()
+  })
+
   test('短寒暄不规划：一次生成直接回复', async () => {
     const { fetchImpl, calls } = planningFetch({
       plan: { steps: [{ title: '不该出现', instruction: '不该出现' }] },

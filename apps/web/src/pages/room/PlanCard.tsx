@@ -127,6 +127,20 @@ export function PlanCard({
                     <span className={cn('text-[10px]', PLAN_STEP_TONE[step.status])}>
                       {t(`plan.stepStatus.${step.status}`)}
                     </span>
+                    {step.assignee ? (
+                      <span
+                        className={cn(
+                          'rounded-tag px-1 text-[10px]',
+                          step.assigneeFallback
+                            ? 'bg-warning-soft text-warning'
+                            : 'bg-muted text-tertiary',
+                        )}
+                      >
+                        {step.assigneeFallback
+                          ? t('plan.assigneeFallback', { name: step.assignee })
+                          : t('plan.assignee', { name: step.assignee })}
+                      </span>
+                    ) : null}
                   </div>
                   {step.outputSummary ? (
                     <div className="mt-0.5 line-clamp-2 text-[11.5px] text-tertiary">

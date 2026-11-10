@@ -47,6 +47,8 @@ export const zhCN = {
     stop: '停止执行',
     stopping: '停止中…',
     failedReason: '失败原因：{{reason}}',
+    assignee: '执行：{{name}}',
+    assigneeFallback: '{{name}} 不可用，已回退',
     status: {
       running: '进行中',
       succeeded: '已完成',

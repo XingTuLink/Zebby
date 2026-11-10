@@ -26,6 +26,24 @@ export interface PlanSource {
   goal: string
   taskId?: string | null
   taskRunId?: string | null
+  /** 可在席执行的分身：规划里的 assignee 按显示名匹配，找不到则回退触发人 */
+  roster?: Array<{ personaId: string; name: string }>
+}
+
+/** 解析步骤依赖：null 表示沿用「依赖上一步」的串行默认，[] 表示无依赖可并行 */
+export function parseStepDependsOn(raw: string | null): number[] | null {
+  if (!raw) return null
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return null
+    const ordinals = parsed.filter(
+      (value): value is number => typeof value === 'number' && Number.isInteger(value) && value > 0,
+    )
+    return [...new Set(ordinals)]
+  } catch {
+    // 旧数据或坏值：按串行默认处理，不影响执行
+    return null
+  }
 }
 
 /** 规划请求：首版 revision=0；重规划带上一版失败证据 */
@@ -161,15 +179,25 @@ export class PlanService {
       revision: request.revision,
       reason: draft.reason ? draft.reason.slice(0, PLAN_REASON_MAX) : null,
     })
-    const steps = draft.steps.map((step, index) =>
-      this.repos.plans.createStep({
+    const roster = source.roster ?? []
+    const steps = draft.steps.map((step, index) => {
+      // 执行人按显示名匹配在席分身；匹配不到保留原名并标记回退
+      const wanted = step.assignee?.trim()
+      const matched = wanted ? roster.find((member) => member.name === wanted) : undefined
+      return this.repos.plans.createStep({
         planId: plan.id,
         ordinal: index + 1,
         title: step.title,
         instruction: step.instruction,
         status: 'pending',
-      }),
-    )
+        ...(wanted ? { assigneeName: wanted } : {}),
+        ...(matched ? { assigneePersonaId: matched.personaId } : {}),
+        ...(wanted && !matched ? { assigneeFallback: true } : {}),
+        ...(step.dependsOn !== undefined
+          ? { dependsOn: JSON.stringify([...new Set(step.dependsOn)]) }
+          : {}),
+      })
+    })
     return { plan, steps }
   }
 }
@@ -200,6 +228,18 @@ export function parsePlanDraft(text: string) {
       return true
     })
     .slice(0, PLAN_MAX_STEPS)
-    .map((step) => ({ title: step.title, instruction: step.instruction }))
+    .map((step, index) => {
+      // 依赖只允许指向前序步骤：越界、自指与未来步骤一律丢弃
+      const dependsOn =
+        step.dependsOn !== undefined
+          ? [...new Set(step.dependsOn)].filter((n) => n >= 1 && n <= index)
+          : undefined
+      return {
+        title: step.title,
+        instruction: step.instruction,
+        ...(step.assignee ? { assignee: step.assignee } : {}),
+        ...(dependsOn !== undefined ? { dependsOn } : {}),
+      }
+    })
   return { steps, reason: result.data.reason }
 }

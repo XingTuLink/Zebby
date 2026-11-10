@@ -162,6 +162,7 @@ import {
   visitorRoomScope,
 } from './domain/access.js'
 import { indexRoomDoc } from './domain/doc-index.js'
+import { parseStepDependsOn } from './domain/plan.js'
 import { ConfigActionError, applyConfigProposal } from './domain/config-center.js'
 import { validateSchedule } from './domain/scheduler.js'
 import type { TaskProposalStore } from './domain/task-proposal.js'
@@ -2074,16 +2075,22 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
         ...(plan.reason ? { reason: plan.reason } : {}),
         createdAt: plan.createdAt.getTime(),
         ...(plan.finishedAt ? { finishedAt: plan.finishedAt.getTime() } : {}),
-        steps: steps.map((step) => ({
-          ordinal: step.ordinal,
-          title: step.title,
-          instruction: step.instruction,
-          status: step.status,
-          ...(step.outputSummary ? { outputSummary: step.outputSummary } : {}),
-          ...(step.error ? { error: step.error } : {}),
-          ...(step.startedAt ? { startedAt: step.startedAt.getTime() } : {}),
-          ...(step.finishedAt ? { finishedAt: step.finishedAt.getTime() } : {}),
-        })),
+        steps: steps.map((step) => {
+          const dependsOn = parseStepDependsOn(step.dependsOn)
+          return {
+            ordinal: step.ordinal,
+            title: step.title,
+            instruction: step.instruction,
+            status: step.status,
+            ...(step.outputSummary ? { outputSummary: step.outputSummary } : {}),
+            ...(step.error ? { error: step.error } : {}),
+            ...(step.assigneeName ? { assignee: step.assigneeName } : {}),
+            ...(step.assigneeFallback ? { assigneeFallback: true } : {}),
+            ...(dependsOn ? { dependsOn } : {}),
+            ...(step.startedAt ? { startedAt: step.startedAt.getTime() } : {}),
+            ...(step.finishedAt ? { finishedAt: step.finishedAt.getTime() } : {}),
+          }
+        }),
       },
     })
   })

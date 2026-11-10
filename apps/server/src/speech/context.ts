@@ -698,6 +698,8 @@ export interface TaskPlanOptions {
   failure?: string | null
   /** 步骤数上限 */
   maxSteps: number
+  /** 可在席执行的分身名：群聊计划可把步骤分派给不同人 */
+  roster?: string[]
 }
 
 /** 计划步骤执行：本步任务与前序产出 */
@@ -1404,6 +1406,16 @@ function buildChatPlanBlock(plan: TaskPlanOptions): string {
     lines.push(`【已完成步骤】\n${formatPlanSteps(plan.priorSteps, true)}`)
   }
   if (plan.failure) lines.push(`【上次中断或未通过的原因】\n${plan.failure}`)
+  if (plan.roster && plan.roster.length > 0) {
+    lines.push(
+      `【可在席执行的分身】${plan.roster.join('、')}`,
+      [
+        '可以给步骤写可选的 assignee（必须是上面列出的名字），由不同分身执行；不写则由你本人执行。',
+        '依赖用可选的 dependsOn 表示：不写=依赖上一步（默认串行）；写 [] = 无依赖，可与其他无依赖步骤并行；写前序步骤序号=[1,2] 表示等这些步骤完成。',
+        '并行步骤互相看不到对方本轮的产出，只有依赖它们的后续步骤（尤其是汇总步骤）能看到全部摘要；因此最后一步不要指定 assignee。',
+      ].join('\n'),
+    )
+  }
   lines.push(
     `【步骤数上限】${plan.maxSteps}`,
     '这是规划环节，不是回答：不要回应用户，不要调用工具，不要输出静默标记或动作块，只输出 JSON。',

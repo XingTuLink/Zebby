@@ -12,6 +12,8 @@ export const PLAN_STEP_INSTRUCTION_MAX = 400
 export const PLAN_STEP_SUMMARY_MAX = 600
 /** 计划步骤数上限：规划提示词要求 2-6 步，这里留出重规划后的余量 */
 export const PLAN_MAX_STEPS = 8
+/** 步骤执行人名称上限：按名字匹配在席分身 */
+export const PLAN_ASSIGNEE_MAX = 60
 
 /**
  * 计划状态机：执行中 → 成功 / 失败 / 预算耗尽 / 被用户中止。
@@ -74,6 +76,10 @@ export const planCardStepSchema = z
     outputSummary: z.string().max(PLAN_STEP_SUMMARY_MAX).optional(),
     /** 失败/跳过原因键，前端按 i18n 渲染 */
     error: z.string().max(PLAN_REASON_MAX).optional(),
+    /** 执行人显示名：缺省表示由触发人本人执行 */
+    assignee: z.string().max(PLAN_ASSIGNEE_MAX).optional(),
+    /** 规划指定的人不可用，已回退给触发人 */
+    assigneeFallback: z.boolean().optional(),
   })
   .strict()
 export type PlanCardStep = z.infer<typeof planCardStepSchema>
@@ -87,6 +93,12 @@ export const planSnapshotStepSchema = z
     status: planStepStatusSchema,
     outputSummary: z.string().max(PLAN_STEP_SUMMARY_MAX).optional(),
     error: z.string().max(PLAN_REASON_MAX).optional(),
+    /** 执行人显示名：缺省表示由触发人本人执行 */
+    assignee: z.string().max(PLAN_ASSIGNEE_MAX).optional(),
+    /** 规划指定的人不可用，已回退给触发人 */
+    assigneeFallback: z.boolean().optional(),
+    /** 依赖的前序步骤序号；缺省表示默认依赖上一步，空数组表示无依赖可并行 */
+    dependsOn: z.array(z.number().int().positive().max(PLAN_MAX_STEPS)).max(PLAN_MAX_STEPS).optional(),
     /** epoch ms */
     startedAt: z.number().int().optional(),
     finishedAt: z.number().int().optional(),
@@ -122,6 +134,16 @@ export const planDraftSchema = z
           .object({
             title: z.string().trim().min(1).max(PLAN_STEP_TITLE_MAX),
             instruction: z.string().trim().min(1).max(PLAN_STEP_INSTRUCTION_MAX),
+            /** 分派给在席分身（按显示名匹配）；缺省由触发人本人执行 */
+            assignee: z.string().trim().min(1).max(PLAN_ASSIGNEE_MAX).optional(),
+            /**
+             * 依赖的前序步骤序号（1 起）。缺省表示依赖上一步（串行）；
+             * 空数组表示无依赖，可与其他无依赖步骤并行。
+             */
+            dependsOn: z
+              .array(z.number().int().positive().max(PLAN_MAX_STEPS))
+              .max(PLAN_MAX_STEPS)
+              .optional(),
           })
           .strict(),
       )
