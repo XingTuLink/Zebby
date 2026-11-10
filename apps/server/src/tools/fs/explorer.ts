@@ -19,6 +19,7 @@ import {
   type ExplorerTreeResponse,
 } from '@zebby/shared'
 import { resolveWorkspacePath, toDisplayPath, type RoomWorkspace } from '../workspace.js'
+import { assertSafeRemovalPath } from '../../domain/safe-remove.js'
 import { readTextFile, writeAtomic, FS_WRITE_MAX_BYTES } from './backend.js'
 
 /** 命中即整目录跳过的名称，与产物扫描一致 */
@@ -307,7 +308,10 @@ export function deleteWorkspaceEntry(workspace: RoomWorkspace, input: string): E
 
   try {
     if (statSync(target.abs).isDirectory()) {
-      rmSync(target.abs, { recursive: true, force: false })
+      rmSync(assertSafeRemovalPath(target.abs, { sandboxRoots: [workspace.root] }), {
+        recursive: true,
+        force: false,
+      })
     } else {
       unlinkSync(target.abs)
     }

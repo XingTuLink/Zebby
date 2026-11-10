@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ARTIFACT_REFS_MAX } from '@zebby/shared'
+import { assertSafeRemovalPath } from '../src/domain/safe-remove.js'
 import { buildArtifactRefs } from '../src/tools/artifact-scan.js'
 import type { RoomWorkspace } from '../src/tools/workspace.js'
 
@@ -27,7 +28,7 @@ writeFileSync(join(root, '工具产物', 'report.md'), '# hi', 'utf8')
 writeFileSync(join(root, '工具产物', 'data.json'), '{"a":1}', 'utf8')
 writeFileSync(join(root, '工具产物', 'book.xlsx'), 'x', 'utf8')
 
-afterAll(() => rmSync(root, { recursive: true, force: true }))
+afterAll(() => rmSync(assertSafeRemovalPath(root), { recursive: true, force: true }))
 
 test('把本轮登记的展示路径映射为产物引用', () => {
   const refs = buildArtifactRefs(workspace, ['工具产物/report.md', '工具产物/data.json'])

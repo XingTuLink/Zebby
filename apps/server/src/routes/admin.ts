@@ -24,6 +24,7 @@ import { ForeignKeyViolationError } from '@zebby/db'
 import { errorEnvelope, mapConstraint, readJson } from '../http.js'
 import { hashPassword } from '../auth/session.js'
 import { requirePermission } from '../domain/access.js'
+import { assertSafeRemovalPath } from '../domain/safe-remove.js'
 import { DEFAULT_WORKSPACE_ID } from '../domain.js'
 import {
   toAdminAccountDto,
@@ -339,7 +340,12 @@ export function registerAdminRoutes(
     repos.fileAssets.deleteByRoom(room.id)
     repos.rooms.delete(room.id)
     if (roomDeps.roomFilesDir) {
-      rmSync(join(roomDeps.roomFilesDir, room.id), { recursive: true, force: true })
+      rmSync(
+        assertSafeRemovalPath(join(roomDeps.roomFilesDir, room.id), {
+          sandboxRoots: [roomDeps.roomFilesDir],
+        }),
+        { recursive: true, force: true },
+      )
     }
     return c.body(null, 204)
   })

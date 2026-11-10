@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
+import { assertSafeRemovalPath } from '../src/domain/safe-remove.js'
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -50,7 +51,7 @@ afterEach(() => {
   }
   if (filesDir) {
     try {
-      rmSync(filesDir, { recursive: true, force: true })
+      rmSync(assertSafeRemovalPath(filesDir), { recursive: true, force: true })
     } catch {
       // 同上
     }

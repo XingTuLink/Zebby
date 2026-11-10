@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { createRepositories, openDatabase, type OpenedDatabase, type Repositories } from '@zebby/db'
 import { buildPersonaContext } from '../src/speech/context.js'
 import { DEFAULT_WORKSPACE_ID, ensureDefaults } from '../src/domain.js'
+import { assertSafeRemovalPath } from '../src/domain/safe-remove.js'
 
 let opened: OpenedDatabase | null = null
 let dbPath = ''
@@ -209,7 +210,7 @@ describe('技能注入 · 自由轨', () => {
         true,
       )
     } finally {
-      rmSync(root, { recursive: true, force: true })
+      rmSync(assertSafeRemovalPath(root), { recursive: true, force: true })
     }
   })
 })

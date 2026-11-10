@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { createRepositories, openDatabase, type OpenedDatabase, type Repositories } from '@zebby/db'
 import { DEFAULT_WORKSPACE_ID } from '../src/domain.js'
+import { assertSafeRemovalPath } from '../src/domain/safe-remove.js'
 import { ToolRunner } from '../src/mcp/tool-runner.js'
 
 let opened: OpenedDatabase | null = null
@@ -62,7 +63,7 @@ afterEach(() => {
   // 仅递归删除本用例 mkdtempSync 生成的临时目录，且必须确实位于系统临时目录下
   if (scratchDir && scratchDir.startsWith(tmpdir())) {
     try {
-      rmSync(scratchDir, { recursive: true, force: true })
+      rmSync(assertSafeRemovalPath(scratchDir), { recursive: true, force: true })
     } catch {
       // 临时目录偶发占用可留
     }

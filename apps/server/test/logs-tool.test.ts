@@ -4,6 +4,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Repositories, RoomRow } from '@zebby/db'
+import { assertSafeRemovalPath } from '../src/domain/safe-remove.js'
 import {
   LOG_LINE_MAX,
   LOG_TOTAL_BUDGET,
@@ -16,7 +17,7 @@ import type { BuiltinToolContext } from '../src/tools/common.js'
 let dir = ''
 
 afterEach(() => {
-  if (dir) rmSync(dir, { recursive: true, force: true })
+  if (dir) rmSync(assertSafeRemovalPath(dir), { recursive: true, force: true })
   dir = ''
 })
 

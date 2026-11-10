@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
+import { assertSafeRemovalPath } from '../src/domain/safe-remove.js'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -16,7 +17,7 @@ import type { BuiltinToolContext } from '../src/tools/common.js'
 const dirs: string[] = []
 
 afterEach(() => {
-  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+  for (const dir of dirs.splice(0)) rmSync(assertSafeRemovalPath(dir), { recursive: true, force: true })
 })
 
 function entry(overrides: Partial<ClientLogEntry> = {}): ClientLogEntry {

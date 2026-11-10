@@ -8,6 +8,7 @@ import {
   parseSkillPackage,
   writeSkillPackage,
 } from '../src/domain/skill-package.js'
+import { assertSafeRemovalPath } from '../src/domain/safe-remove.js'
 
 function makeZip(files: Record<string, string>): Uint8Array {
   const zippable: Record<string, Uint8Array> = {}
@@ -104,7 +105,7 @@ describe('技能包解析', () => {
       expect(readFileSync(join(dir, 'scripts', 'a.py'), 'utf8')).toBe('print(1)\n')
       expect(existsSync(join(dir, 'ref', 'doc.md'))).toBe(true)
     } finally {
-      rmSync(dir, { recursive: true, force: true })
+      rmSync(assertSafeRemovalPath(dir), { recursive: true, force: true })
     }
   })
 })

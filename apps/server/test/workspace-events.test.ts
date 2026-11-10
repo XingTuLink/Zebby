@@ -9,6 +9,7 @@ import { mergeWorkspaceScope, workspaceScopeMatches, type WorkspaceScope } from 
 import { createApp, type AppType } from '../src/app.js'
 import { DEFAULT_WORKSPACE_ID, ensureDefaults, ensureOrgBootstrap } from '../src/domain.js'
 import { WorkspaceEvents } from '../src/domain/workspace-events.js'
+import { assertSafeRemovalPath } from '../src/domain/safe-remove.js'
 import { BuiltinTools } from '../src/tools/builtin.js'
 import { seedAccountSession, sessionCookieHeader } from './helpers/auth.js'
 
@@ -49,7 +50,7 @@ afterEach(() => {
   // 只删本用例 mkdtempSync 生成、且确实位于系统临时目录下的目录
   if (scratchDir && scratchDir.startsWith(tmpdir())) {
     try {
-      rmSync(scratchDir, { recursive: true, force: true })
+      rmSync(assertSafeRemovalPath(scratchDir), { recursive: true, force: true })
     } catch {
       // 临时目录偶发占用可留
     }

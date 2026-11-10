@@ -229,6 +229,7 @@ import { evaluateCloseCriteria } from './speech/close-criteria.js'
 import type { EmbeddingService } from './domain/embedding.js'
 import type { VectorIndexer } from './domain/vector-index.js'
 import type { WorkspaceEvents } from './domain/workspace-events.js'
+import { assertSafeRemovalPath } from './domain/safe-remove.js'
 
 export interface AppDeps {
   repos: Repositories
@@ -1303,7 +1304,10 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
       return c.json(toSkillDto(row), 201)
     } catch (err) {
       // 落库失败时清掉刚解包的目录，避免留下无主文件
-      rmSync(dir, { recursive: true, force: true })
+      rmSync(assertSafeRemovalPath(dir, { sandboxRoots: [skillsRoot] }), {
+        recursive: true,
+        force: true,
+      })
       throw err
     }
   })
@@ -1361,7 +1365,10 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     repos.skills.remove(row.id)
     // 技能包解包目录一并清理；只删自己数据根下的路径
     if (row.packagePath && row.packagePath.startsWith(skillsRoot)) {
-      rmSync(row.packagePath, { recursive: true, force: true })
+      rmSync(assertSafeRemovalPath(row.packagePath, { sandboxRoots: [skillsRoot] }), {
+        recursive: true,
+        force: true,
+      })
     }
     return c.body(null, 204)
   })

@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { SkillRow } from '@zebby/db'
 import { materializeSkillPackage } from '../src/domain/skill-materialize.js'
+import { assertSafeRemovalPath } from '../src/domain/safe-remove.js'
 import type { RoomWorkspace } from '../src/tools/workspace.js'
 
 function workspaceOf(root: string): RoomWorkspace {
@@ -77,7 +78,7 @@ describe('技能包物化', () => {
       expect(refreshed).not.toBeNull()
       expect(existsSync(join(target, 'scripts', 'hello.py'))).toBe(true)
     } finally {
-      rmSync(root, { recursive: true, force: true })
+      rmSync(assertSafeRemovalPath(root), { recursive: true, force: true })
     }
   })
 
@@ -93,7 +94,7 @@ describe('技能包物化', () => {
         ),
       ).toBeNull()
     } finally {
-      rmSync(root, { recursive: true, force: true })
+      rmSync(assertSafeRemovalPath(root), { recursive: true, force: true })
     }
   })
 })

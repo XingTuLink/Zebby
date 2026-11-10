@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { createRepositories, openDatabase, type OpenedDatabase, type Repositories } from '@zebby/db'
 import { DEFAULT_WORKSPACE_ID } from '../src/domain.js'
+import { assertSafeRemovalPath } from '../src/domain/safe-remove.js'
 import {
   deriveAiWriteTarget,
   isValidAiWriteFileName,
@@ -56,7 +57,7 @@ afterEach(() => {
   // 空路径会让 rmSync 删除当前工作目录，必须显式跳过
   if (filesDir) {
     try {
-      rmSync(filesDir, { recursive: true, force: true })
+      rmSync(assertSafeRemovalPath(filesDir), { recursive: true, force: true })
     } catch {
       // 同上
     }

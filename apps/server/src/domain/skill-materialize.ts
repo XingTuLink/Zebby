@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import type { SkillRow } from '@zebby/db'
 import { parseSkillPackageMeta } from '@zebby/shared'
 import type { RoomWorkspace } from '../tools/workspace.js'
+import { assertSafeRemovalPath } from './safe-remove.js'
 
 /** 目标目录里的哈希标记：命中即跳过复制，避免每轮发言重复写盘 */
 const HASH_FILE = '.package-hash'
@@ -37,7 +38,10 @@ export function materializeSkillPackage(
       return { path: label, runtimes }
     }
     if (!existsSync(skill.packagePath)) return null
-    rmSync(target, { recursive: true, force: true })
+    rmSync(assertSafeRemovalPath(target, { sandboxRoots: [workspace.workDir] }), {
+      recursive: true,
+      force: true,
+    })
     mkdirSync(join(workspace.workDir, 'skills'), { recursive: true })
     cpSync(skill.packagePath, target, { recursive: true })
     writeFileSync(marker, skill.packageHash)

@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { createRepositories, openDatabase, type OpenedDatabase } from '@zebby/db'
 import { buildPersonaContext } from '../src/speech/context.js'
+import { assertSafeRemovalPath } from '../src/domain/safe-remove.js'
 import { recordShellChange } from '../src/tools/shell/changes.js'
 import type { ContentPart } from '@zebby/core'
 
@@ -628,7 +629,7 @@ describe('ContextBuilder 双轨', () => {
       expect(joined).toContain('可写房间工作区')
       expect(joined).toContain('工具额度：本次发言最多 20 轮、每轮最多 6 个调用')
     } finally {
-      rmSync(filesDir, { recursive: true, force: true })
+      rmSync(assertSafeRemovalPath(filesDir), { recursive: true, force: true })
     }
   })
 

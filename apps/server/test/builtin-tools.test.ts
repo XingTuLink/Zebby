@@ -14,6 +14,7 @@ import {
   type RoomRow,
 } from '@zebby/db'
 import { DEFAULT_WORKSPACE_ID } from '../src/domain.js'
+import { assertSafeRemovalPath } from '../src/domain/safe-remove.js'
 import { readXlsx } from '../src/domain/xlsx.js'
 import { resolveShell } from '../src/tools/shell/platform.js'
 import { recentShellChanges } from '../src/tools/shell/changes.js'
@@ -64,7 +65,7 @@ afterEach(() => {
   dbPath = ''
   if (filesDir) {
     try {
-      rmSync(filesDir, { recursive: true, force: true })
+      rmSync(assertSafeRemovalPath(filesDir), { recursive: true, force: true })
     } catch {
       // 同上
     }
@@ -566,7 +567,7 @@ describe('shell 与 fs 工具', () => {
       expect(repos.roomDocs.listByRoom(roomId).some((item) => item.title === 'linked')).toBe(true)
     } finally {
       try {
-        rmSync(projectDir, { recursive: true, force: true })
+        rmSync(assertSafeRemovalPath(projectDir), { recursive: true, force: true })
       } catch {
         // Windows 句柄延迟：忽略
       }
@@ -731,7 +732,7 @@ describe('工作区互斥队列', () => {
       expect(workspaceLockKey(a.workspace)).toBe(workspaceLockKey(b.workspace))
     } finally {
       try {
-        rmSync(projectDir, { recursive: true, force: true })
+        rmSync(assertSafeRemovalPath(projectDir), { recursive: true, force: true })
       } catch {
         // Windows 句柄延迟：忽略
       }

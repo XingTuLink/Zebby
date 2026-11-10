@@ -1,5 +1,6 @@
 import { describe, expect, test, afterEach } from 'bun:test'
 import { rmSync } from 'node:fs'
+import { assertSafeRemovalPath } from '../src/domain/safe-remove.js'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -25,7 +26,7 @@ afterEach(() => {
       }
     }
   }
-  for (const d of avatarDirs) rmSync(d, { recursive: true, force: true })
+  for (const d of avatarDirs) rmSync(assertSafeRemovalPath(d), { recursive: true, force: true })
   dbPaths = []
   avatarDirs = []
 })

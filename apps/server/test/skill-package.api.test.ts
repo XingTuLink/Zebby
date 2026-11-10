@@ -8,6 +8,7 @@ import { createRepositories, openDatabase, type OpenedDatabase, type Repositorie
 import { createCipher } from '@zebby/model-gateway'
 import { createApp, type AppType } from '../src/app.js'
 import { ensureDefaults, ensureOrgBootstrap } from '../src/domain.js'
+import { assertSafeRemovalPath } from '../src/domain/safe-remove.js'
 import { SESSION_TTL_MS, hashSessionToken, newSessionToken } from '../src/auth/session.js'
 import { sessionCookieHeader } from './helpers/auth.js'
 
@@ -42,7 +43,7 @@ afterEach(() => {
     }
   }
   try {
-    rmSync(skillsDir, { recursive: true, force: true })
+    rmSync(assertSafeRemovalPath(skillsDir), { recursive: true, force: true })
   } catch {
     // 同上
   }

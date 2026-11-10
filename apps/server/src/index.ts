@@ -25,6 +25,7 @@ import { TaskProposalStore } from './domain/task-proposal.js'
 import { EmbeddingService } from './domain/embedding.js'
 import { VectorIndexer } from './domain/vector-index.js'
 import { WorkspaceEvents } from './domain/workspace-events.js'
+import { assertSafeRemovalPath } from './domain/safe-remove.js'
 import { RoomHub } from './ws/room-channel.js'
 import { McpClientManager } from './mcp/client-manager.js'
 import { ToolRunner } from './mcp/tool-runner.js'
@@ -299,8 +300,14 @@ async function main() {
     } finally {
       opened.raw.exec('PRAGMA foreign_keys=ON')
     }
-    rmSync(join(dataDir, 'files'), { recursive: true, force: true })
-    rmSync(join(dataDir, 'skills'), { recursive: true, force: true })
+    rmSync(assertSafeRemovalPath(join(dataDir, 'files'), { sandboxRoots: [dataDir] }), {
+      recursive: true,
+      force: true,
+    })
+    rmSync(assertSafeRemovalPath(join(dataDir, 'skills'), { sandboxRoots: [dataDir] }), {
+      recursive: true,
+      force: true,
+    })
     mkdirSync(join(dataDir, 'files', 'avatars'), { recursive: true })
     // 与启动时同一套引导：默认工作区、本地资料、无密码管理员、内置角色与默认技能
     ensureDefaults(repos)

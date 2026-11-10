@@ -1,5 +1,6 @@
 import { describe, expect, test, afterEach } from 'bun:test'
 import { existsSync, rmSync } from 'node:fs'
+import { assertSafeRemovalPath } from '../src/domain/safe-remove.js'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -49,7 +50,7 @@ afterEach(() => {
   // 空路径会让 rmSync 删除当前工作目录，必须显式跳过
   if (filesDir) {
     try {
-      rmSync(filesDir, { recursive: true, force: true })
+      rmSync(assertSafeRemovalPath(filesDir), { recursive: true, force: true })
     } catch {
       // 同上
     }
