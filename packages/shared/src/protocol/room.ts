@@ -16,6 +16,11 @@ export const TOOL_ROUNDS_DEFAULT = 20
 /** 每轮最多发起的工具调用数缺省值 */
 export const TOOL_CALLS_PER_ROUND_DEFAULT = 6
 
+/** 整个计划共享的工具轮总数缺省值：跨步骤累计，避免每步各拿一份额度 */
+export const PLAN_TOOL_ROUNDS_DEFAULT = 40
+/** 整个计划的总时长上限缺省值（分钟）：到点后按预算耗尽收口 */
+export const PLAN_MAX_DURATION_MINUTES_DEFAULT = 30
+
 /* --------------------------------- 席位 --------------------------------- */
 
 export const seatRoleSchema = z.enum(['facilitator', 'clerk', 'draftsperson'])
@@ -130,6 +135,13 @@ export const roomSettingsSchema = z.preprocess(
     toolMaxRounds: z.number().int().min(1).max(200).optional(),
     /** 每轮最多发起的工具调用数（缺省 6，上限 200） */
     toolCallsPerRound: z.number().int().min(1).max(200).optional(),
+    /**
+     * 整个计划可用的工具轮总数（缺省 40，上限 200）。
+     * 跨步骤共享，执行到哪一步都从同一份额度里扣；耗尽后不再执行剩余步骤。
+     */
+    planToolMaxRounds: z.number().int().min(1).max(200).optional(),
+    /** 整个计划的总时长上限（分钟，缺省 30，上限 600）；到点后按预算耗尽收口 */
+    planMaxDurationMinutes: z.number().int().min(1).max(600).optional(),
     /** CLI 执行层开关与安全策略 */
     shell: roomShellSettingsSchema.optional(),
     /** 运行日志诊断开关；缺省关闭，仅管理员可用 */

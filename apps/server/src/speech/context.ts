@@ -572,6 +572,8 @@ function buildEnvironmentBlock(
     toolsAvailable: boolean
     toolsExhausted?: boolean
     toolBudgetDecision?: boolean
+    /** 计划内剩余的工具轮总数：计划步骤按共享额度提示 */
+    toolRoundsRemaining?: number
   },
 ): string | null {
   const settings = parseRoomSettingsJson(room.settingsJson)
@@ -645,10 +647,11 @@ function buildEnvironmentBlock(
         '足够就立即收口；确有必须完成的调用时，才可以再发起最后一轮（仅此一次）',
     )
   } else if (opts.toolsAvailable) {
-    const rounds = settings.toolMaxRounds ?? MAX_TOOL_ROUNDS
     const calls = settings.toolCallsPerRound ?? TOOL_REQUESTS_PER_ROUND
     lines.push(
-      `- 工具额度：本次发言最多 ${rounds} 轮、每轮最多 ${calls} 个调用；信息够了就收口，不要为凑次数反复调用`,
+      opts.toolRoundsRemaining !== undefined
+        ? `- 工具额度：整个计划共享，当前还剩 ${opts.toolRoundsRemaining} 轮、每轮最多 ${calls} 个调用；信息够了就收口，不要为凑次数反复调用`
+        : `- 工具额度：本次发言最多 ${settings.toolMaxRounds ?? MAX_TOOL_ROUNDS} 轮、每轮最多 ${calls} 个调用；信息够了就收口，不要为凑次数反复调用`,
     )
   }
 
@@ -745,6 +748,8 @@ export interface BuildContextOptions {
   toolsExhausted?: boolean
   /** 常规工具轮数刚用完：给模型一次明确的「继续或收口」判断，而不是直接砍断 */
   toolBudgetDecision?: boolean
+  /** 计划内剩余的工具轮总数：按跨步骤共享额度提示模型 */
+  toolRoundsRemaining?: number
   /** 管理员发言触发：本轮注入全局配置读写工具 */
   configAccess?: boolean
   /** 新生成了证据卡：调用方据此广播上墙（同轮并行分身只触发一次） */
@@ -950,6 +955,7 @@ export function buildPersonaContext(
     toolsAvailable: toolsBlock !== null || toolsExhausted,
     toolsExhausted,
     toolBudgetDecision: opts.toolBudgetDecision === true,
+    toolRoundsRemaining: opts.toolRoundsRemaining,
   })
   // 同房 shell 改动：让后来者知道工作区已经不是自己记忆里的样子
   const shellChangesBlock = buildShellChangesBlock(room.id, triggerTs)
@@ -1237,6 +1243,7 @@ function buildTaskContext(
     toolsAvailable: toolsBlock !== null || toolsExhausted,
     toolsExhausted,
     toolBudgetDecision: opts.toolBudgetDecision === true,
+    toolRoundsRemaining: opts.toolRoundsRemaining,
   })
   const workspaceBlock = buildWorkspaceBlock(
     repos,

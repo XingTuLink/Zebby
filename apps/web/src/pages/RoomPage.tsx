@@ -22,6 +22,8 @@ import type {
   TaskReviewerSuggestion,
 } from '@zebby/shared'
 import {
+  PLAN_MAX_DURATION_MINUTES_DEFAULT,
+  PLAN_TOOL_ROUNDS_DEFAULT,
   TOOL_CALLS_PER_ROUND_DEFAULT,
   TOOL_ROUNDS_DEFAULT,
   XLSX_MIME,
@@ -1051,6 +1053,24 @@ export function RoomPage() {
         settings: {
           ...(patch.maxRounds !== undefined ? { toolMaxRounds: patch.maxRounds } : {}),
           ...(patch.calls !== undefined ? { toolCallsPerRound: patch.calls } : {}),
+        },
+      })
+      setRoom(detail.room)
+    } catch (err) {
+      flashError(err instanceof ApiError ? err.messageKey : 'error.generic')
+    }
+  }
+
+  // 计划级预算：整个计划的工具轮与总时长，跨步骤共享
+  async function handlePlanBudgetChange(patch: { toolRounds?: number; durationMinutes?: number }) {
+    if (!roomId || !room) return
+    try {
+      const detail = await api.patchRoom(roomId, {
+        settings: {
+          ...(patch.toolRounds !== undefined ? { planToolMaxRounds: patch.toolRounds } : {}),
+          ...(patch.durationMinutes !== undefined
+            ? { planMaxDurationMinutes: patch.durationMinutes }
+            : {}),
         },
       })
       setRoom(detail.room)
@@ -2364,6 +2384,13 @@ export function RoomPage() {
                     room.settings.toolCallsPerRound ?? TOOL_CALLS_PER_ROUND_DEFAULT
                   }
                   onToolLimitChange={(patch) => void handleToolLimitChange(patch)}
+                  planToolMaxRounds={
+                    room.settings.planToolMaxRounds ?? PLAN_TOOL_ROUNDS_DEFAULT
+                  }
+                  planMaxDurationMinutes={
+                    room.settings.planMaxDurationMinutes ?? PLAN_MAX_DURATION_MINUTES_DEFAULT
+                  }
+                  onPlanBudgetChange={(patch) => void handlePlanBudgetChange(patch)}
                   diagnosticsEnabled={room.settings.diagnostics?.enabled === true}
                   onToggleDiagnostics={() => void handleDiagnosticsChange()}
                   shellEnabled={room.settings.shell?.enabled === true}

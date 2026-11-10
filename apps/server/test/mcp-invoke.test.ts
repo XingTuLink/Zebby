@@ -501,6 +501,80 @@ describe('工具调用多轮链路', () => {
     expect(h.captured[3]).toContain('DSML')
   }, 10000)
 
+  test('计划工具轮跨步骤共享：额度用完不再执行后续步骤，按已完成部分收口', async () => {
+    const planJson = JSON.stringify({
+      steps: [
+        { title: '查产品定位', instruction: '查清 Zebby 的产品定位' },
+        { title: '整理差异', instruction: '对照同类工具整理差异' },
+        { title: '给出建议', instruction: '给出落地建议' },
+      ],
+    })
+    const h = await setup(
+      [
+        planJson,
+        '第一步开始查。' + TOOL_BLOCK,
+        '第一步结论：Zebby 是一个多模型讨论室。',
+        '收口结论：已确认 Zebby 是多模型讨论室；其余步骤因预算未执行。',
+      ],
+      {},
+      'free',
+    )
+    // 整个计划只给 1 轮工具：第一步用完后，后续步骤不得各自重新拿额度
+    const patch = await h.app.request(`/api/rooms/${h.roomId}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ settings: { planToolMaxRounds: 1 } }),
+    })
+    expect(patch.status).toBe(200)
+    const post = await h.app.request(`/api/rooms/${h.roomId}/messages`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        text:
+          '请帮我做一份关于 Zebby 的完整调研：先查清楚产品定位和核心能力，' +
+          '再对照同类工具整理差异，最后给出针对团队的落地建议和风险提示。',
+        mentionPersonaIds: [h.personaId],
+      }),
+    })
+    expect(post.status).toBe(201)
+
+    const timeline = await waitFor<TimelineMessage[]>(async () => {
+      const messages = await listMessages(h.app, h.roomId)
+      return messages.some((m) => m.type === 'plan') && messages.every((m) => m.status !== 'streaming')
+        ? messages
+        : null
+    }, 10000)
+
+    // 只执行了第一步的工具轮，没有给第二步重新发额度
+    expect(h.executor.executeCalls).toBe(1)
+    const plan = timeline.find((m) => m.type === 'plan')!
+    expect(plan.payload.status).toBe('exhausted')
+    expect(plan.payload.steps.map((step: any) => step.status)).toEqual([
+      'succeeded',
+      'skipped',
+      'skipped',
+    ])
+    // 收口答复可见，并说明预算而非失败
+    const visible = timeline
+      .filter((m) => m.type === 'text' && m.senderKind === 'persona')
+      .map((m) => m.payload.text)
+      .join('\n')
+    expect(visible).toContain('收口结论')
+    expect(visible).toContain('预算未执行')
+
+    // 计划查询接口同样回看得到耗尽状态与原因
+    const latest = await h.app.request(`/api/rooms/${h.roomId}/plans/latest`)
+    const { plan: snapshot } = (await latest.json()) as any
+    expect(snapshot).toMatchObject({ status: 'exhausted', reason: 'budget-rounds' })
+    expect(snapshot.steps.map((step: any) => step.status)).toEqual([
+      'succeeded',
+      'skipped',
+      'skipped',
+    ])
+    // 第一步的请求里提示的是计划级剩余额度，而不是每步各自的上限
+    expect(h.captured[1]).toContain('整个计划共享')
+  }, 15000)
+
   test('原生 function calling：首轮调用工具，续答按 callId 回填 assistant + tool 消息', async () => {
     // 首轮：正文 + 原生 tool_calls；第二轮：基于结果作答
     const nativeCaptured: string[] = []

@@ -11,6 +11,7 @@ const PLAN_STATUS_TONE: Record<PlanPayload['status'], string> = {
   running: 'bg-accent-soft text-accent',
   succeeded: 'bg-success-soft text-success',
   failed: 'bg-danger-soft text-danger',
+  exhausted: 'bg-warning-soft text-warning',
   abandoned: 'bg-muted text-tertiary',
 }
 

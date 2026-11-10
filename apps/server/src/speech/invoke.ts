@@ -2,7 +2,11 @@ import { randomUUID } from 'node:crypto'
 import type { ToolCallSpec } from '@zebby/core'
 import { CHAIN_SILENCE_VARIANTS } from '@zebby/prompts'
 import type { PlanStatus, ToolCallRecord } from '@zebby/shared'
-import { supportsModality } from '@zebby/shared'
+import {
+  PLAN_MAX_DURATION_MINUTES_DEFAULT,
+  PLAN_TOOL_ROUNDS_DEFAULT,
+  supportsModality,
+} from '@zebby/shared'
 import type {
   Repositories,
   MessagePatch,
@@ -140,6 +144,20 @@ export interface MediaNeeds {
 /** 会议讨论默认轮次上限：房间未配置时兜底，避免无终止的自主讨论 */
 export const DISCUSSION_DEFAULT_ROUNDS = 8
 
+/** 计划级共享预算：工具轮与总时长跨步骤共用一份，避免每步重新拿满额度 */
+interface PlanBudgetState {
+  /** 整个计划可用的工具轮总数 */
+  maxToolRounds: number
+  /** 已执行完的工具轮数（跨步骤累计） */
+  usedToolRounds: number
+  /** 软上限宽限轮是否已用掉：整个计划只给一次 */
+  graceUsed: boolean
+  /** 计划截止时间（epoch ms） */
+  deadline: number
+  /** 已耗尽的维度；置位后不再启动剩余步骤 */
+  exhausted: 'rounds' | 'duration' | null
+}
+
 /** 一次受理在多轮工具调用间共享的状态 */
 interface InvokeRunState {
   invokeId: string
@@ -179,6 +197,8 @@ interface InvokeRunState {
   turnId?: string
   /** 当前转派层数：由 room.delegate 带入，用于掐断互相转派的循环 */
   delegationDepth: number
+  /** 群聊计划的共享预算；普通发言为 null */
+  planBudget: PlanBudgetState | null
 }
 
 /** 触发来源：人工批次计轮；主持人点名产生的批次不计轮 */
@@ -209,6 +229,8 @@ interface RunInvokeOptions {
   silent?: boolean
   /** 计划中间步骤：不广播消息与动作，但保留工具能力 */
   quiet?: boolean
+  /** 计划内剩余的工具轮总数：按跨步骤共享额度提示模型 */
+  toolRoundsRemaining?: number
   /** 群聊复杂请求：允许在人工首轮先规划再分步执行 */
   plan?: boolean
   /** 规划调用：本轮只产出计划 JSON */
@@ -1514,7 +1536,21 @@ export class InvokeService {
       hadFacBlock: false,
       lastVisibleMessageId: null,
       nativeExchange: null,
+      planBudget: null,
     }
+  }
+
+  /** 本次调用还剩多少工具轮：计划内按跨步骤总预算，普通发言按单次受理额度 */
+  private toolRoundsLeft(runState: InvokeRunState): number {
+    const budget = runState.planBudget
+    return budget
+      ? budget.maxToolRounds - budget.usedToolRounds
+      : runState.maxToolRounds - runState.toolRound
+  }
+
+  /** 软上限的宽限轮是否已用掉：计划内全局只给一次 */
+  private toolGraceUsed(runState: InvokeRunState): boolean {
+    return runState.planBudget ? runState.planBudget.graceUsed : runState.graceUsed
   }
 
   /** 本次受理的下一个消息片段序号；用于前端任务聚合与排序 */
@@ -1627,102 +1663,243 @@ export class InvokeService {
     // 计划卡：整份计划挂一条消息，执行中持续刷新，结束后保留回看
     const planCardId = this.createPlanCard(room.id, bundle, runState.invokeId)
 
+    // 任务级预算：工具轮与总时长跨步骤共享，替掉「每步各拿满一份额度」
+    const settings = parseRoomSettingsJson(room.settingsJson)
+    const planBudget: PlanBudgetState = {
+      maxToolRounds: settings.planToolMaxRounds ?? PLAN_TOOL_ROUNDS_DEFAULT,
+      usedToolRounds: 0,
+      graceUsed: false,
+      deadline:
+        Date.now() + (settings.planMaxDurationMinutes ?? PLAN_MAX_DURATION_MINUTES_DEFAULT) * 60_000,
+      exhausted: null,
+    }
+    runState.planBudget = planBudget
+    // 总时长到点：中止当前步骤；收口环节用独立控制器，保证还能给出一句结论
+    const deadlineTimer = setTimeout(() => {
+      if (planBudget.exhausted) return
+      planBudget.exhausted = 'duration'
+      controller.abort()
+    }, Math.max(0, planBudget.deadline - Date.now()))
+
     let priorSteps: PlanStepSummary[] = []
     let replans = 0
 
-    for (;;) {
-      let failure: string | null = null
-      let lastOutcome: RunOutcome = 'spoken'
-      // 最后一步是否已经尝试过：尝试过就不再退回单次回答，避免同一气泡二次生成
-      let finalAttempted = false
+    try {
+      for (;;) {
+        let failure: string | null = null
+        let lastOutcome: RunOutcome = 'spoken'
+        // 最后一步是否已经尝试过：尝试过就不再退回单次回答，避免同一气泡二次生成
+        let finalAttempted = false
+        /** 预算耗尽的维度：不再启动后续步骤，转去收口 */
+        let budgetStop: 'rounds' | 'duration' | null = null
 
-      for (const step of bundle.steps) {
-        if (step.status !== 'pending') continue
-        if (controller.signal.aborted) {
-          this.plans.finish(bundle, 'abandoned', 'aborted')
-          this.syncPlanCard(room.id, planCardId, bundle, runState.invokeId, 'abandoned', 'aborted')
-          return 'aborted'
-        }
-        const isFinal = step.ordinal === bundle.steps.length
-        this.plans.markStep(step, 'running', { startedAt: new Date() })
-        this.syncPlanCard(room.id, planCardId, bundle, runState.invokeId, 'running', 'streaming')
-        const result = await this.runChatStep(
-          room,
-          target,
-          messageId,
-          controller,
-          triggerTs,
-          autoChain,
-          invokeOptions,
-          runState,
-          preCreated,
-          {
-            index: step.ordinal,
-            total: bundle.steps.length,
-            title: step.title,
-            instruction: step.instruction,
-            priorSteps,
-            isFinal,
-          },
-        )
-        lastOutcome = result.outcome
-        if (isFinal) finalAttempted = true
-        // 用户中止：计划整体标记放弃，不再把当前步算作失败
-        if (controller.signal.aborted) {
-          this.plans.finish(bundle, 'abandoned', 'aborted')
-          this.syncPlanCard(room.id, planCardId, bundle, runState.invokeId, 'abandoned', 'aborted')
-          return 'aborted'
-        }
-        const text = result.outcome === 'spoken' ? result.text.trim() : ''
-        if (text.length === 0) {
-          failure = `step-${step.ordinal}-${result.outcome}`
-          this.plans.markStep(step, 'failed', { error: failure, finishedAt: new Date() })
+        for (const step of bundle.steps) {
+          if (step.status !== 'pending') continue
+          if (planBudget.exhausted) {
+            budgetStop = planBudget.exhausted
+            break
+          }
+          if (controller.signal.aborted) {
+            this.plans.finish(bundle, 'abandoned', 'aborted')
+            this.syncPlanCard(room.id, planCardId, bundle, runState.invokeId, 'abandoned', 'aborted')
+            return 'aborted'
+          }
+          const isFinal = step.ordinal === bundle.steps.length
+          this.plans.markStep(step, 'running', { startedAt: new Date() })
           this.syncPlanCard(room.id, planCardId, bundle, runState.invokeId, 'running', 'streaming')
-          break
+          const result = await this.runChatStep(
+            room,
+            target,
+            messageId,
+            controller,
+            triggerTs,
+            autoChain,
+            invokeOptions,
+            runState,
+            preCreated,
+            {
+              index: step.ordinal,
+              total: bundle.steps.length,
+              title: step.title,
+              instruction: step.instruction,
+              priorSteps,
+              isFinal,
+            },
+          )
+          lastOutcome = result.outcome
+          if (isFinal) finalAttempted = true
+          if (controller.signal.aborted) {
+            // 总时长耗尽触发的中止按预算收口，不记为失败或用户放弃
+            if (planBudget.exhausted === 'duration') {
+              budgetStop = 'duration'
+              break
+            }
+            // 用户中止：计划整体标记放弃，不再把当前步算作失败
+            this.plans.finish(bundle, 'abandoned', 'aborted')
+            this.syncPlanCard(room.id, planCardId, bundle, runState.invokeId, 'abandoned', 'aborted')
+            return 'aborted'
+          }
+          const text = result.outcome === 'spoken' ? result.text.trim() : ''
+          if (text.length === 0) {
+            failure = `step-${step.ordinal}-${result.outcome}`
+            this.plans.markStep(step, 'failed', { error: failure, finishedAt: new Date() })
+            this.syncPlanCard(room.id, planCardId, bundle, runState.invokeId, 'running', 'streaming')
+            break
+          }
+          const summary = compactForSummary(text)
+          this.plans.markStep(step, 'succeeded', {
+            outputSummary: summary,
+            finishedAt: new Date(),
+          })
+          this.syncPlanCard(room.id, planCardId, bundle, runState.invokeId, 'running', 'streaming')
+          priorSteps.push({
+            title: step.title,
+            status: 'succeeded',
+            outputSummary: summary,
+            outputText: text.slice(0, CHAT_PLAN_STEP_OUTPUT_MAX),
+          })
+          // 工具轮额度用完：后续步骤不再执行，交给收口把已完成部分讲清楚
+          if (planBudget.usedToolRounds >= planBudget.maxToolRounds) {
+            planBudget.exhausted = 'rounds'
+            budgetStop = 'rounds'
+            break
+          }
         }
-        const summary = compactForSummary(text)
-        this.plans.markStep(step, 'succeeded', {
-          outputSummary: summary,
-          finishedAt: new Date(),
-        })
-        this.syncPlanCard(room.id, planCardId, bundle, runState.invokeId, 'running', 'streaming')
-        priorSteps.push({
-          title: step.title,
-          status: 'succeeded',
-          outputSummary: summary,
-          outputText: text.slice(0, CHAT_PLAN_STEP_OUTPUT_MAX),
-        })
-      }
 
-      if (failure === null) {
-        this.plans.finish(bundle, 'succeeded')
-        this.syncPlanCard(room.id, planCardId, bundle, runState.invokeId, 'succeeded', 'done')
+        if (budgetStop) {
+          return await this.closePlanForBudget(
+            room,
+            target,
+            messageId,
+            controller,
+            triggerTs,
+            autoChain,
+            invokeOptions,
+            runState,
+            preCreated,
+            bundle,
+            planCardId,
+            priorSteps,
+            budgetStop,
+            lastOutcome,
+            finalAttempted,
+          )
+        }
+
+        if (failure === null) {
+          this.plans.finish(bundle, 'succeeded')
+          this.syncPlanCard(room.id, planCardId, bundle, runState.invokeId, 'succeeded', 'done')
+          return lastOutcome
+        }
+
+        // 重规划：把已完成步骤与失败证据交给规划人，只补剩余步骤
+        if (replans < MAX_CHAT_PLAN_REPLANS) {
+          const next = await this.plans.replan(
+            { roomId: room.id, goal },
+            bundle,
+            priorSteps,
+            failure,
+            invokePlanner,
+          )
+          if (next) {
+            bundle = next
+            replans += 1
+            this.syncPlanCard(room.id, planCardId, bundle, runState.invokeId, 'running', 'streaming')
+            continue
+          }
+        }
+
+        this.plans.finish(bundle, 'failed', failure)
+        this.syncPlanCard(room.id, planCardId, bundle, runState.invokeId, 'failed', 'failed')
+        // 最终答复还没开始生成：退回普通单次回答，至少让用户得到回应
+        if (!finalAttempted) return fallback()
         return lastOutcome
       }
+    } finally {
+      clearTimeout(deadlineTimer)
+    }
+  }
 
-      // 重规划：把已完成步骤与失败证据交给规划人，只补剩余步骤
-      if (replans < MAX_CHAT_PLAN_REPLANS) {
-        const next = await this.plans.replan(
-          { roomId: room.id, goal },
-          bundle,
-          priorSteps,
-          failure,
-          invokePlanner,
-        )
-        if (next) {
-          bundle = next
-          replans += 1
-          this.syncPlanCard(room.id, planCardId, bundle, runState.invokeId, 'running', 'streaming')
-          continue
-        }
+  /**
+   * 预算耗尽收口：未完成的步骤标为跳过，计划记为 exhausted（区别于失败），
+   * 再跑一次禁用工具的收口调用，把已完成部分整理成可直接使用的结论。
+   */
+  private async closePlanForBudget(
+    room: RoomRow,
+    target: InvokeTarget,
+    messageId: string,
+    controller: AbortController,
+    triggerTs: number,
+    autoChain: boolean,
+    invokeOptions: RunInvokeOptions,
+    runState: InvokeRunState,
+    preCreated: boolean,
+    bundle: PlanBundle,
+    planCardId: string,
+    priorSteps: PlanStepSummary[],
+    reason: 'rounds' | 'duration',
+    lastOutcome: RunOutcome,
+    finalAttempted: boolean,
+  ): Promise<RunOutcome> {
+    const key = reason === 'duration' ? 'budget-duration' : 'budget-rounds'
+    // 已启动但被总时长打断的步骤不算失败，与未开始的步骤一起标为跳过
+    for (const step of this.repos.plans.listSteps(bundle.plan.id)) {
+      if (step.status === 'pending' || step.status === 'running') {
+        this.plans.markStep(step, 'skipped', { error: key, finishedAt: new Date() })
       }
-
-      this.plans.finish(bundle, 'failed', failure)
-      this.syncPlanCard(room.id, planCardId, bundle, runState.invokeId, 'failed', 'failed')
-      // 最终答复还没开始生成：退回普通单次回答，至少让用户得到回应
-      if (!finalAttempted) return fallback()
+    }
+    // 所有步骤都已完成：额度只是刚好用完，按成功收口
+    if (
+      this.repos.plans
+        .listSteps(bundle.plan.id)
+        .every((step) => step.status === 'succeeded')
+    ) {
+      this.plans.finish(bundle, 'succeeded')
+      this.syncPlanCard(room.id, planCardId, bundle, runState.invokeId, 'succeeded', 'done')
       return lastOutcome
     }
+    this.plans.finish(bundle, 'exhausted', key)
+    this.syncPlanCard(room.id, planCardId, bundle, runState.invokeId, 'exhausted', 'done')
+    // 最后一步已经尝试过：原消息里已有可见答复，不再二次生成
+    if (finalAttempted) return lastOutcome
+
+    // 收口调用：禁用工具，只整理已完成步骤的产出；总时长中止后换独立控制器
+    const closureController = controller.signal.aborted ? new AbortController() : controller
+    const closureState = this.newRunState(room, runState.invokeId, [messageId], runState.turnId)
+    closureState.maxToolRounds = 0
+    return this.runOne(
+      room,
+      target,
+      messageId,
+      closureController,
+      triggerTs,
+      autoChain,
+      {
+        ...invokeOptions,
+        plan: false,
+        chatPlan: null,
+        chatPlanStep: {
+          index: bundle.steps.length,
+          total: bundle.steps.length,
+          title: '预算收口',
+          instruction:
+            '工具预算已耗尽。基于前序步骤已经拿到的产出，直接给出一个可以使用的结论；' +
+            '同时用一句话说明哪些步骤因预算没有执行。不要再调用工具。',
+          priorSteps,
+          isFinal: true,
+        },
+        quiet: false,
+        silent: false,
+        mentioned: invokeOptions.mentioned,
+        parallelPeers: undefined,
+        summaryBlock: null,
+        summaryOf: undefined,
+        callOnTask: null,
+        toolRoundsRemaining: 0,
+      },
+      closureState,
+      preCreated,
+    )
   }
 
   /** 规划调用：静默发一次请求，只读回模型输出的计划 JSON */
@@ -1797,6 +1974,8 @@ export class InvokeService {
       })
       stepMessageId = row.id
       stepState = this.newRunState(room, runState.invokeId, [row.id], runState.turnId)
+      // 工具轮额度跨步骤共享：每一步都从同一份计划预算里扣
+      stepState.planBudget = runState.planBudget
     }
 
     const outcome = await this.runOne(
@@ -1819,6 +1998,9 @@ export class InvokeService {
         summaryBlock: null,
         summaryOf: undefined,
         callOnTask: null,
+        toolRoundsRemaining: runState.planBudget
+          ? Math.max(0, runState.planBudget.maxToolRounds - runState.planBudget.usedToolRounds)
+          : undefined,
       },
       stepState,
       step.isFinal ? preCreated : false,
@@ -2045,6 +2227,7 @@ export class InvokeService {
       toolResultsBlock: invokeOptions.toolResultsBlock ?? null,
       toolsExhausted: invokeOptions.toolsExhausted ?? false,
       toolBudgetDecision: invokeOptions.toolBudgetDecision ?? false,
+      toolRoundsRemaining: invokeOptions.toolRoundsRemaining,
       configAccess: invokeOptions.configAccess === true,
       retrievalVector,
       filesDir: this.filesDir,
@@ -2592,13 +2775,16 @@ export class InvokeService {
     // 房间总开关关闭：即便模型回显了动作块也不触达外部工具
     if (parseRoomSettingsJson(room.settingsJson).toolsEnabled === false) return 'spoken'
     if (controller.signal.aborted) return 'spoken'
+    // 计划级预算已耗尽：工具一律不再执行
+    if (runState.planBudget?.exhausted) return 'spoken'
     // 0 表示本次受理禁用工具（汇总/审阅/规划），不存在软上限宽限
     if (runState.maxToolRounds <= 0) return 'spoken'
-    if (runState.toolRound >= runState.maxToolRounds) {
+    if (this.toolRoundsLeft(runState) <= 0) {
       // 软上限：常规轮数刚用完时，模型已经过一轮明确的「继续/收口」判断，
       // 这里的请求就是它选择继续的结果；只放行一次宽限轮，之后彻底收口。
-      if (runState.graceUsed) return 'spoken'
-      runState.graceUsed = true
+      if (this.toolGraceUsed(runState)) return 'spoken'
+      if (runState.planBudget) runState.planBudget.graceUsed = true
+      else runState.graceUsed = true
     }
 
     const sink = this.hub.sinkFor(room.id)
@@ -2659,6 +2845,8 @@ export class InvokeService {
     if (finished && !hidden) sink.emit('message.updated', { message: toMessageDto(finished) })
 
     runState.toolRound = round
+    // 计划内跨步骤累计：每一步都从同一份总预算里扣
+    if (runState.planBudget) runState.planBudget.usedToolRounds += 1
     // 原生路径：把这一轮交换存给续答轮，按协议回填 assistant(tool_calls) + tool 结果。
     // 文本围栏路径的请求没有 id，不走原生回填，继续用 system 资料块注入。
     const nativeExchangeReady = requests.every(
@@ -2726,12 +2914,15 @@ export class InvokeService {
         toolResultsBlock: nativeExchangeReady ? null : result.injection,
         nativeResultsFallback: nativeExchangeReady ? result.injection : undefined,
         // 宽限轮已用掉：强制收口，禁止再调工具
-        toolsExhausted: runState.graceUsed,
+        toolsExhausted: this.toolGraceUsed(runState),
         // 常规轮数刚用完：先给模型一次「继续/收口」判断，工具暂不撤
-        toolBudgetDecision: !runState.graceUsed && runState.toolRound >= runState.maxToolRounds,
+        toolBudgetDecision: !this.toolGraceUsed(runState) && this.toolRoundsLeft(runState) <= 0,
         configAccess: invokeOptions.configAccess,
         taskContext: invokeOptions.taskContext,
         quiet: invokeOptions.quiet,
+        toolRoundsRemaining: runState.planBudget
+          ? Math.max(0, runState.planBudget.maxToolRounds - runState.planBudget.usedToolRounds)
+          : undefined,
         // 计划步骤的约束要贯穿工具续答，否则续答会当成独立一轮重新铺开
         chatPlanStep: invokeOptions.chatPlanStep,
       },
@@ -2801,7 +2992,7 @@ export class InvokeService {
     hidden = false,
   ): void {
     if (!this.toolRunner || requests.length === 0) return
-    if (runState.toolRound >= runState.maxToolRounds) return
+    if (this.toolRoundsLeft(runState) <= 0) return
     const round = runState.toolRound + 1
     const prepared = this.toolRunner.prepare(target.persona, requests, 'skipped', {
       room,

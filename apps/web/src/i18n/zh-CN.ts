@@ -51,6 +51,7 @@ export const zhCN = {
       running: '进行中',
       succeeded: '已完成',
       failed: '失败',
+      exhausted: '预算耗尽',
       abandoned: '已停止',
     },
     stepStatus: {
@@ -634,6 +635,12 @@ export const zhCN = {
     toolRoundsHint: '单条发言最多执行几轮工具调用（1-200，缺省 {{rounds}}）',
     toolCalls: '每轮调用',
     toolCallsHint: '每轮最多发起几个工具调用（1-200，缺省 {{calls}}）',
+    planToolRounds: '计划轮数',
+    planToolRoundsHint:
+      '整个计划可用的工具轮总数，跨步骤共享（1-200，缺省 {{rounds}}）；用完后按已完成部分收口',
+    planMaxDuration: '计划时长',
+    planMaxDurationHint:
+      '整个计划的总时长上限（分钟，1-600，缺省 {{minutes}}）；到点后按预算耗尽收口',
     shellEnabled: '命令执行',
     shellEnabledHint: '允许分身在本房工作区执行命令、读写文件；当前为进程内弱隔离，仅房主可改',
     shellWorkspace: '工作目录',

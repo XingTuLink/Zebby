@@ -13,8 +13,17 @@ export const PLAN_STEP_SUMMARY_MAX = 600
 /** 计划步骤数上限：规划提示词要求 2-6 步，这里留出重规划后的余量 */
 export const PLAN_MAX_STEPS = 8
 
-/** 计划状态机：执行中 → 成功 / 失败 / 被新版本取代 */
-export const planStatusSchema = z.enum(['running', 'succeeded', 'failed', 'abandoned'])
+/**
+ * 计划状态机：执行中 → 成功 / 失败 / 预算耗尽 / 被用户中止。
+ * exhausted 表示未全部完成但按已完成部分收口，与执行失败区分。
+ */
+export const planStatusSchema = z.enum([
+  'running',
+  'succeeded',
+  'failed',
+  'exhausted',
+  'abandoned',
+])
 export type PlanStatus = z.infer<typeof planStatusSchema>
 
 /** 步骤状态机：待执行 → 执行中 → 成功 / 失败 / 跳过 */

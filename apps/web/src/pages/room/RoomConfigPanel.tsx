@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { FileText, MessagesSquare, Search, Terminal, Wrench } from 'lucide-react'
 import {
+  PLAN_MAX_DURATION_MINUTES_DEFAULT,
+  PLAN_TOOL_ROUNDS_DEFAULT,
   TOOL_CALLS_PER_ROUND_DEFAULT,
   TOOL_ROUNDS_DEFAULT,
   type Persona,
@@ -41,6 +43,10 @@ export interface RoomConfigPanelProps {
   toolMaxRounds: number
   toolCallsPerRound: number
   onToolLimitChange: (patch: { maxRounds?: number; calls?: number }) => void
+  /** 整个计划的工具轮总数与总时长：跨步骤共享 */
+  planToolMaxRounds: number
+  planMaxDurationMinutes: number
+  onPlanBudgetChange: (patch: { toolRounds?: number; durationMinutes?: number }) => void
   /** 运行日志诊断（默认关闭，仅管理员可用） */
   diagnosticsEnabled: boolean
   onToggleDiagnostics: () => void
@@ -78,6 +84,9 @@ export function RoomConfigPanel({
   toolMaxRounds,
   toolCallsPerRound,
   onToolLimitChange,
+  planToolMaxRounds,
+  planMaxDurationMinutes,
+  onPlanBudgetChange,
   diagnosticsEnabled,
   onToggleDiagnostics,
   shellEnabled,
@@ -93,11 +102,15 @@ export function RoomConfigPanel({
   const { t } = useTranslation()
   const [roundsDraft, setRoundsDraft] = useState(String(toolMaxRounds))
   const [callsDraft, setCallsDraft] = useState(String(toolCallsPerRound))
+  const [planRoundsDraft, setPlanRoundsDraft] = useState(String(planToolMaxRounds))
+  const [planMinutesDraft, setPlanMinutesDraft] = useState(String(planMaxDurationMinutes))
   const [parallelDraft, setParallelDraft] = useState(String(parallelMax))
   const [callOnDraft, setCallOnDraft] = useState(String(maxParallelCallOns))
   const [pickerOpen, setPickerOpen] = useState(false)
   useEffect(() => setRoundsDraft(String(toolMaxRounds)), [toolMaxRounds])
   useEffect(() => setCallsDraft(String(toolCallsPerRound)), [toolCallsPerRound])
+  useEffect(() => setPlanRoundsDraft(String(planToolMaxRounds)), [planToolMaxRounds])
+  useEffect(() => setPlanMinutesDraft(String(planMaxDurationMinutes)), [planMaxDurationMinutes])
   useEffect(() => setParallelDraft(String(parallelMax)), [parallelMax])
   useEffect(() => setCallOnDraft(String(maxParallelCallOns)), [maxParallelCallOns])
   const canPickDir = isTauriRuntime()
@@ -108,6 +121,20 @@ export function RoomConfigPanel({
     if (kind === 'maxRounds') setRoundsDraft(String(value))
     else setCallsDraft(String(value))
     if (value !== current) onToolLimitChange({ [kind]: value })
+  }
+
+  /** 计划级预算：工具轮总数与总时长，跨步骤共享一份 */
+  function commitPlanBudget(
+    kind: 'toolRounds' | 'durationMinutes',
+    raw: string,
+    max: number,
+    current: number,
+  ) {
+    const parsed = Number.parseInt(raw, 10)
+    const value = Number.isFinite(parsed) ? Math.min(max, Math.max(1, parsed)) : current
+    if (kind === 'toolRounds') setPlanRoundsDraft(String(value))
+    else setPlanMinutesDraft(String(value))
+    if (value !== current) onPlanBudgetChange({ [kind]: value })
   }
 
   /** 并行人数类输入：失焦或回车时收敛到范围内并提交 */
@@ -305,6 +332,57 @@ export function RoomConfigPanel({
                   disabled={isClosed}
                   onChange={(e) => setCallsDraft(e.target.value)}
                   onBlur={() => commitLimit('calls', callsDraft, 200, toolCallsPerRound)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
+                  }}
+                  className="h-6 w-14 rounded-button border border-line bg-surface px-1 text-center text-xs text-primary outline-none focus:border-accent disabled:opacity-50"
+                />
+              </label>
+            </div>
+            <div className="mt-2 flex items-center gap-3 border-t border-line pt-2 text-[11px] text-tertiary">
+              <label
+                className="flex items-center gap-1.5"
+                title={t('rooms.planToolRoundsHint', { rounds: PLAN_TOOL_ROUNDS_DEFAULT })}
+              >
+                {t('rooms.planToolRounds')}
+                <input
+                  type="number"
+                  min={1}
+                  max={200}
+                  value={planRoundsDraft}
+                  disabled={isClosed}
+                  onChange={(e) => setPlanRoundsDraft(e.target.value)}
+                  onBlur={() =>
+                    commitPlanBudget('toolRounds', planRoundsDraft, 200, planToolMaxRounds)
+                  }
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
+                  }}
+                  className="h-6 w-14 rounded-button border border-line bg-surface px-1 text-center text-xs text-primary outline-none focus:border-accent disabled:opacity-50"
+                />
+              </label>
+              <label
+                className="flex items-center gap-1.5"
+                title={t('rooms.planMaxDurationHint', {
+                  minutes: PLAN_MAX_DURATION_MINUTES_DEFAULT,
+                })}
+              >
+                {t('rooms.planMaxDuration')}
+                <input
+                  type="number"
+                  min={1}
+                  max={600}
+                  value={planMinutesDraft}
+                  disabled={isClosed}
+                  onChange={(e) => setPlanMinutesDraft(e.target.value)}
+                  onBlur={() =>
+                    commitPlanBudget(
+                      'durationMinutes',
+                      planMinutesDraft,
+                      600,
+                      planMaxDurationMinutes,
+                    )
+                  }
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
                   }}

@@ -53,6 +53,7 @@ export const enUS: TranslationDict = {
       running: 'Running',
       succeeded: 'Done',
       failed: 'Failed',
+      exhausted: 'Out of budget',
       abandoned: 'Stopped',
     },
     stepStatus: {
@@ -435,6 +436,12 @@ export const enUS: TranslationDict = {
     toolRoundsHint: 'Max tool rounds per message (1-200, default {{rounds}})',
     toolCalls: 'Calls/round',
     toolCallsHint: 'Max tool calls per round (1-200, default {{calls}})',
+    planToolRounds: 'Plan rounds',
+    planToolRoundsHint:
+      'Total tool rounds for the whole plan, shared across steps (1-200, default {{rounds}}); wraps up with what is done when spent',
+    planMaxDuration: 'Plan time',
+    planMaxDurationHint:
+      'Total time limit for the whole plan in minutes (1-600, default {{minutes}}); wraps up when reached',
     shellEnabled: 'Command execution',
     shellEnabledHint:
       'Allow personas to run commands and read/write files in this room workspace. In-process weak isolation; host only.',
