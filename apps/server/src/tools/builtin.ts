@@ -44,6 +44,8 @@ export interface BuiltinToolDef {
     | 'video'
     | 'diagnostics'
     | 'shell-disabled'
+  /** 只读工具：无落盘副作用，可与其他只读调用并发执行 */
+  readOnly?: boolean
   inputSchema: {
     type: 'object'
     properties: Record<string, { type: string; description?: string }>
@@ -55,6 +57,7 @@ export interface BuiltinToolDef {
 export const BUILTIN_TOOLS: readonly BuiltinToolDef[] = [
   {
     name: 'sheet.list',
+    readOnly: true,
     description: '列出本房间的 Excel 文件；给出 file 时列出该工作簿的工作表与行列数',
     inputSchema: {
       type: 'object',
@@ -63,6 +66,7 @@ export const BUILTIN_TOOLS: readonly BuiltinToolDef[] = [
   },
   {
     name: 'sheet.read',
+    readOnly: true,
     description: '读取 Excel 指定区域，返回制表符分隔的表格文本',
     inputSchema: {
       type: 'object',
@@ -144,6 +148,7 @@ export const BUILTIN_TOOLS: readonly BuiltinToolDef[] = [
   },
   {
     name: 'skill.load',
+    readOnly: true,
     description:
       '按名字加载本分身已绑定的技能全文（技能索引里未展开的那些），返回技能正文；需要按某项专门流程做事时调用',
     inputSchema: {
@@ -155,6 +160,7 @@ export const BUILTIN_TOOLS: readonly BuiltinToolDef[] = [
   {
     name: 'tool.search',
     availability: 'always',
+    readOnly: true,
     description:
       '检索外部工具（MCP）目录：按关键词或服务器查工具名、说明与必填参数，支持 offset 翻页。上下文里只展开了部分工具，工具很多时先用它找到工具名；scope=bound 只看本分身已绑定的工具',
     inputSchema: {
@@ -171,6 +177,7 @@ export const BUILTIN_TOOLS: readonly BuiltinToolDef[] = [
   {
     name: 'tool.describe',
     availability: 'always',
+    readOnly: true,
     description:
       '查看某个外部工具的完整说明与参数 schema（先用 tool.search 拿到服务器与工具名）；未绑定的工具会说明需要管理员勾选，或在 persona.create 提案里带上',
     inputSchema: {
@@ -185,6 +192,7 @@ export const BUILTIN_TOOLS: readonly BuiltinToolDef[] = [
   {
     name: 'config.get',
     availability: 'always',
+    readOnly: true,
     description:
       '读取 Zebby 配置（模型、向量化、系统、成员/部门/角色、分身、房间、技能、外部工具）；section 可省略。非管理员回合只能读到模型与分身区段（models / personas）。新增模型前先用它核对已有模型与动作清单；要补一个具备某种能力的分身时先查 personas 区段',
     inputSchema: {
@@ -290,6 +298,7 @@ export const BUILTIN_TOOLS: readonly BuiltinToolDef[] = [
   {
     name: 'fs.read',
     availability: 'shell',
+    readOnly: true,
     description:
       '读取房间工作区内的文本文件并返回带行号的内容；默认 200 行、上限 2000 行，敏感文件默认跳过',
     inputSchema: {
@@ -378,6 +387,7 @@ export const BUILTIN_TOOLS: readonly BuiltinToolDef[] = [
   {
     name: 'task.list',
     availability: 'config',
+    readOnly: true,
     description:
       '列出本房间的定时任务与最近运行结果；仅在管理员发言触发的回合可用',
     inputSchema: {
@@ -390,6 +400,7 @@ export const BUILTIN_TOOLS: readonly BuiltinToolDef[] = [
   {
     name: 'log.read',
     availability: 'diagnostics',
+    readOnly: true,
     description:
       '只读查看最近运行日志与失败记录（服务端已脱敏、按预算截断）：默认只看 WARN/ERROR，读取 INFO 需显式传 level=info；仅管理员可用，且房间需开启运行日志诊断',
     inputSchema: {
@@ -409,6 +420,7 @@ export const BUILTIN_TOOLS: readonly BuiltinToolDef[] = [
   {
     name: 'log.summary',
     availability: 'diagnostics',
+    readOnly: true,
     description:
       '只读汇总最近日志的错误摘要：各级别计数、高频错误指纹与最近错误时间，不展开全文；参数与 log.read 相同；仅管理员可用',
     inputSchema: {

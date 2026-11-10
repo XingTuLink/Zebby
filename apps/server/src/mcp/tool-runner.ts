@@ -143,6 +143,8 @@ export function failureText(record: ToolCallRecord): string {
 const PROGRESS_MAX = 1200
 /** 进度回写节流间隔：输出再密也最多这么频繁推一次快照 */
 const PROGRESS_INTERVAL_MS = 600
+/** 连续只读内置调用的并发上限：读取彼此独立，限制并发避免打满磁盘 */
+export const READONLY_PARALLEL_MAX = 4
 
 function appendProgress(record: ToolCallRecord, text: string): void {
   const merged = `${record.progressText ?? ''}${text}`
@@ -182,7 +184,7 @@ function createProgressEmitter(onFlush: () => void): { push: () => void; stop: (
 }
 
 /**
- * 工具执行器：授权校验、串行调用、结果截断与中性化。
+ * 工具执行器：授权校验、只读内置工具成组并行、其余调用串行、结果截断与中性化。
  * 授权 = 服务器未归档且启用 + 分身已绑定该 (server, tool)；
  * 任何未获授权的请求只落记录，不触达外部进程。
  */
@@ -327,8 +329,8 @@ export class ToolRunner implements ToolExecutor {
   }
 
   /**
-   * 串行执行 running 记录；每次状态推进回调一次全量快照。
-   * 中止信号命中后不再发起新调用，剩余记录标 aborted。
+   * 执行 running 记录：连续只读内置工具成组并行（上限 4），其余按原顺序串行。
+   * 每次状态推进回调一次全量快照；中止信号命中后不再发起新调用，剩余记录标 aborted。
    */
   async execute(
     prepared: PreparedToolCall[],
@@ -349,26 +351,16 @@ export class ToolRunner implements ToolExecutor {
       }
     }
 
-    for (let i = 0; i < prepared.length; i++) {
-      const record = records[i]!
-      if (record.status !== 'running') continue
-      if (signal.aborted) {
-        record.status = 'aborted'
-        record.errorKey = 'mcp.callAborted'
-        for (const rest of records.slice(i + 1)) {
-          if (rest.status === 'running') {
-            rest.status = 'aborted'
-            rest.errorKey = 'mcp.callAborted'
-          }
-        }
-        break
-      }
+    /** 执行单个调用并推进它自己的记录；并发时各写各的槽位，记录顺序保持不变 */
+    const runCall = async (index: number): Promise<void> => {
+      const record = records[index]!
+      if (record.status !== 'running') return
       const started = Date.now()
       const progressEmitter = createProgressEmitter(() => onUpdate?.(snapshot()))
       try {
-        if (prepared[i]!.builtin) {
+        if (prepared[index]!.builtin) {
           if (!this.builtin || !context) throw new McpRuntimeError('mcp.callFailed')
-          const result = await this.builtin.run(record.toolName, prepared[i]!.rawArguments, {
+          const result = await this.builtin.run(record.toolName, prepared[index]!.rawArguments, {
             room: context.room,
             personaId: context.personaId,
             messageId: context.messageId,
@@ -397,12 +389,12 @@ export class ToolRunner implements ToolExecutor {
             record.status = 'ok'
           }
           onUpdate?.(snapshot())
-          continue
+          return
         }
         const result = await this.mcp.callTool(
           record.serverId,
           record.toolName,
-          prepared[i]!.rawArguments,
+          prepared[index]!.rawArguments,
           { signal },
         )
         record.durationMs = Date.now() - started
@@ -430,7 +422,43 @@ export class ToolRunner implements ToolExecutor {
       progressEmitter.stop()
       record.progressText = undefined
       onUpdate?.(snapshot())
-      if (record.status === 'aborted') break
+    }
+
+    /** 只读内置工具没有落盘副作用，可成组并行；MCP 与写类工具仍串行 */
+    const readOnlyAt = (index: number): boolean => {
+      const call = prepared[index]!
+      return call.builtin === true && findBuiltinTool(call.record.toolName)?.readOnly === true
+    }
+
+    for (let i = 0; i < prepared.length; i++) {
+      const record = records[i]!
+      if (record.status !== 'running') continue
+      if (signal.aborted) {
+        record.status = 'aborted'
+        record.errorKey = 'mcp.callAborted'
+        for (const rest of records.slice(i + 1)) {
+          if (rest.status === 'running') {
+            rest.status = 'aborted'
+            rest.errorKey = 'mcp.callAborted'
+          }
+        }
+        break
+      }
+      if (!readOnlyAt(i)) {
+        await runCall(i)
+        if (records[i]!.status === 'aborted') break
+        continue
+      }
+      // 取一段连续的只读调用一起跑：结果按原索引回填，回调始终是全量有序快照
+      const group: number[] = [i]
+      let next = i + 1
+      while (next < prepared.length && group.length < READONLY_PARALLEL_MAX && readOnlyAt(next)) {
+        group.push(next)
+        next += 1
+      }
+      i = next - 1
+      await Promise.all(group.map((index) => runCall(index)))
+      if (signal.aborted || group.some((index) => records[index]!.status === 'aborted')) break
     }
 
     for (const record of records) {
