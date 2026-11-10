@@ -71,6 +71,8 @@ const COMMENTS_LIMIT = 10
 const WEEKDAY_ZH = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
 /** 历史窗口里最多保留图片的带图消息条数，更早的降级为纯文字占位 */
 const IMAGES_IN_HISTORY_KEEP = 3
+/** 会议摘要注入预算：超出后按 事实 → 分歧 → 待验证 的顺序截断 */
+const SUMMARY_INJECT_MAX = 12_000
 /** 注入给模型的近期工具执行记录条数上限：只做"我做过什么"的记账，不塞结果全文 */
 const TOOL_RECORDS_LIMIT = 20
 /** 工具记录的回看窗口：记账条数是 20，按工具与聊天交错的实际比例多取一段再筛选 */
@@ -1119,9 +1121,15 @@ export function buildPersonaContext(
     }
   }
   if (summaryBlock) {
+    let body = summaryBlock
+    if (body.length > SUMMARY_INJECT_MAX) {
+      body =
+        `${body.slice(0, SUMMARY_INJECT_MAX)}\n` +
+        `（会议摘要较长，已按 已确认事实 → 未决分歧 → 待验证问题 的顺序保留前 ${SUMMARY_INJECT_MAX} 字。）`
+    }
     blocks.push({
       role: 'system',
-      content: `【当前会议摘要】（之前讨论的压缩版；若与下面的钉住原文或窗口原文冲突，以原文为准）\n${summaryBlock}`,
+      content: `【当前会议摘要】（之前讨论的压缩版；若与下面的钉住原文或窗口原文冲突，以原文为准）\n${body}`,
     })
   }
 

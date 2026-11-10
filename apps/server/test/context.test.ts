@@ -431,6 +431,28 @@ describe('ContextBuilder 双轨', () => {
     expect(joined).toContain('已确认：暂无')
   })
 
+  test('会议摘要超出注入预算时截断并标注', () => {
+    const { repos, room, persona, say } = setup('meeting')
+    say('human', '讨论')
+    repos.summaryVersions.createVersion({
+      roomId: room.id,
+      source: 'auto',
+      bodyJson: JSON.stringify({
+        // 单条上限 2000 字，用 10 条凑到 20000 字，越过 12000 的注入预算
+        facts: Array.from({ length: 10 }, () => '事实'.repeat(1_000)),
+        disagreements: [],
+        openQuestions: [],
+      }),
+      createdBy: 'clerk',
+    })
+
+    const joined = buildPersonaContext(repos, room, persona, Date.now())
+      .map((m) => contentText(m.content))
+      .join('\n')
+    expect(joined).toContain('会议摘要较长')
+    expect(joined).toContain('保留前 12000 字')
+  })
+
   test('旁观批注：仅会议轨注入，独立区块、截断到触发时刻、最多 10 条', () => {
     const { repos, room, persona, say } = setup('meeting')
     say('human', '开始讨论')
