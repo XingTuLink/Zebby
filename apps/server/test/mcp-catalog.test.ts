@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { createRepositories, openDatabase, type OpenedDatabase, type Repositories } from '@zebby/db'
 import { DEFAULT_WORKSPACE_ID } from '../src/domain.js'
-import { TOOL_CATALOG_MAX, buildToolsBlock } from '../src/mcp/tool-catalog.js'
+import { TOOL_CATALOG_BUDGET, TOOL_CATALOG_MAX, buildToolsBlock } from '../src/mcp/tool-catalog.js'
 import { ToolRunner } from '../src/mcp/tool-runner.js'
 import { BuiltinTools } from '../src/tools/builtin.js'
 
@@ -191,8 +191,8 @@ describe('MCP 工具清单注入', () => {
     // 同一服务器只写一次前缀，每个溢出工具都带必填参数
     expect(compact.match(/搜索服务器 \//g)).toHaveLength(1)
     expect(compact).toContain('(query:string)')
-    // 清单预算 2800 + 溢出紧凑行 600 + 前后固定提示语（内置工具增多时随之上浮）
-    expect(block.length).toBeLessThan(4350)
+    // 清单预算 4000 + 溢出紧凑行 600 + 前后固定提示语（内置工具增多时随之上浮）
+    expect(block.length).toBeLessThan(TOOL_CATALOG_BUDGET + 1600)
   })
 })
 

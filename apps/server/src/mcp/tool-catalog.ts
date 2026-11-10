@@ -6,9 +6,9 @@ import { BUILTIN_SERVER_NAME, BUILTIN_TOOLS } from '../tools/builtin.js'
 import { getCapabilityLine } from '../tools/capabilities.js'
 
 /** 工具清单的字符预算：每轮都在 prompt 里，过大持续挤占上下文 */
-export const TOOL_CATALOG_BUDGET = 2800
+export const TOOL_CATALOG_BUDGET = 4000
 /** 单次最多展开的工具数（含内置工具） */
-export const TOOL_CATALOG_MAX = 20
+export const TOOL_CATALOG_MAX = 30
 /** 溢出工具紧凑行（服务器分组 + 必填参数）的字符上限 */
 const TOOL_OVERFLOW_BUDGET = 600
 /** 连接器目录（服务器名 + 工具数 + 已绑定数）的字符上限与最多展示台数 */
@@ -120,7 +120,7 @@ function buildOverflowLine(items: OverflowTool[]): string | null {
  * - 房间总开关关闭时返回 null（不注入）；
  * - 内置工具（读写房间文件、受限脚本、按需加载技能）始终列出，不依赖 MCP 绑定；
  * - MCP 侧只列未归档且启用的服务器、且缓存里真实存在的已绑定工具；
- * - 超过 20 条或 2800 字符时，其余工具进入紧凑行：按服务器分组并带必填参数，仍可直接调用。
+ * - 超过 30 条或 4000 字符时，其余工具进入紧凑行：按服务器分组并带必填参数，仍可直接调用。
  */
 export function buildToolsBlock(
   repos: Repositories,
