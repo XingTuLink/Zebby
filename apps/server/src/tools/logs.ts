@@ -19,12 +19,12 @@ import { parseRoomSettingsJson } from '../serializers.js'
 import { builtinError, type BuiltinToolContext, type BuiltinToolResult } from './common.js'
 
 /** 返回给模型的总字符预算（含表头、摘要与明细） */
-export const LOG_TOTAL_BUDGET = 6000
+export const LOG_TOTAL_BUDGET = 12000
 /** 单条日志的展示上限 */
 export const LOG_LINE_MAX = 300
 /** 明细默认与最大条数 */
 export const LOG_LIMIT_DEFAULT = 50
-export const LOG_LIMIT_MAX = 200
+export const LOG_LIMIT_MAX = 500
 /** 默认与最大回看分钟数 */
 const SINCE_DEFAULT = 30
 const SINCE_MAX = 1440

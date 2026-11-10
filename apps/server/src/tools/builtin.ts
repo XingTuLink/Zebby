@@ -402,7 +402,7 @@ export const BUILTIN_TOOLS: readonly BuiltinToolDef[] = [
         level: { type: 'string', description: '最低级别：error、warn（缺省）、info（需显式指定）' },
         sinceMinutes: { type: 'number', description: '回看分钟数，缺省 30，上限 1440' },
         keyword: { type: 'string', description: '关键词过滤（不区分大小写，可选，最多 80 字）' },
-        limit: { type: 'number', description: '最多返回条数，缺省 50，上限 200' },
+        limit: { type: 'number', description: '最多返回条数，缺省 50，上限 500' },
       },
     },
   },
