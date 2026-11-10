@@ -141,7 +141,7 @@ describe('检索 query 生成', () => {
 })
 
 describe('工作区注入预算', () => {
-  test('缺省 16000，模型级覆盖生效', () => {
+  test('缺省 32000，模型级覆盖生效', () => {
     expect(resolveWorkspaceBudget(null)).toBe(DEFAULT_WORKSPACE_BUDGET)
     expect(
       resolveWorkspaceBudget({ protocol: 'openai_compatible', numCtx: null, contextBudget: null }),
@@ -151,9 +151,9 @@ describe('工作区注入预算', () => {
     ).toBe(8000)
   })
 
-  test('按 numCtx × 1.4 推导，协议不再影响结果', () => {
+  test('按 numCtx × 1.4 推导后取一半，显式预算仍不超过窗口', () => {
     expect(resolveWorkspaceBudget({ protocol: 'ollama', numCtx: 4096, contextBudget: null })).toBe(
-      5734,
+      2867,
     )
     expect(resolveWorkspaceBudget({ protocol: 'ollama', numCtx: 4096, contextBudget: 2000 })).toBe(
       2000,
@@ -166,7 +166,7 @@ describe('工作区注入预算', () => {
     ).toBe(5734)
   })
 
-  test('窗口字符推导有上下限，未知窗口回落 16000', () => {
+  test('窗口字符推导有上下限，未知窗口回落 32000', () => {
     expect(resolveContextWindowChars(null)).toBe(DEFAULT_WORKSPACE_BUDGET)
     expect(
       resolveContextWindowChars({ protocol: 'openai_compatible', numCtx: null, contextBudget: null }),
@@ -179,7 +179,7 @@ describe('工作区注入预算', () => {
     ).toBe(2000)
     expect(
       resolveContextWindowChars({ protocol: 'ollama', numCtx: 131072, contextBudget: null }),
-    ).toBe(48000)
+    ).toBe(120000)
   })
 })
 

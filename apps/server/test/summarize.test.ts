@@ -199,7 +199,7 @@ describe('SummaryService 压缩', () => {
     const calls: unknown[] = []
     const svc = new SummaryService(repos, cipher, hub, mockFetch([GOOD_JSON], calls))
 
-    say(repos, room.id, '压'.repeat(6_000))
+    say(repos, room.id, '压'.repeat(12_000))
     await svc.maybeAutoCompress(room)
     expect(calls).toHaveLength(1)
 
@@ -215,8 +215,8 @@ describe('SummaryService 压缩', () => {
     await svc.maybeAutoCompress(room)
     expect(calls).toHaveLength(1)
 
-    // 后面 5 条把它挤出保留区，积压达 2000 字，才压第二轮
-    for (let i = 0; i < 5; i++) say(repos, room.id, '新'.repeat(400))
+    // 再攒 10 条共 4000 字，超出积压阈值才触发第二轮
+    for (let i = 0; i < 10; i++) say(repos, room.id, '新'.repeat(400))
     await svc.maybeAutoCompress(room)
     expect(calls).toHaveLength(2)
   })
@@ -226,7 +226,7 @@ describe('SummaryService 压缩', () => {
     const calls: unknown[] = []
     const svc = new SummaryService(repos, cipher, hub, mockFetch(['不是 JSON'], calls))
 
-    say(repos, room.id, '压'.repeat(6_000))
+    say(repos, room.id, '压'.repeat(12_000))
     await svc.maybeAutoCompress(room)
     // 当场重试一次后放弃
     expect(calls).toHaveLength(2)
