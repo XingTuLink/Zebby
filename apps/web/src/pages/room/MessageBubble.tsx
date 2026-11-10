@@ -43,6 +43,13 @@ const RENDERABLE_PAYLOAD_TYPES = new Set([
   'task_run',
 ])
 
+/** 服务端可选字段：引用上限外未下发的条数（旧消息没有） */
+function refsOmittedOf(payload: unknown): number {
+  if (typeof payload !== 'object' || payload === null) return 0
+  const value = (payload as { refsOmitted?: unknown }).refsOmitted
+  return typeof value === 'number' && value > 0 ? Math.floor(value) : 0
+}
+
 /** 产物卡列表：工具轮与带产物正文共用 */
 function ArtifactList({ roomId, artifacts }: { roomId: string; artifacts?: ArtifactRef[] }) {
   if (!artifacts || artifacts.length === 0) return null
@@ -589,9 +596,11 @@ export function MessageBubble({
               {bodyExpanded ? t('rooms.collapseText') : t('rooms.expandText')}
             </button>
           ) : null}
-          {message.payload.type === 'quote' && message.payload.refs.length > 0 ? (
+          {message.payload.type === 'quote' &&
+          (message.payload.refs.length > 0 || refsOmittedOf(message.payload) > 0) ? (
             <QuoteCards
               refs={message.payload.refs}
+              omitted={refsOmittedOf(message.payload)}
               resolveHuman={resolveRefMeta}
               onJump={onJumpRef}
               highlightId={cardHighlightId}
@@ -624,9 +633,11 @@ export function MessageBubble({
                 return (
                   <div key={part.id} className="border-t border-line pt-2">
                     <Markdown text={part.payload.text} onCite={onCite} status={part.status} />
-                    {part.payload.type === 'quote' && part.payload.refs.length > 0 ? (
+                    {part.payload.type === 'quote' &&
+                    (part.payload.refs.length > 0 || refsOmittedOf(part.payload) > 0) ? (
                       <QuoteCards
                         refs={part.payload.refs}
+                        omitted={refsOmittedOf(part.payload)}
                         resolveHuman={resolveRefMeta}
                         onJump={onJumpRef}
                         highlightId={cardHighlightId}

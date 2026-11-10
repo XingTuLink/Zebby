@@ -16,16 +16,20 @@ export interface HumanRefMeta {
  */
 export function QuoteCards({
   refs,
+  omitted = 0,
   resolveHuman,
   onJump,
   highlightId,
 }: {
   refs: MessageRef[]
+  /** 服务端因引用上限未下发的条数 */
+  omitted?: number
   resolveHuman: (messageId: string) => HumanRefMeta | undefined
   onJump: (messageId: string) => void
   highlightId?: string | null
 }) {
-  if (refs.length === 0) return null
+  const { t } = useTranslation()
+  if (refs.length === 0 && omitted <= 0) return null
   return (
     <div className="quote-card-list">
       {refs.map((item, i) =>
@@ -41,6 +45,11 @@ export function QuoteCards({
           <KbQuoteCard key={`${item.fileId}-${i}`} data={item} />
         ),
       )}
+      {omitted > 0 ? (
+        <div className="px-1 text-xs text-tertiary">
+          {t('rooms.refsOmitted', { count: omitted })}
+        </div>
+      ) : null}
     </div>
   )
 }

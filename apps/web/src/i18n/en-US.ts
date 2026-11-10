@@ -407,9 +407,9 @@ export const enUS: TranslationDict = {
     diagnosticsEnabledHint:
       'Allow admins to let personas read runtime logs and failure records for troubleshooting. Redacted server-side and budget-limited. Off by default; admins only.',
     toolRounds: 'Rounds',
-    toolRoundsHint: 'Max tool rounds per message (1-200, default 2)',
+    toolRoundsHint: 'Max tool rounds per message (1-200, default {{rounds}})',
     toolCalls: 'Calls/round',
-    toolCallsHint: 'Max tool calls per round (1-200, default 3)',
+    toolCallsHint: 'Max tool calls per round (1-200, default {{calls}})',
     shellEnabled: 'Command execution',
     shellEnabledHint:
       'Allow personas to run commands and read/write files in this room workspace. In-process weak isolation; host only.',
@@ -608,6 +608,7 @@ export const enUS: TranslationDict = {
     copied: 'Copied',
     quoteChip: 'Quoting {{name}}',
     replyChip: 'Replying to {{name}}',
+    refsOmitted: '{{count}} more references not shown',
     chipCancel: 'Cancel',
     attachFile: 'Attach file',
     removeAttachment: 'Remove attachment',

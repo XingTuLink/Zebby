@@ -1,7 +1,12 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { FileText, MessagesSquare, Search, Terminal, Wrench } from 'lucide-react'
-import type { Persona, RoomShellSettings } from '@zebby/shared'
+import {
+  TOOL_CALLS_PER_ROUND_DEFAULT,
+  TOOL_ROUNDS_DEFAULT,
+  type Persona,
+  type RoomShellSettings,
+} from '@zebby/shared'
 import { DirectoryPicker } from '../../components/DirectoryPicker.js'
 import { cn } from '../../components/ui.js'
 import { isTauriRuntime } from '../../lib/tauri.js'
@@ -268,7 +273,10 @@ export function RoomConfigPanel({
         {toolsEnabled ? (
           <>
             <div className="mt-2 flex items-center gap-3 border-t border-line pt-2 text-[11px] text-tertiary">
-              <label className="flex items-center gap-1.5" title={t('rooms.toolRoundsHint')}>
+              <label
+                className="flex items-center gap-1.5"
+                title={t('rooms.toolRoundsHint', { rounds: TOOL_ROUNDS_DEFAULT })}
+              >
                 {t('rooms.toolRounds')}
                 <input
                   type="number"
@@ -284,7 +292,10 @@ export function RoomConfigPanel({
                   className="h-6 w-14 rounded-button border border-line bg-surface px-1 text-center text-xs text-primary outline-none focus:border-accent disabled:opacity-50"
                 />
               </label>
-              <label className="flex items-center gap-1.5" title={t('rooms.toolCallsHint')}>
+              <label
+                className="flex items-center gap-1.5"
+                title={t('rooms.toolCallsHint', { calls: TOOL_CALLS_PER_ROUND_DEFAULT })}
+              >
                 {t('rooms.toolCalls')}
                 <input
                   type="number"

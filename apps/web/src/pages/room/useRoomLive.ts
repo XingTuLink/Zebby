@@ -223,14 +223,18 @@ export function useRoomLive(
               const p = event.payload
               let nextPayload = m.payload
               if (m.payload.type === 'text' || m.payload.type === 'quote') {
-                if (p.refs && p.refs.length > 0) {
+                // 服务端可选给出：因引用上限未下发的条数
+                const omitted = (p as { refsOmitted?: unknown }).refsOmitted
+                const hasOmitted = typeof omitted === 'number' && omitted > 0
+                if ((p.refs && p.refs.length > 0) || hasOmitted) {
                   // 终态服务端确认引用：流式 text 载荷转为 quote 载荷
                   nextPayload = {
                     type: 'quote' as const,
                     text: p.text ?? m.payload.text,
-                    refs: p.refs,
+                    refs: p.refs ?? [],
+                    ...(hasOmitted ? { refsOmitted: omitted } : {}),
                     ...(m.payload.reasoning ? { reasoning: m.payload.reasoning } : {}),
-                  }
+                  } as typeof m.payload
                 } else if (p.text !== undefined) {
                   nextPayload = { ...m.payload, text: p.text }
                 }
