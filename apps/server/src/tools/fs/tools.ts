@@ -144,7 +144,8 @@ export async function fsWrite(
   }
 
   const scan = scanArtifacts(repos, filesDir, context, workspace)
-  if (scan.registered.length > 0) onArtifact()
+  // 写入成功即广播：即使没有登记产物，工作区里的文件也已经变了
+  onArtifact()
 
   const rel = resolved.abs.slice(workspace.root.length).replace(/^[/\\]/, '').split('\\').join('/')
   const bytes = Buffer.byteLength(content, 'utf8')

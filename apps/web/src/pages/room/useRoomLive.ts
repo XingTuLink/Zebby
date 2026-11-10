@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
+import { workspaceScopeMatches } from '@zebby/shared'
 import type {
   BoardItemDto,
   BroadcastEvent,
@@ -359,7 +360,13 @@ export function useRoomLive(
           setAskUser(null)
           break
         case 'workspace.updated':
-          void queryClient.invalidateQueries({ queryKey: ['room-docs', roomId] })
+          // 按广播范围只刷新受影响的一侧；不带 scope 的旧广播两边都刷
+          if (workspaceScopeMatches(event.payload.scope, 'docs')) {
+            void queryClient.invalidateQueries({ queryKey: ['room-docs', roomId] })
+          }
+          if (workspaceScopeMatches(event.payload.scope, 'files')) {
+            void queryClient.invalidateQueries({ queryKey: ['room-files', roomId] })
+          }
           break
         case 'evidence.created':
           setEvidences((prev) =>

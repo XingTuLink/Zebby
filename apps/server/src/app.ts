@@ -23,6 +23,7 @@ import {
   embeddingConfigPatchSchema,
   embeddingProbeResultSchema,
   vectorIndexStatusSchema,
+  type WorkspaceScope,
   healthResponseSchema,
   networkInfoResponseSchema,
   historyQuerySchema,
@@ -227,6 +228,7 @@ import type { DraftService } from './speech/decision.js'
 import { evaluateCloseCriteria } from './speech/close-criteria.js'
 import type { EmbeddingService } from './domain/embedding.js'
 import type { VectorIndexer } from './domain/vector-index.js'
+import type { WorkspaceEvents } from './domain/workspace-events.js'
 
 export interface AppDeps {
   repos: Repositories
@@ -260,6 +262,8 @@ export interface AppDeps {
   embedding?: EmbeddingService
   /** 文档向量索引器；缺失时上传/写作后不建向量 */
   vectorIndexer?: VectorIndexer
+  /** 工作区变更合并器；缺失时直接广播（精简启动与测试） */
+  workspaceEvents?: WorkspaceEvents
   /** 实际监听端口，用于邀请链接基址；缺省取默认 45321 */
   serverPort?: number
   /** 重启 HTTPS 监听（证书生成/删除后调用），不必重启进程 */
@@ -343,7 +347,7 @@ function describeProposalOutcome(
   return `【审批结果】管理员已确认配置变更（${action}），变更已生效${summary ? `：${summary}` : ''}。`
 }
 
-export function createApp({ repos, cipher, avatarsDir, manager, kickConnections, invoker, summarizer, drafter, refiner, aiWriter, mcp, roomFilesDir, skillsDir, logsDir, embedding, vectorIndexer, serverPort, applyTls, getServerPort, getHttpsPort, taskProposals, taskRunner, factoryReset }: AppDeps): AppType {
+export function createApp({ repos, cipher, avatarsDir, manager, kickConnections, invoker, summarizer, drafter, refiner, aiWriter, mcp, roomFilesDir, skillsDir, logsDir, embedding, vectorIndexer, workspaceEvents, serverPort, applyTls, getServerPort, getHttpsPort, taskProposals, taskRunner, factoryReset }: AppDeps): AppType {
   const personalityRefiner = refiner ?? new PersonalityRefiner(repos, cipher)
   const aiWriterService = aiWriter ?? new AiWriteService(repos, cipher)
   /** 工作区文档落盘根目录：默认与头像同级的 data/files */
@@ -3031,8 +3035,14 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     return doc
   }
 
-  const emitWorkspaceUpdated = (roomId: string) =>
-    manager?.sink(roomId).emit('workspace.updated', { roomId })
+  /** 工作区变更统一出口：有合并器时按房间尾沿合并，缺省立即广播 */
+  const emitWorkspaceUpdated = (roomId: string, scope: WorkspaceScope) => {
+    if (workspaceEvents) {
+      workspaceEvents.push(roomId, scope)
+      return
+    }
+    manager?.sink(roomId).emit('workspace.updated', { roomId, scope })
+  }
 
   // ------------------------------ 文件资源管理器 ------------------------------
 
@@ -3087,6 +3097,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     }
     const result = createWorkspaceEntry(requireRoomWorkspace(room), parsed.data.path, parsed.data.type)
     if (!result.ok) return explorerFailure(c, result)
+    emitWorkspaceUpdated(room.id, 'files')
     return c.json(explorerMutationResponseSchema.parse(result.value), 201)
   })
 
@@ -3099,6 +3110,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     }
     const result = createWorkspaceEntry(requireRoomWorkspace(room), parsed.data.path, parsed.data.type)
     if (!result.ok) return explorerFailure(c, result)
+    emitWorkspaceUpdated(room.id, 'files')
     return c.json(explorerMutationResponseSchema.parse(result.value), 201)
   })
 
@@ -3111,6 +3123,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     }
     const result = moveWorkspaceEntry(requireRoomWorkspace(room), parsed.data.from, parsed.data.to)
     if (!result.ok) return explorerFailure(c, result)
+    emitWorkspaceUpdated(room.id, 'files')
     return c.json(explorerMutationResponseSchema.parse(result.value))
   })
 
@@ -3123,6 +3136,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     }
     const result = moveWorkspaceEntry(requireRoomWorkspace(room), parsed.data.from, parsed.data.to)
     if (!result.ok) return explorerFailure(c, result)
+    emitWorkspaceUpdated(room.id, 'files')
     return c.json(explorerMutationResponseSchema.parse(result.value))
   })
 
@@ -3135,6 +3149,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     }
     const result = copyWorkspaceEntry(requireRoomWorkspace(room), parsed.data.from, parsed.data.to)
     if (!result.ok) return explorerFailure(c, result)
+    emitWorkspaceUpdated(room.id, 'files')
     return c.json(explorerMutationResponseSchema.parse(result.value))
   })
 
@@ -3147,6 +3162,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     }
     const result = deleteWorkspaceEntry(requireRoomWorkspace(room), path)
     if (!result.ok) return explorerFailure(c, result)
+    emitWorkspaceUpdated(room.id, 'files')
     return c.body(null, 204)
   })
 
@@ -3175,6 +3191,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
       parsed.data.content,
     )
     if (!result.ok) return explorerFailure(c, result)
+    emitWorkspaceUpdated(room.id, 'files')
     return c.json(explorerMutationResponseSchema.parse(result.value))
   })
 
@@ -3297,7 +3314,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
         manager!.sink(room.id).emit('message.created', { message: toMessageDto(noteRow) })
       }
     }
-    emitWorkspaceUpdated(room.id)
+    emitWorkspaceUpdated(room.id, 'all')
     return c.json(roomDocUploadResponseSchema.parse({ doc: toRoomDocDto(repos, doc) }), 201)
   })
 
@@ -3325,7 +3342,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     })
     indexRoomDoc(repos, doc)
     vectorIndexer?.enqueue(room.id)
-    emitWorkspaceUpdated(room.id)
+    emitWorkspaceUpdated(room.id, 'docs')
     return c.json(roomDocUploadResponseSchema.parse({ doc: toRoomDocDto(repos, doc) }), 201)
   })
 
@@ -3393,7 +3410,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
       return c.json(roomDocUploadResponseSchema.parse({ doc: toRoomDocDto(repos, doc) }))
     }
     const updated = repos.roomDocs.patch(doc.id, patch)!
-    emitWorkspaceUpdated(room.id)
+    emitWorkspaceUpdated(room.id, 'docs')
     return c.json(roomDocUploadResponseSchema.parse({ doc: toRoomDocDto(repos, updated) }))
   })
 
@@ -3414,7 +3431,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
         repos.fileAssets.delete(asset.id)
       }
     }
-    emitWorkspaceUpdated(room.id)
+    emitWorkspaceUpdated(room.id, 'all')
     return c.body(null, 204)
   })
 
@@ -3498,7 +3515,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     })
     if (!result.ok) return aiWriteFailure(c, result.error)
     vectorIndexer?.enqueue(room.id)
-    emitWorkspaceUpdated(room.id)
+    emitWorkspaceUpdated(room.id, 'all')
     return c.json(roomDocUploadResponseSchema.parse({ doc: toRoomDocDto(repos, result.doc) }), 201)
   })
 
@@ -3532,7 +3549,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
       docId: result.doc.id,
       resolvedBy: actor.userId ?? '',
     })
-    emitWorkspaceUpdated(room.id)
+    emitWorkspaceUpdated(room.id, 'all')
     manager?.sink(room.id).emit('write.resolved', {
       proposalId: proposal.id,
       status: 'confirmed',

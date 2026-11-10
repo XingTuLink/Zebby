@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useQuery } from '@tanstack/react-query'
 import {
   ChevronDown,
   ChevronRight,
@@ -20,7 +21,6 @@ import {
   EXPLORER_MAX_ENTRIES,
   EXPLORER_TEXT_MAX_BYTES,
   type ExplorerEntry,
-  type ExplorerTreeResponse,
 } from '@zebby/shared'
 import { extensionsForFile, extOf } from '../../components/richtext/code-lang.js'
 import { Markdown } from '../../components/Markdown.js'
@@ -103,8 +103,6 @@ export interface FileExplorerProps {
 export function FileExplorer({ roomId, canEdit }: FileExplorerProps) {
   const { t } = useTranslation()
   const isDark = useIsDarkMode()
-  const [tree, setTree] = useState<ExplorerTreeResponse | null>(null)
-  const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const [selected, setSelected] = useState<string | null>(null)
@@ -143,21 +141,13 @@ export function FileExplorer({ roomId, canEdit }: FileExplorerProps) {
     [t],
   )
 
-  const load = useCallback(async () => {
-    setLoading(true)
-    try {
-      const data = await api.listRoomFiles(roomId)
-      setTree(data)
-    } catch (err) {
-      setError(describeError(err))
-    } finally {
-      setLoading(false)
-    }
-  }, [roomId, describeError])
-
-  useEffect(() => {
-    void load()
-  }, [load])
+  // 目录树统一走 react-query：workspace.updated 在 useRoomLive 里按 scope 失效
+  const filesQuery = useQuery({
+    queryKey: ['room-files', roomId],
+    queryFn: () => api.listRoomFiles(roomId),
+  })
+  const tree = filesQuery.data ?? null
+  const loadError = filesQuery.error ? describeError(filesQuery.error) : null
 
   // 菜单打开时点击任意位置即关闭
   useEffect(() => {
@@ -204,7 +194,7 @@ export function FileExplorer({ roomId, canEdit }: FileExplorerProps) {
     setError(null)
     try {
       await action()
-      await load()
+      await filesQuery.refetch()
     } catch (err) {
       setError(describeError(err))
     }
@@ -360,7 +350,7 @@ export function FileExplorer({ roomId, canEdit }: FileExplorerProps) {
       await api.deleteRoomFile(roomId, entry.path)
       if (selected === entry.path) setSelected(null)
       setPendingDelete(null)
-      await load()
+      await filesQuery.refetch()
     } catch (err) {
       setDeleteError(describeError(err))
     }
@@ -382,7 +372,7 @@ export function FileExplorer({ roomId, canEdit }: FileExplorerProps) {
     try {
       await api.writeRoomFileText(roomId, editor.path, editorText)
       setEditor({ ...editor, text: editorText })
-      await load()
+      await filesQuery.refetch()
     } catch (err) {
       setError(describeError(err))
     } finally {
@@ -420,19 +410,23 @@ export function FileExplorer({ roomId, canEdit }: FileExplorerProps) {
               </IconButton>
             </>
           ) : null}
-          <IconButton title={t('rooms.filesRefresh')} onClick={() => void load()}>
-            <RefreshCw size={13} strokeWidth={1.5} className={loading ? 'animate-spin' : undefined} />
+          <IconButton title={t('rooms.filesRefresh')} onClick={() => void filesQuery.refetch()}>
+            <RefreshCw
+              size={13}
+              strokeWidth={1.5}
+              className={filesQuery.isFetching ? 'animate-spin' : undefined}
+            />
           </IconButton>
         </div>
       </div>
 
-      {error ? (
+      {error ?? loadError ? (
         <button
           type="button"
           onClick={() => setError(null)}
           className="rounded-card border border-danger/40 bg-danger/10 px-2 py-1 text-left text-[11px] leading-4 text-danger"
         >
-          {error}
+          {error ?? loadError}
         </button>
       ) : null}
 

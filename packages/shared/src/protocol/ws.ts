@@ -54,6 +54,25 @@ const envelope = <T extends string, P extends z.ZodTypeAny>(event: T, payload: P
 
 export const presenceStatusSchema = z.enum(['online', 'offline', 'typing', 'reconnecting'])
 
+/** 工作区变更范围：只改文档、只改文件，或两者都变 */
+export const workspaceScopeSchema = z.enum(['docs', 'files', 'all'])
+export type WorkspaceScope = z.infer<typeof workspaceScopeSchema>
+
+/**
+ * 变更是否覆盖某一类资源：缺省 scope 视为两者都变（兼容不带 scope 的旧广播）。
+ */
+export function workspaceScopeMatches(
+  scope: WorkspaceScope | undefined,
+  target: 'docs' | 'files',
+): boolean {
+  return scope === undefined || scope === 'all' || scope === target
+}
+
+/** 合并同一房间的两次变更：文档 + 文件 → 全部 */
+export function mergeWorkspaceScope(left: WorkspaceScope, right: WorkspaceScope): WorkspaceScope {
+  return left === right ? left : 'all'
+}
+
 /**
  * 房间生命周期事件类型（落 event_logs，可审计）。
  * reconnecting 是宽限期内的易失态，只走 presence，不落事件流。
@@ -225,8 +244,11 @@ const broadcastEventSchema = z.discriminatedUnion('event', [
   envelope('discussion.resumed', z.object({}).strict()),
   // 决议草案刚起草完成：前端主动弹出确认，不用等用户切到决议 tab
   envelope('decision.drafted', z.object({ decisionId: z.string() }).strict()),
-  // 房间工作区文档增删改：客户端据此重取列表
-  envelope('workspace.updated', z.object({ roomId: z.string() }).strict()),
+  // 房间工作区文档或文件增删改：客户端按 scope 重取对应列表
+  envelope(
+    'workspace.updated',
+    z.object({ roomId: z.string(), scope: workspaceScopeSchema.optional() }).strict(),
+  ),
   // 宿主完成一轮工作区检索：证据卡上墙（不进入消息历史）
   envelope('evidence.created', z.object({ evidence: evidenceDtoSchema }).strict()),
   // 分身自判想写文档：只提议，等真人确认后才落盘

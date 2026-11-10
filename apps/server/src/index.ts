@@ -24,6 +24,7 @@ import { TaskRunService } from './domain/task-run.js'
 import { TaskProposalStore } from './domain/task-proposal.js'
 import { EmbeddingService } from './domain/embedding.js'
 import { VectorIndexer } from './domain/vector-index.js'
+import { WorkspaceEvents } from './domain/workspace-events.js'
 import { RoomHub } from './ws/room-channel.js'
 import { McpClientManager } from './mcp/client-manager.js'
 import { ToolRunner } from './mcp/tool-runner.js'
@@ -196,9 +197,13 @@ async function main() {
   const closeTagger = new RoundCloseTagger(repos, cipher)
   // MCP 连接池：账号级常驻，房间中止只取消当次调用
   const mcp = new McpClientManager(repos, cipher)
+  // 工作区变更合并器：同一房间 300ms 内的多批改动合并成一次广播
+  const workspaceEvents = new WorkspaceEvents((roomId, scope) => {
+    hub.sinkFor(roomId).emit('workspace.updated', { roomId, scope })
+  })
   // 内置工具：工作表读写与受限脚本执行，产物落盘后广播并补建向量索引
   const builtinTools = new BuiltinTools(repos, roomFilesDir, (room) => {
-    hub.sinkFor(room.id).emit('workspace.updated', { roomId: room.id })
+    workspaceEvents.push(room.id, 'all')
     vectorIndexer.enqueue(room.id)
   }, (room, proposal) => {
     // 配置提案只登记不生效：把审批卡实时推给房间
@@ -226,7 +231,7 @@ async function main() {
       // 会议讨论模式下分身写的文档直接落盘，落盘后广播并补建向量索引
       filesDir: roomFilesDir,
       onCommitted: (room) => {
-        hub.sinkFor(room.id).emit('workspace.updated', { roomId: room.id })
+        workspaceEvents.push(room.id, 'all')
         vectorIndexer.enqueue(room.id)
       },
     },
@@ -328,6 +333,7 @@ async function main() {
     mcp,
     embedding: embeddingService,
     vectorIndexer,
+    workspaceEvents,
     serverPort: port,
     applyTls: () => (applyTlsRuntime ? applyTlsRuntime() : Promise.resolve({ httpsPort: null })),
     getServerPort: () => actualPort,

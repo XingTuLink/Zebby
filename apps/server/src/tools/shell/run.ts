@@ -282,7 +282,8 @@ export async function shellRun(
   }
 
   const scan = scanArtifacts(repos, filesDir, context, workspace)
-  if (scan.registered.length > 0) onArtifact()
+  // 命令成功即广播：不依赖产物白名单登记
+  onArtifact()
 
   const newFiles = scan.registered.map((item) => {
     let size = 0
