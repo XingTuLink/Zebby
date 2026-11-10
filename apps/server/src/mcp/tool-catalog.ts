@@ -1,6 +1,7 @@
 import { buildToolsDirective } from '@zebby/prompts'
 import type { PersonaRow, Repositories, RoomRow } from '@zebby/db'
 import { parseRoomSettingsJson } from '../serializers.js'
+import { TOOL_REQUESTS_PER_ROUND } from './tool-block.js'
 import { BUILTIN_SERVER_NAME, BUILTIN_TOOLS } from '../tools/builtin.js'
 import { getCapabilityLine } from '../tools/capabilities.js'
 
@@ -238,5 +239,5 @@ export function buildToolsBlock(
   if (lines.length === 0) return null
   const overflowLine = buildOverflowLine(overflow)
   if (overflowLine) lines.push(overflowLine)
-  return buildToolsDirective(lines.join('\n'), settings.toolCallsPerRound ?? 3, shellEnabled)
+  return buildToolsDirective(lines.join('\n'), settings.toolCallsPerRound ?? TOOL_REQUESTS_PER_ROUND, shellEnabled)
 }

@@ -40,7 +40,7 @@ export function toolsRules(maxCalls: number, shellEnabled = false): string {
 
 export function buildToolsDirective(
   catalog: string,
-  maxCalls = 3,
+  maxCalls: number,
   shellEnabled = false,
 ): string {
   return [TOOLS_PREAMBLE, catalog, toolsRules(maxCalls, shellEnabled)]
