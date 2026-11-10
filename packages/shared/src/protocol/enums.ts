@@ -10,6 +10,7 @@ export type SenderKind = z.infer<typeof senderKindSchema>
  * comment 为议事模式的旁观批注：不进时间线，只作为参考注入上下文。
  * artifact 为纯产物输出（无正文，定时任务报告使用）。
  * task_run 为定时任务运行卡：只放摘要与状态，完整报告走产物目录。
+ * plan 为群聊任务计划卡：随执行进度更新，任务结束/中止后保留可回看。
  */
 export const messageTypeSchema = z.enum([
   'text',
@@ -21,6 +22,7 @@ export const messageTypeSchema = z.enum([
   'comment',
   'artifact',
   'task_run',
+  'plan',
 ])
 export type MessageType = z.infer<typeof messageTypeSchema>
 

@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { ARTIFACT_REFS_MAX, artifactRefSchema, artifactRefsSchema } from './artifact.js'
 import { messageStatusSchema, messageTypeSchema, senderKindSchema } from './enums.js'
+import { PLAN_GOAL_MAX, PLAN_MAX_STEPS, planCardStepSchema, planStatusSchema } from './plan.js'
 import { taskRunPayloadSchema } from './task.js'
 
 /** 房间域长度约束（前后端共用） */
@@ -254,6 +255,20 @@ export const messagePayloadSchema = z.discriminatedUnion('type', [
     .strict(),
   // 定时任务运行卡：摘要与状态上时间线，正文与完整报告不进消息
   taskRunPayloadSchema,
+  // 群聊任务计划卡：整份计划挂一条消息，执行中通过 message.updated 刷新进度
+  z
+    .object({
+      type: z.literal('plan'),
+      planId: z.string().min(1),
+      /** 本次受理锚点：停止按钮据此中止 */
+      invokeId: z.string().min(1),
+      /** 重规划版本号：首次为 0，每次重规划 +1 */
+      revision: z.number().int().nonnegative(),
+      status: planStatusSchema,
+      goal: z.string().max(PLAN_GOAL_MAX),
+      steps: z.array(planCardStepSchema).max(PLAN_MAX_STEPS),
+    })
+    .strict(),
 ])
 export type MessagePayload = z.infer<typeof messagePayloadSchema>
 

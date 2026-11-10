@@ -54,6 +54,54 @@ export const planBriefSchema = z
 export type PlanBrief = z.infer<typeof planBriefSchema>
 
 /**
+ * 计划卡步骤：在简报之上补失败原因，供时间线卡片展示当前进度。
+ * 字段全部可缺省，旧卡片（只有简报字段）也能通过校验。
+ */
+export const planCardStepSchema = z
+  .object({
+    ordinal: z.number().int().positive().max(PLAN_MAX_STEPS),
+    title: z.string().min(1).max(PLAN_STEP_TITLE_MAX),
+    status: planStepStatusSchema,
+    outputSummary: z.string().max(PLAN_STEP_SUMMARY_MAX).optional(),
+    /** 失败/跳过原因键，前端按 i18n 渲染 */
+    error: z.string().max(PLAN_REASON_MAX).optional(),
+  })
+  .strict()
+export type PlanCardStep = z.infer<typeof planCardStepSchema>
+
+/** 计划查询接口的单步：带完整指令与时间戳，供面板和排查使用 */
+export const planSnapshotStepSchema = z
+  .object({
+    ordinal: z.number().int().positive().max(PLAN_MAX_STEPS),
+    title: z.string().min(1).max(PLAN_STEP_TITLE_MAX),
+    instruction: z.string().max(PLAN_STEP_INSTRUCTION_MAX),
+    status: planStepStatusSchema,
+    outputSummary: z.string().max(PLAN_STEP_SUMMARY_MAX).optional(),
+    error: z.string().max(PLAN_REASON_MAX).optional(),
+    /** epoch ms */
+    startedAt: z.number().int().optional(),
+    finishedAt: z.number().int().optional(),
+  })
+  .strict()
+export type PlanSnapshotStep = z.infer<typeof planSnapshotStepSchema>
+
+/** 当前计划快照：GET /api/rooms/:id/plans/latest 的返回体 */
+export const planSnapshotSchema = z
+  .object({
+    planId: z.string().min(1),
+    roomId: z.string().min(1),
+    goal: z.string().max(PLAN_GOAL_MAX),
+    revision: z.number().int().nonnegative(),
+    status: planStatusSchema,
+    reason: z.string().max(PLAN_REASON_MAX).optional(),
+    createdAt: z.number().int(),
+    finishedAt: z.number().int().optional(),
+    steps: z.array(planSnapshotStepSchema).max(PLAN_MAX_STEPS),
+  })
+  .strict()
+export type PlanSnapshot = z.infer<typeof planSnapshotSchema>
+
+/**
  * 规划模型的结构化产出：只认 steps 与可选 reason。
  * steps 为空表示目标无法拆分（或信息不足），调用方退回单次执行。
  */

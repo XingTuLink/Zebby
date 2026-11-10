@@ -27,6 +27,7 @@ import { cn } from '../../components/ui.js'
 import { api } from '../../lib/api.js'
 import { copyText } from '../../lib/clipboard.js'
 import { TaskRunCard } from './TaskRunCard.js'
+import { PlanCard } from './PlanCard.js'
 import { ToolCallCard } from './ToolCallCard.js'
 import { VoicePlayer } from './VoicePlayer.js'
 
@@ -41,6 +42,7 @@ const RENDERABLE_PAYLOAD_TYPES = new Set([
   'comment',
   'artifact',
   'task_run',
+  'plan',
 ])
 
 /** 服务端可选字段：引用上限外未下发的条数（旧消息没有） */
@@ -159,6 +161,8 @@ export interface MessageBubbleProps {
   onOpenTask?: () => void
   /** 任务卡结算待审运行；房主或持配置权限时开启 */
   canReviewTasks?: boolean
+  /** 计划卡停止执行：按本次受理锚点中止 */
+  onStopPlan?: (invokeId: string) => void
   /** 总结帖汇总的原帖（按 summaryOf 顺序解析，默认收起） */
   summarySources?: SummarySource[]
 }
@@ -189,6 +193,7 @@ export function MessageBubble({
   taskGroup,
   onOpenTask,
   canReviewTasks,
+  onStopPlan,
   summarySources,
 }: MessageBubbleProps) {
   const { t } = useTranslation()
@@ -460,6 +465,19 @@ export function MessageBubble({
           ) : null}
           <ArtifactList roomId={message.roomId} artifacts={message.payload.artifacts} />
         </div>
+      </div>
+    )
+  }
+
+  // 计划卡：执行中随 message.updated 刷新，结束后保留可回看，不套聊天气泡
+  if (message.payload.type === 'plan') {
+    return (
+      <div id={`msg-${message.id}`} className="min-w-0 flex-1">
+        <PlanCard
+          payload={message.payload}
+          canStop={Boolean(canAct)}
+          onStop={onStopPlan}
+        />
       </div>
     )
   }

@@ -950,6 +950,16 @@ export function RoomPage() {
     }
   }
 
+  /** 计划卡停止：只中止本次受理，计划由服务端标记为 abandoned 后回写卡片 */
+  async function handleStopPlan(invokeId: string) {
+    if (!roomId) return
+    try {
+      await api.abort(roomId, invokeId)
+    } catch {
+      // 计划已结束或消息已撤回时中止会失败，交给后续 message.updated 收口
+    }
+  }
+
   function handleClose() {
     if (!roomId) return
     setConfirmError(null)
@@ -2100,6 +2110,7 @@ export function RoomPage() {
                     }
                     onOpenTask={canManageTasks ? () => setRightTab('tasks') : undefined}
                     canReviewTasks={canManageTasks}
+                    onStopPlan={!isClosed ? handleStopPlan : undefined}
                     summarySources={summarySources}
                   />
                 )

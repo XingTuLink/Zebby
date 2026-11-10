@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { ToolCallSpec } from '@zebby/core'
 import { CHAIN_SILENCE_VARIANTS } from '@zebby/prompts'
-import type { ToolCallRecord } from '@zebby/shared'
+import type { PlanStatus, ToolCallRecord } from '@zebby/shared'
 import { supportsModality } from '@zebby/shared'
 import type {
   Repositories,
@@ -9,6 +9,7 @@ import type {
   MessageRow,
   ModelConfigRow,
   PersonaRow,
+  PlanStepRow,
   RoomRow,
 } from '@zebby/db'
 import {
@@ -30,7 +31,7 @@ import {
   type TaskPlanOptions,
   type TaskPlanStepOptions,
 } from './context.js'
-import { PlanService } from '../domain/plan.js'
+import { PlanService, type PlanBundle } from '../domain/plan.js'
 import { resolveContextWindowChars } from '../domain/doc-retrieval.js'
 import {
   MeetingActionService,
@@ -1527,6 +1528,66 @@ export class InvokeService {
   }
 
   /**
+   * 计划卡载荷：整份计划压成一条消息，执行中随步骤状态刷新。
+   * 只带卡片需要的字段，完整指令留在 plan_steps 里供查询接口使用。
+   */
+  private planCardPayload(
+    bundle: PlanBundle,
+    invokeId: string,
+    status: PlanStatus,
+    steps: PlanStepRow[],
+  ): string {
+    return JSON.stringify({
+      type: 'plan',
+      planId: bundle.plan.id,
+      invokeId,
+      revision: bundle.plan.revision,
+      status,
+      goal: bundle.plan.goal,
+      steps: steps.map((step) => ({
+        ordinal: step.ordinal,
+        title: step.title,
+        status: step.status,
+        ...(step.outputSummary ? { outputSummary: step.outputSummary } : {}),
+        ...(step.error ? { error: step.error } : {}),
+      })),
+    })
+  }
+
+  /** 计划开始时落一张计划卡：先创建并广播，后续由步骤推进刷新 */
+  private createPlanCard(roomId: string, bundle: PlanBundle, invokeId: string): string {
+    const row = this.repos.messages.create({
+      roomId,
+      senderKind: 'system',
+      senderId: null,
+      personaId: null,
+      modelConfigId: null,
+      type: 'plan',
+      status: 'streaming',
+      payloadJson: this.planCardPayload(bundle, invokeId, 'running', bundle.steps),
+    })
+    this.hub.sinkFor(roomId).emit('message.created', { message: toMessageDto(row) })
+    return row.id
+  }
+
+  /** 刷新计划卡：步骤状态与整份计划终态一起写回，结束后保留可回看 */
+  private syncPlanCard(
+    roomId: string,
+    cardId: string,
+    bundle: PlanBundle,
+    invokeId: string,
+    status: PlanStatus,
+    messageStatus: 'streaming' | 'done' | 'aborted' | 'failed',
+  ): void {
+    const steps = this.repos.plans.listSteps(bundle.plan.id)
+    const row = this.repos.messages.finish(cardId, {
+      payloadJson: this.planCardPayload(bundle, invokeId, status, steps),
+      status: messageStatus,
+    })
+    if (row) this.hub.sinkFor(roomId).emit('message.updated', { message: toMessageDto(row) })
+  }
+
+  /**
    * 群聊复杂请求：先规划再执行。
    * 中间步骤用 quiet 调用（保留工具、不上墙），最后一步写回原消息并正常对话；
    * 某步失败或没有产出时带证据重规划一次，仍不行就退回普通单次回答。
@@ -1563,6 +1624,9 @@ export class InvokeService {
     // 拆不出两步就按原样回答，不把规划失败变成发言失败
     if (!bundle) return fallback()
 
+    // 计划卡：整份计划挂一条消息，执行中持续刷新，结束后保留回看
+    const planCardId = this.createPlanCard(room.id, bundle, runState.invokeId)
+
     let priorSteps: PlanStepSummary[] = []
     let replans = 0
 
@@ -1576,10 +1640,12 @@ export class InvokeService {
         if (step.status !== 'pending') continue
         if (controller.signal.aborted) {
           this.plans.finish(bundle, 'abandoned', 'aborted')
+          this.syncPlanCard(room.id, planCardId, bundle, runState.invokeId, 'abandoned', 'aborted')
           return 'aborted'
         }
         const isFinal = step.ordinal === bundle.steps.length
         this.plans.markStep(step, 'running', { startedAt: new Date() })
+        this.syncPlanCard(room.id, planCardId, bundle, runState.invokeId, 'running', 'streaming')
         const result = await this.runChatStep(
           room,
           target,
@@ -1601,10 +1667,17 @@ export class InvokeService {
         )
         lastOutcome = result.outcome
         if (isFinal) finalAttempted = true
+        // 用户中止：计划整体标记放弃，不再把当前步算作失败
+        if (controller.signal.aborted) {
+          this.plans.finish(bundle, 'abandoned', 'aborted')
+          this.syncPlanCard(room.id, planCardId, bundle, runState.invokeId, 'abandoned', 'aborted')
+          return 'aborted'
+        }
         const text = result.outcome === 'spoken' ? result.text.trim() : ''
         if (text.length === 0) {
           failure = `step-${step.ordinal}-${result.outcome}`
           this.plans.markStep(step, 'failed', { error: failure, finishedAt: new Date() })
+          this.syncPlanCard(room.id, planCardId, bundle, runState.invokeId, 'running', 'streaming')
           break
         }
         const summary = compactForSummary(text)
@@ -1612,6 +1685,7 @@ export class InvokeService {
           outputSummary: summary,
           finishedAt: new Date(),
         })
+        this.syncPlanCard(room.id, planCardId, bundle, runState.invokeId, 'running', 'streaming')
         priorSteps.push({
           title: step.title,
           status: 'succeeded',
@@ -1622,6 +1696,7 @@ export class InvokeService {
 
       if (failure === null) {
         this.plans.finish(bundle, 'succeeded')
+        this.syncPlanCard(room.id, planCardId, bundle, runState.invokeId, 'succeeded', 'done')
         return lastOutcome
       }
 
@@ -1637,11 +1712,13 @@ export class InvokeService {
         if (next) {
           bundle = next
           replans += 1
+          this.syncPlanCard(room.id, planCardId, bundle, runState.invokeId, 'running', 'streaming')
           continue
         }
       }
 
       this.plans.finish(bundle, 'failed', failure)
+      this.syncPlanCard(room.id, planCardId, bundle, runState.invokeId, 'failed', 'failed')
       // 最终答复还没开始生成：退回普通单次回答，至少让用户得到回应
       if (!finalAttempted) return fallback()
       return lastOutcome

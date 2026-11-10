@@ -2058,6 +2058,36 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     })
   })
 
+  // 房间当前计划：群聊计划（不含定时任务）的最新一版，供计划面板与排查回看
+  app.get('/api/rooms/:id/plans/latest', (c) => {
+    const room = requireRoom(c.req.param('id'))
+    const plan = repos.plans.latestChatByRoom(room.id)
+    if (!plan) return c.json({ plan: null })
+    const steps = repos.plans.listSteps(plan.id)
+    return c.json({
+      plan: {
+        planId: plan.id,
+        roomId: plan.roomId,
+        goal: plan.goal,
+        revision: plan.revision,
+        status: plan.status,
+        ...(plan.reason ? { reason: plan.reason } : {}),
+        createdAt: plan.createdAt.getTime(),
+        ...(plan.finishedAt ? { finishedAt: plan.finishedAt.getTime() } : {}),
+        steps: steps.map((step) => ({
+          ordinal: step.ordinal,
+          title: step.title,
+          instruction: step.instruction,
+          status: step.status,
+          ...(step.outputSummary ? { outputSummary: step.outputSummary } : {}),
+          ...(step.error ? { error: step.error } : {}),
+          ...(step.startedAt ? { startedAt: step.startedAt.getTime() } : {}),
+          ...(step.finishedAt ? { finishedAt: step.finishedAt.getTime() } : {}),
+        })),
+      },
+    })
+  })
+
   // 房间任务列表：面板与创建确认弹窗共用；默认含停用任务
   app.get('/api/rooms/:id/tasks', (c) => {
     const room = requireRoom(c.req.param('id'))

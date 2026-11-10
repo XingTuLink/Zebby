@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { asc, desc, eq } from 'drizzle-orm'
+import { and, asc, desc, eq, isNull } from 'drizzle-orm'
 import type { Db } from '../client.js'
 import { planSteps, roomPlans } from '../schema/index.js'
 import type {
@@ -69,6 +69,25 @@ export class PlanRepository {
         .select()
         .from(roomPlans)
         .where(eq(roomPlans.taskId, taskId))
+        .orderBy(desc(roomPlans.createdAt))
+        .limit(1)
+        .get() ?? null
+    )
+  }
+
+  /** 群聊计划的最新一版：不属于任何定时任务或任务运行 */
+  latestChatByRoom(roomId: string): RoomPlanRow | null {
+    return (
+      this.db
+        .select()
+        .from(roomPlans)
+        .where(
+          and(
+            eq(roomPlans.roomId, roomId),
+            isNull(roomPlans.taskId),
+            isNull(roomPlans.taskRunId),
+          ),
+        )
         .orderBy(desc(roomPlans.createdAt))
         .limit(1)
         .get() ?? null

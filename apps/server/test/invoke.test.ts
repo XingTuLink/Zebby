@@ -701,7 +701,7 @@ function planningFetch(reply: {
 }
 
 describe('群聊计划', () => {
-  test('复杂请求先规划再执行：中间步骤不上墙，时间线只留最后一步答复', async () => {
+  test('复杂请求先规划再执行：中间步骤只进计划卡，时间线只留最后一步答复', async () => {
     const { fetchImpl, calls } = planningFetch({
       plan: {
         steps: [
@@ -733,13 +733,35 @@ describe('群聊计划', () => {
     // 一次规划 + 两步执行
     expect(calls()).toBe(3)
 
-    // 时间线只保留最后一步：中间步骤落 status 行，不进任何读取面
+    // 分身正文只留最后一步：中间步骤不上墙
     const timeline = h.repos.messages.listLatest(roomId, 10)
     const personaTexts = timeline
       .filter((m) => m.senderKind === 'persona')
       .map((m) => JSON.parse(m.payloadJson).text)
     expect(personaTexts).toEqual(['最终答复'])
-    expect(JSON.stringify(timeline)).not.toContain('三个核心价值点：甲、乙、丙')
+    // 中间步骤落在计划卡里：一张卡、计划已完成、步骤摘要可见
+    const planCards = timeline
+      .map((m) => JSON.parse(m.payloadJson))
+      .filter((payload) => payload.type === 'plan')
+    expect(planCards).toHaveLength(1)
+    expect(planCards[0]).toMatchObject({ status: 'succeeded', goal: question })
+    expect(planCards[0].steps.map((step: any) => step.outputSummary)).toEqual([
+      '三个核心价值点：甲、乙、丙',
+      '最终答复',
+    ])
+
+    // 计划查询接口：房间内可回看步骤、状态与指令
+    const latestRes = await h.app.request(`/api/rooms/${roomId}/plans/latest`)
+    expect(latestRes.status).toBe(200)
+    const { plan } = (await latestRes.json()) as any
+    expect(plan).toMatchObject({ roomId, status: 'succeeded' })
+    expect(plan.steps.map((step: any) => step.status)).toEqual(['succeeded', 'succeeded'])
+    expect(plan.steps[0]).toMatchObject({
+      ordinal: 1,
+      title: '归纳价值点',
+      instruction: '找出三个核心价值点',
+    })
+    expect(typeof plan.createdAt).toBe('number')
     client.ws.close()
   })
 
