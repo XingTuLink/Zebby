@@ -68,13 +68,13 @@ const WEEKDAY_ZH = ['周日', '周一', '周二', '周三', '周四', '周五', 
 /** 历史窗口里最多保留图片的带图消息条数，更早的降级为纯文字占位 */
 const IMAGES_IN_HISTORY_KEEP = 3
 /** 注入给模型的近期工具执行记录条数上限：只做"我做过什么"的记账，不塞结果全文 */
-const TOOL_RECORDS_LIMIT = 12
-/** 工具记录的回看窗口：记账条数是 12，按工具与聊天交错的实际比例多取一段再筛选 */
-const TOOL_RECORDS_SCAN_WINDOW = 120
+const TOOL_RECORDS_LIMIT = 20
+/** 工具记录的回看窗口：记账条数是 20，按工具与聊天交错的实际比例多取一段再筛选 */
+const TOOL_RECORDS_SCAN_WINDOW = 200
 /** 单条工具记账行的字符上限：留够结论与产物路径，但避免挤占历史与工作区预算 */
-const TOOL_RECORD_LINE_MAX = 360
+const TOOL_RECORD_LINE_MAX = 600
 /** 整个记账块的字符上限：条数与单条上限相乘前先做总量保护，防止上下文被撑爆 */
-const TOOL_RECORDS_TOTAL_MAX = 4200
+const TOOL_RECORDS_TOTAL_MAX = 9000
 
 function formatDateTime(ts: number): string {
   const d = new Date(ts)
@@ -501,7 +501,13 @@ function buildToolRecordsBlock(
     used += line.length + 1
   }
   if (kept.length === 0) return ''
-  return `${TOOL_RECORDS_PREAMBLE}\n${kept.reverse().join('\n')}`
+  // 被条数或总预算挡掉的都是更早的记录：明确告知，避免模型把"没看到"当成"没做过"
+  const omitted = lines.length - kept.length
+  const note =
+    omitted > 0
+      ? `\n（更早的 ${omitted} 条工具执行记录因上下文预算未注入；需要回顾时请重新查询或读取对应文件。）`
+      : ''
+  return `${TOOL_RECORDS_PREAMBLE}\n${kept.reverse().join('\n')}${note}`
 }
 
 /** 环境块里列出的已有文件名数上限：只读数据库元数据，不做磁盘扫描 */

@@ -235,10 +235,10 @@ describe('ContextBuilder 双轨', () => {
     expect(joined).not.toContain('别人的调用')
   })
 
-  test('工具记账扩容：保留最近 12 条，结论与产物路径不被截断', () => {
+  test('工具记账窗口：保留最近 20 条并标注省略', () => {
     const { repos, room, persona } = setup('free')
     const conclusion = '关键结论'.repeat(50)
-    for (let i = 1; i <= 14; i += 1) {
+    for (let i = 1; i <= 24; i += 1) {
       repos.messages.create({
         roomId: room.id,
         senderKind: 'system',
@@ -279,11 +279,12 @@ describe('ContextBuilder 双轨', () => {
       .map((m) => contentText(m.content))
       .join('\n')
 
-    // 最近 12 条：第 3–14 条；更早的第 1、2 条被挤掉
-    expect(joined).toContain('out/产物14.md')
-    expect(joined).toContain('out/产物3.md')
-    expect(joined).not.toContain('out/产物2.md')
+    // 最近 20 条：第 5–24 条；更早的第 1–4 条被挤掉并给出省略说明
+    expect(joined).toContain('out/产物24.md')
+    expect(joined).toContain('out/产物5.md')
+    expect(joined).not.toContain('out/产物4.md')
     expect(joined).not.toContain('out/产物1.md')
+    expect(joined).toContain('更早的 4 条工具执行记录')
     // 单条 200 字结论完整保留，不再按 180 字截断
     expect(joined).toContain(conclusion)
   })
@@ -546,7 +547,7 @@ describe('ContextBuilder 双轨', () => {
       expect(joined).toContain('已有文件：季度数据.md')
       expect(joined).toContain('命令执行：已开启')
       expect(joined).toContain('可写房间工作区')
-      expect(joined).toContain('工具额度：本次发言最多 8 轮')
+      expect(joined).toContain('工具额度：本次发言最多 20 轮、每轮最多 6 个调用')
     } finally {
       rmSync(filesDir, { recursive: true, force: true })
     }
