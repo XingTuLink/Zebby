@@ -250,6 +250,30 @@ describe('主持人动作白名单', () => {
     expect(proposed).toBe(1)
     expect(results).toBe('正文发言。')
   })
+
+  test('record_assumption 落假设事件并回调，不打断讨论', async () => {
+    const ctx: Ctx = setup()
+    const collected: Array<{ text: string; basis?: string }> = []
+    await ctx.svc.apply(
+      ctx.room,
+      'msg-1',
+      { personaId: ctx.fac.persona.id, seatRole: 'facilitator' },
+      fence('zebby-fac', {
+        actions: [
+          { type: 'record_assumption', text: '预算按 5 万元估', basis: '历史项目惯例' },
+          { type: 'call_on', target: '普通分身' },
+        ],
+      }),
+      { onAssumption: (a) => { collected.push(a) } },
+    )
+    expect(collected).toEqual([{ text: '预算按 5 万元估', basis: '历史项目惯例' }])
+    const assumption = events(ctx.repos, ctx.room).find((e) => e.kind === 'facilitator_assumption')
+    expect(assumption).toBeTruthy()
+    expect(assumption!.payload.text).toBe('预算按 5 万元估')
+    expect(assumption!.payload.basis).toBe('历史项目惯例')
+    // 同一回合的点名照常执行，不会因记录假设被吞掉
+    expect(ctx.calls).toHaveLength(1)
+  })
 })
 
 describe('主持人收尾建议（不构成决定）', () => {

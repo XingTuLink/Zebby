@@ -59,6 +59,13 @@ export const facActionSchema = z.discriminatedUnion('type', [
     .strict(),
   z
     .object({
+      type: z.literal('record_assumption'),
+      text: z.string().trim().min(1).max(500),
+      basis: z.string().trim().max(500).optional(),
+    })
+    .strict(),
+  z
+    .object({
       type: z.literal('ask_user'),
       question: z.string().trim().min(1).max(500),
       options: z.array(z.string().trim().min(1).max(200)).min(2).max(10),

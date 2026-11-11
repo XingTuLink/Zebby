@@ -54,6 +54,8 @@ export interface ApplyOptions {
   onAskUser?: AskUserHandler
   /** 主持人 propose_close：只把"建议收尾"信号交给状态机，不在这里裁决 */
   onProposeClose?: () => void
+  /** 主持人记录假设：讨论循环汇总后在阶段产物里请真人确认 */
+  onAssumption?: (assumption: { text: string; basis?: string }) => void
   /** 本轮至少有一个职能动作被代码执行：讨论循环据此区分"空转"与"合法动作" */
   onApplied?: () => void
 }
@@ -322,6 +324,18 @@ export class MeetingActionService {
         log('facilitator_propose_close', { condition: action.condition })
         opts.onProposeClose?.()
         return { type: 'propose_close', applied: true, detail: 'suggestion_recorded' }
+      }
+      case 'record_assumption': {
+        // 信息缺口默认记成假设继续推进，等阶段收口时统一请真人确认
+        log('facilitator_assumption', {
+          text: action.text,
+          basis: action.basis ?? null,
+        })
+        opts.onAssumption?.({
+          text: action.text,
+          ...(action.basis ? { basis: action.basis } : {}),
+        })
+        return { type: 'record_assumption', applied: true, detail: action.text }
       }
       case 'ask_user': {
         // 主持人需要真人决策：把题目交给讨论循环暂停，不要在同一回合 call_on 别人

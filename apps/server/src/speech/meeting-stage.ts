@@ -113,7 +113,7 @@ export class MeetingStageService {
   async produce(
     room: RoomRow,
     trigger: MeetingStageTrigger,
-    opts: { round: number; assumptions?: string[] } = { round: 0 },
+    opts: { round: number; assumptions?: Array<{ text: string; basis?: string }> } = { round: 0 },
   ): Promise<void> {
     const seat = this.pickSeat(room)
     if (!seat) {
@@ -134,7 +134,7 @@ export class MeetingStageService {
           STAGE_TASK_DIRECTIVE,
           `【触发原因】${TRIGGER_LABEL[trigger]}`,
           opts.assumptions && opts.assumptions.length > 0
-            ? `【主持人已记录的假设】\n${opts.assumptions.map((a) => `- ${a}`).join('\n')}`
+            ? `【主持人已记录的假设】\n${opts.assumptions.map((a) => `- ${a.text}${a.basis ? `（依据：${a.basis}）` : ''}`).join('\n')}`
             : '',
         ]
           .filter(Boolean)
@@ -188,7 +188,15 @@ export class MeetingStageService {
       return
     }
 
-    this.persist(room, seat, trigger, opts.round, parsed, this.billing(seat.config, messages, raw, usage))
+    this.persist(
+      room,
+      seat,
+      trigger,
+      opts.round,
+      parsed,
+      this.billing(seat.config, messages, raw, usage),
+      opts.assumptions ?? [],
+    )
   }
 
   private pickSeat(room: RoomRow): PickedSeat | null {
@@ -244,8 +252,14 @@ export class MeetingStageService {
     round: number,
     result: MeetingStageResult,
     billing: MessagePatch,
+    recordedAssumptions: Array<{ text: string; basis?: string }>,
   ): void {
-    const { text, decisionsBody } = this.render(result, trigger, round)
+    const { text, decisionsBody, assumptions } = this.render(
+      result,
+      trigger,
+      round,
+      recordedAssumptions,
+    )
     const message = this.postMessage(room, seat, text, billing)
 
     let decisionId: string | null = null
@@ -300,7 +314,7 @@ export class MeetingStageService {
         decisions: result.decisions.length,
         todos: result.todos.length,
         openItems: result.openItems.length,
-        assumptions: result.assumptions.length,
+        assumptions: assumptions.length,
       },
       decisionId,
       boardItemIds,
@@ -348,7 +362,12 @@ export class MeetingStageService {
     result: MeetingStageResult,
     trigger: MeetingStageTrigger,
     round: number,
-  ): { text: string; decisionsBody: string | null } {
+    recordedAssumptions: Array<{ text: string; basis?: string }>,
+  ): {
+    text: string
+    decisionsBody: string | null
+    assumptions: Array<{ text: string; basis?: string }>
+  } {
     const reasons = result.emptyReasons ?? {}
     const empty = (key: keyof NonNullable<MeetingStageResult['emptyReasons']>): string =>
       reasons[key] ? `无（${reasons[key]}）` : '无（本阶段没有形成该类内容）'
@@ -357,15 +376,27 @@ export class MeetingStageService {
         .map((item) => `- ${item.title}${item.detail ? `：${item.detail}` : ''}${item.owner ? `（${item.owner}）` : ''}`)
         .join('\n')
 
+    // 主持人讨论中记下的假设一并纳入，即使起草人漏写也要请真人确认
+    const mergedAssumptions = [...result.assumptions]
+    for (const recorded of recordedAssumptions) {
+      if (!mergedAssumptions.some((item) => item.text === recorded.text)) {
+        mergedAssumptions.push(recorded)
+      }
+    }
+
     const decisions = result.decisions.length > 0 ? items(result.decisions) : empty('decisions')
     const todos = result.todos.length > 0 ? items(result.todos) : empty('todos')
     const openItems = result.openItems.length > 0 ? items(result.openItems) : empty('openItems')
     const assumptions =
-      result.assumptions.length > 0
-        ? result.assumptions
+      mergedAssumptions.length > 0
+        ? mergedAssumptions
             .map((a) => `- ${a.text}${a.basis ? `（依据：${a.basis}）` : ''}`)
             .join('\n')
         : empty('assumptions')
+    const confirm =
+      mergedAssumptions.length > 0
+        ? `\n\n> 我假设了什么，请确认：${mergedAssumptions.map((a) => a.text).join('；')}。如不成立请直接指出。`
+        : ''
 
     const header = `## 第 ${Math.max(1, round)} 阶段结果\n\n> 触发原因：${TRIGGER_LABEL[trigger]}\n`
     const text = [
@@ -373,12 +404,12 @@ export class MeetingStageService {
       `### 决议\n${decisions}`,
       `### 待办\n${todos}`,
       `### 未决项\n${openItems}`,
-      `### 假设\n${assumptions}`,
+      `### 假设\n${assumptions}${confirm}`,
     ].join('\n\n')
 
     const decisionsBody =
       result.decisions.length > 0 ? `## 本阶段决议\n\n${items(result.decisions)}` : null
-    return { text, decisionsBody }
+    return { text, decisionsBody, assumptions: mergedAssumptions }
   }
 
   private record(roomId: string, payload: Record<string, unknown>): void {

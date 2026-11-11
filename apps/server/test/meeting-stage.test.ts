@@ -59,7 +59,15 @@ function replyFetch(content: string): FetchLike {
   }
 }
 
-function setup(options: { reply?: string; seat?: boolean; withFiles?: boolean } = {}) {
+function setup(
+  options: {
+    reply?: string
+    seat?: boolean
+    withFiles?: boolean
+    /** 捕获发给模型端的请求体，用于断言假设是否注入 */
+    captured?: string[]
+  } = {},
+) {
   dbPath = join(tmpdir(), `zebby-stage-${randomUUID()}.db`)
   opened = openDatabase({ path: dbPath })
   const repos = createRepositories(opened.db)
@@ -91,11 +99,18 @@ function setup(options: { reply?: string; seat?: boolean; withFiles?: boolean } 
   const draftsperson = options.seat === false ? null : addSeat('起草席', 'draftsperson')
   if (options.withFiles) filesDir = mkdtempSync(join(tmpdir(), 'zebby-stage-files-'))
 
+  const baseFetch = replyFetch(options.reply ?? '{}')
+  const fetchImpl: FetchLike = options.captured
+    ? (input, init) => {
+        options.captured!.push(String(init?.body ?? ''))
+        return baseFetch(input, init)
+      }
+    : baseFetch
   const svc = new MeetingStageService(
     repos,
     createCipher(Buffer.from('k'.repeat(32))),
     hub,
-    replyFetch(options.reply ?? '{}'),
+    fetchImpl,
     filesDir || undefined,
   )
   return { repos, room, hub, cfg, draftsperson, svc }
@@ -258,5 +273,26 @@ describe('MeetingStageService', () => {
     expect(docs).toHaveLength(1)
     expect(docs[0]!.title).toContain('会议阶段结果')
     expect(docs[0]!.title).toContain('第 4 轮')
+  })
+
+  test('主持人记录的假设：注入请求并统一请真人确认，起草人漏写也不丢', async () => {
+    const captured: string[] = []
+    const ctx = setup({
+      reply: JSON.stringify({ decisions: [], todos: [], openItems: [], assumptions: [] }),
+      captured,
+    })
+    await ctx.svc.produce(ctx.room, 'stalled', {
+      round: 2,
+      assumptions: [{ text: '预算按 5 万元估', basis: '历史项目惯例' }],
+    })
+
+    expect(captured[0]).toContain('预算按 5 万元估')
+    const text = (JSON.parse(
+      ctx.repos.messages.listLatest(ctx.room.id, 10)[0]!.payloadJson,
+    ) as { text: string }).text
+    expect(text).toContain('我假设了什么，请确认')
+    expect(text).toContain('预算按 5 万元估')
+    const record = events(ctx.repos, ctx.room).find((e) => e.kind === 'meeting_stage_result')
+    expect(record?.payload.counts.assumptions).toBe(1)
   })
 })

@@ -151,6 +151,9 @@ export interface MediaNeeds {
 /** 会议讨论默认轮次上限：房间未配置时兜底，避免无终止的自主讨论 */
 export const DISCUSSION_DEFAULT_ROUNDS = 8
 
+/** 每场讨论最多向真人弹几次决策卡：超过后主持人默认按假设推进，避免退化成问答循环 */
+export const MAX_ASK_USER_PER_MEETING = 2
+
 /** 计划级共享预算：工具轮与总时长跨步骤共用一份，避免每步重新拿满额度 */
 interface PlanBudgetState {
   /** 整个计划可用的工具轮总数 */
@@ -190,6 +193,8 @@ interface InvokeRunState {
   pendingCallOns: Array<{ persona: PersonaRow; config: ModelConfigRow; task?: string }>
   /** 主持人本轮向真人提出的决策题：讨论循环据此暂停等真人选择 */
   pendingAskUser: { question: string; options: string[]; multi: boolean } | null
+  /** 本场讨论主持人记录过的假设：阶段产物据此统一请真人确认 */
+  assumptions: Array<{ text: string; basis?: string }>
   /** 主持人本轮是否建议收尾：只是状态机的一个输入，本字段不产生裁决 */
   proposedClose: boolean
   /** 未知原生工具是否已纠正过一次：同一受理只允许纠正一次 */
@@ -1030,6 +1035,10 @@ export class InvokeService {
     let lastCallSig: string | null = null
     /** 本段讨论是否有过非主持人的有效发言：没有就没有可收口的内容 */
     let hadParticipantSpeech = false
+    /** 本场已向真人弹过几次决策卡：超过上限后主持人按假设推进 */
+    let askedUserCount = 0
+    /** 本场主持人记录过的假设：阶段收口时统一请真人确认 */
+    const stageAssumptions: Array<{ text: string; basis?: string }> = []
     /** 收场原因：落审计，用于排查“主持人点了名却没有后续”这类静默停摆 */
     let endReason = 'round_limit'
     let lastRoundNo = 1
@@ -1075,42 +1084,30 @@ export class InvokeService {
         endReason = 'aborted'
         break
       }
-      // 主持人 ask_user：暂停讨论等真人决策，决策落库后下一轮主持人能看到
+      // 主持人记录的假设按场累积，阶段收口时统一请真人确认
+      stageAssumptions.push(...facTurn.assumptions)
+      // 主持人 ask_user：暂停讨论等真人决策，决策落库后下一轮主持人能看到。
+      // 每场最多弹 MAX_ASK_USER_PER_MEETING 次；超出后不再打断讨论，按已有假设继续推进。
       if (facTurn.askUser) {
-        const sink = this.hub.sinkFor(room.id)
-        // 先挂 resolver 再广播：真人可能看到弹窗立刻提交，晚挂会丢这次提交
-        const decision = this.prepareUserDecision(room.id)
-        sink.emit('discussion.paused', {
-          question: facTurn.askUser.question,
-          options: facTurn.askUser.options,
-          multi: facTurn.askUser.multi,
-          askedBy: facilitator.persona.name,
-        })
-        const selected = await decision
-        sink.emit('discussion.resumed', {})
-        if (selected === null) {
-          endReason = 'ask_user_cancelled'
-          break // 被真人插话打断
-        }
-        // 已作答：同一回合若还点了名，继续往下把这批人请出来，别把点名吞掉；
-        // 没有点名才进入下一轮主持人回合
-        if (facTurn.callOns.length === 0) continue
-      }
-      // 兜底：主持人把决策题写成正文却漏掉 ask_user 块，弹窗不会出现、讨论静默停摆。
-      // 识别到面向真人的问句后补发一张只有自由输入框的决策卡，避免用户干等。
-      if (
-        facTurn.outcome === 'spoken' &&
-        facTurn.callOns.length === 0 &&
-        !facTurn.hadFacBlock
-      ) {
-        const ask = extractHumanQuestion(facTurn.text)
-        if (ask) {
+        if (askedUserCount >= MAX_ASK_USER_PER_MEETING) {
+          this.repos.eventLogs.append({
+            roomId: room.id,
+            kind: 'ask_user_suppressed',
+            payload: {
+              question: facTurn.askUser.question,
+              asked: askedUserCount,
+              limit: MAX_ASK_USER_PER_MEETING,
+            },
+          })
+        } else {
+          askedUserCount += 1
           const sink = this.hub.sinkFor(room.id)
+          // 先挂 resolver 再广播：真人可能看到弹窗立刻提交，晚挂会丢这次提交
           const decision = this.prepareUserDecision(room.id)
           sink.emit('discussion.paused', {
-            question: ask.question,
-            options: ask.options,
-            multi: false,
+            question: facTurn.askUser.question,
+            options: facTurn.askUser.options,
+            multi: facTurn.askUser.multi,
             askedBy: facilitator.persona.name,
           })
           const selected = await decision
@@ -1119,7 +1116,9 @@ export class InvokeService {
             endReason = 'ask_user_cancelled'
             break // 被真人插话打断
           }
-          continue
+          // 已作答：同一回合若还点了名，继续往下把这批人请出来，别把点名吞掉；
+          // 没有点名才进入下一轮主持人回合
+          if (facTurn.callOns.length === 0) continue
         }
       }
       // 静默/失败的回合直接收场；只输出职能块没有正文时仍按点名继续
@@ -1162,6 +1161,32 @@ export class InvokeService {
             ? mentionTargets
             : this.nextUnspoken(room, spoken, facilitator.persona.id)
       if (queue.length === 0) {
+        // 兜底：主持人把决策题写成正文却漏掉 ask_user 块。只有队列确实为空
+        //（没人可叫、本轮不会有新发言）且未超限时才补发决策卡，避免退化成问答循环。
+        const ask =
+          facTurn.outcome === 'spoken' &&
+          !facTurn.hadFacBlock &&
+          askedUserCount < MAX_ASK_USER_PER_MEETING
+            ? extractHumanQuestion(facTurn.text)
+            : null
+        if (ask) {
+          askedUserCount += 1
+          const sink = this.hub.sinkFor(room.id)
+          const decision = this.prepareUserDecision(room.id)
+          sink.emit('discussion.paused', {
+            question: ask.question,
+            options: ask.options,
+            multi: false,
+            askedBy: facilitator.persona.name,
+          })
+          const selected = await decision
+          sink.emit('discussion.resumed', {})
+          if (selected === null) {
+            endReason = 'ask_user_cancelled'
+            break // 被真人插话打断
+          }
+          continue
+        }
         endReason = facTurn.proposedClose ? 'facilitator_suggested' : 'no_queue'
         break
       }
@@ -1291,8 +1316,9 @@ export class InvokeService {
       })
       return
     }
-    // 到达阶段点：不再等主持人提议，直接要求起草人产出结构化结果
-    await this.stageService.produce(room, trigger, { round })
+    // 到达阶段点：不再等主持人提议，直接要求起草人产出结构化结果；
+    // 主持人记录过的假设一并带过去，由阶段产物统一请真人确认
+    await this.stageService.produce(room, trigger, { round, assumptions: stageAssumptions })
   }
 
   /** 兜底点名：优先选本轮未发过言的在席分身 */
@@ -1391,6 +1417,8 @@ export class InvokeService {
     callOns: Array<{ persona: PersonaRow; config: ModelConfigRow; task?: string }>
     askUser: { question: string; options: string[]; multi: boolean } | null
     messageIds: string[]
+    /** 本场讨论已记录的假设（跨轮累积，供阶段产物请真人确认） */
+    assumptions: Array<{ text: string; basis?: string }>
     /** 主持人本轮是否建议收尾（状态机输入，不是决定） */
     proposedClose: boolean
     /** 本轮最终上墙正文（无正文时为空串） */
@@ -1405,6 +1433,7 @@ export class InvokeService {
         callOns: [],
         askUser: null,
         messageIds: [],
+        assumptions: [],
         proposedClose: false,
         text: '',
         hadFacBlock: false,
@@ -1416,6 +1445,7 @@ export class InvokeService {
         callOns: [],
         askUser: null,
         messageIds: [],
+        assumptions: [],
         proposedClose: false,
         text: '',
         hadFacBlock: false,
@@ -1449,6 +1479,7 @@ export class InvokeService {
         callOns: [],
         askUser: null,
         messageIds: [],
+        assumptions: [],
         proposedClose: false,
         text: '',
         hadFacBlock: false,
@@ -1496,6 +1527,7 @@ export class InvokeService {
       callOns: runState.pendingCallOns,
       askUser: runState.pendingAskUser,
       messageIds: runState.messageIds,
+      assumptions: runState.assumptions,
       proposedClose: runState.proposedClose,
       text: runState.finalText,
       hadFacBlock: runState.hadFacBlock,
@@ -1572,6 +1604,7 @@ export class InvokeService {
       graceUsed: false,
       pendingCallOns: [],
       pendingAskUser: null,
+      assumptions: [],
       proposedClose: false,
       unknownToolRetried: false,
       hadLegalAction: false,
@@ -2732,6 +2765,10 @@ export class InvokeService {
           // 主持人建议收尾：只改状态机输入，不在这里裁决
           onProposeClose: () => {
             runState.proposedClose = true
+          },
+          // 主持人记录假设：按场累积，阶段收口时一并请真人确认
+          onAssumption: (assumption) => {
+            runState.assumptions.push(assumption)
           },
           // 至少一个职能动作被执行：本轮不算空转
           onApplied: () => {

@@ -787,6 +787,49 @@ describe('自由模式自动接龙', () => {
     watcher.ws.close()
   })
 
+  test('决策卡每场最多两次：第三次 ask_user 被抑制，不再打断讨论', async () => {
+    const askBlock =
+      '\n```zebby-fac\n' +
+      JSON.stringify({
+        actions: [{ type: 'ask_user', question: '选哪条路径？', options: ['A', 'B'] }],
+      }) +
+      '\n```'
+    const h = await setup({ fac: askBlock, other: '我同意按 A 走。' })
+    const fac = await makePersona(h.app, 'fac', '主持人')
+    const other = await makePersona(h.app, 'other', '普通分身')
+    const roomId = await openRoom(h.app, [fac.personaId, other.personaId], {
+      mode: 'meeting',
+      maxRounds: 5,
+      seatRoles: { facilitator: fac.personaId },
+    })
+    const watcher = watchEvents(roomId, h.port)
+    await watcher.hello()
+    await waitFor(() => watcher.events.some((e) => e.event === 'snapshot'))
+
+    await postHuman(h.app, roomId, '请继续推进')
+    for (let i = 1; i <= 2; i += 1) {
+      await waitFor(() => watcher.events.filter((e) => e.event === 'discussion.paused').length >= i)
+      const paused = watcher.events.filter((e) => e.event === 'discussion.paused')[i - 1]
+      watcher.ws.send(
+        JSON.stringify({
+          op: 'decision.submit',
+          question: paused.payload.question,
+          selected: ['A'],
+        }),
+      )
+    }
+
+    await waitFor(() =>
+      h.repos.eventLogs.listByRoom(roomId).some((e) => e.kind === 'ask_user_suppressed'),
+    )
+    const pauses = watcher.events.filter((e) => e.event === 'discussion.paused')
+    expect(pauses).toHaveLength(2)
+    expect(
+      h.repos.eventLogs.listByRoom(roomId).filter((e) => e.kind === 'ask_user_suppressed').length,
+    ).toBeGreaterThanOrEqual(1)
+    watcher.ws.close()
+  }, 10000)
+
   test('真人插话时中断主持人正在进行的思考，并按最新发言重新生成', async () => {
     const h = await setup({ fac: '按最新发言调整议程。' }, undefined, ['fac'])
     const fac = await makePersona(h.app, 'fac', '主持人')
