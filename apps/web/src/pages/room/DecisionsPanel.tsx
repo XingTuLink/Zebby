@@ -10,6 +10,8 @@ export interface DecisionsPanelProps {
   isClosed: boolean
   /** 房主或持 room.export 权限点的账号才显示导出入口 */
   canExport: boolean
+  /** 签字归档仅房主可执行，非房主只显示说明 */
+  isHost: boolean
   busy: boolean
   drafts: Record<string, string>
   onDraftChange: (decisionId: string, value: string) => void
@@ -23,6 +25,7 @@ export function DecisionsPanel({
   decisions,
   isClosed,
   canExport,
+  isHost,
   busy,
   drafts,
   onDraftChange,
@@ -117,14 +120,20 @@ export function DecisionsPanel({
                       </Button>
                     </div>
                   ) : null}
-                  <Button
-                    variant="primary"
-                    className="w-full py-1 text-xs"
-                    disabled={busy}
-                    onClick={() => onSign(d.id)}
-                  >
-                    {t('rooms.decisionSign')}
-                  </Button>
+                  {isHost ? (
+                    <Button
+                      variant="primary"
+                      className="w-full py-1 text-xs"
+                      disabled={busy}
+                      onClick={() => onSign(d.id)}
+                    >
+                      {t('rooms.decisionSign')}
+                    </Button>
+                  ) : (
+                    <span className="self-start text-[11px] text-tertiary">
+                      {t('rooms.decisionHostOnly')}
+                    </span>
+                  )}
                 </div>
               ) : null}
             </div>

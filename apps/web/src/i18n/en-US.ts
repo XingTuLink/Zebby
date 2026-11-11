@@ -598,6 +598,8 @@ export const enUS: TranslationDict = {
     decisionObjectionPlaceholder: 'State your objection; it is kept verbatim',
     decisionObject: 'Object',
     decisionSign: 'Host sign-off',
+    decisionHostOnly: 'Only the host can sign off',
+    decisionBusy: 'The previous decision action is still running, please try again shortly',
     askUserTitle: '{{name}} asks for your decision',
     askUserSingleHint: 'Single choice: pick one option, or type your own answer',
     askUserMultiHint: 'Multiple choice: pick any options and add your own answer if needed',

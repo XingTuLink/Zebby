@@ -2771,18 +2771,49 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
   // 房主签字归档：立即关闭异议窗口；存在异议的决议带异议原文归档，分歧不得写成共识
   app.post('/api/rooms/:id/decisions/:decisionId/sign', (c) => {
     const room = requireRoom(c.req.param('id'))
-    requireRoomHost(repos, room, c)
-    const current = settleDecision(requireDecision(room, c.req.param('decisionId')))
+    const decisionId = c.req.param('decisionId')
+    // 成功与被拒都留审计事件：此前 403/409 既不进请求日志也无处可查
+    const rejectSign = (reason: 'forbidden' | 'not_found' | 'already_signed', status: number) =>
+      repos.eventLogs.append({
+        roomId: room.id,
+        kind: 'decision_sign_rejected',
+        payload: { decisionId, reason, status },
+      })
+    let signerId: string | null = null
+    try {
+      signerId = requireRoomHost(repos, room, c).userId
+    } catch (err) {
+      rejectSign('forbidden', 403)
+      throw err
+    }
+    let current: ReturnType<typeof settleDecision>
+    try {
+      current = settleDecision(requireDecision(room, decisionId))
+    } catch (err) {
+      rejectSign('not_found', 404)
+      throw err
+    }
     if (current.status === 'signed') {
+      rejectSign('already_signed', 409)
       throw new ResponseError(409, 'decision_signed', 'error.badRequest')
     }
     const now = new Date()
     const updated = repos.decisions.patch(current.id, {
       windowExpiresAt: now,
       status: 'signed',
-      signedBy: requireUserId(c),
+      signedBy: signerId ?? requireUserId(c),
       signedAt: now,
     })!
+    repos.eventLogs.append({
+      roomId: room.id,
+      kind: 'decision_signed',
+      payload: {
+        decisionId: updated.id,
+        signedBy: updated.signedBy,
+        status: updated.status,
+        objections: repos.decisions.countObjections(updated.id),
+      },
+    })
     // 窗口期间的异议原文始终保留在异议列表中，部分共识由 objections.length 呈现
     emitDecisionUpdated(room.id, updated.id, updated.status)
     return c.json(loadDecisionDto(repos, updated, room.id))

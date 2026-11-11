@@ -1551,7 +1551,12 @@ export function RoomPage() {
   }
 
   async function signDecision(decisionId: string) {
-    if (!roomId || decisionsBusy) return
+    if (!roomId) return
+    // 起草/异议/签字共用忙碌位：占线时明确告知，避免"点了没反应"
+    if (decisionsBusy) {
+      flashError('rooms.decisionBusy')
+      return
+    }
     setDecisionsBusy(true)
     try {
       await api.signDecision(roomId, decisionId)
@@ -2403,6 +2408,7 @@ export function RoomPage() {
                   decisions={decisions}
                   isClosed={isClosed}
                   canExport={canExport}
+                  isHost={isHost}
                   busy={decisionsBusy}
                   drafts={objectionDrafts}
                   onDraftChange={(decisionId, value) =>

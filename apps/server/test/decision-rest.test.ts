@@ -149,9 +149,25 @@ describe('决议 REST', () => {
     expect(body.signedBy).toBe('local')
     expect(body.signedAt).not.toBeNull()
     expect(body.objections).toHaveLength(1)
+    // 签字成功留审计：谁签的、最终状态、当时有几条异议
+    const signedEvent = repos.eventLogs
+      .listByRoom(roomId)
+      .find((e) => e.kind === 'decision_signed')
+    expect(JSON.parse(signedEvent!.payloadJson)).toMatchObject({
+      decisionId: d.id,
+      signedBy: 'local',
+      status: 'signed',
+      objections: 1,
+    })
 
     const again = await app.request(`/api/rooms/${roomId}/decisions/${d.id}/sign`, { method: 'POST' })
     expect(again.status).toBe(409)
+    // 被拒同样留审计：此前 409 既无请求日志也无事件，线上无从定位
+    const rejected = repos.eventLogs
+      .listByRoom(roomId)
+      .filter((e) => e.kind === 'decision_sign_rejected')
+      .map((e) => JSON.parse(e.payloadJson) as { decisionId: string; reason: string; status: number })
+    expect(rejected).toContainEqual({ decisionId: d.id, reason: 'already_signed', status: 409 })
     const obj = await app.request(`/api/rooms/${roomId}/decisions/${d.id}/objections`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },

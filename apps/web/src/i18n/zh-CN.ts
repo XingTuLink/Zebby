@@ -783,6 +783,8 @@ export const zhCN = {
     decisionObjectionPlaceholder: '写下反对意见，原文将逐条保留',
     decisionObject: '提出异议',
     decisionSign: '房主签字归档',
+    decisionHostOnly: '仅房主可签字归档',
+    decisionBusy: '上一个决议操作还在进行，请稍候再试',
     askUserTitle: '{{name}} 请你决策',
     askUserSingleHint: '单选：选择一项后提交，也可以直接填写你的决定',
     askUserMultiHint: '多选：可选择多项，也可以补充你的决定',

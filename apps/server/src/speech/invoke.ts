@@ -2868,15 +2868,19 @@ export class InvokeService {
       // 会议轨历史以「[id] 名字：正文」书写，弱模型可能把自己的前缀抄进输出，落库前剥除
       finalizedText = stripRepeatedSpeakerPrefix(finalizedText, target.persona.name)
     }
-    // 已上墙的正文只增不减：终审若把截断点回退到已展示内容之前，以前端已显示的
-    // 文本为准，否则 message.done 会用更短的正文覆盖气泡，表现为"闪一下缩水"
+    // 流式期已展示的内容里可能含动作块原文（fac 围栏不在 cutToolFence 内），
+    // 比较与兜底一律以围栏之前的正文为准，避免把动作块写回历史。
+    const facAt = displayedText.search(/```\s*zebby[-\u2010-\u2015\u2212\uFF0D]?fac/i)
+    const displayedProse = facAt >= 0 ? displayedText.slice(0, facAt).trimEnd() : displayedText
+    // 已上墙的正文只增不减（两轨一致）：终审若把截断点回退到已展示内容之前，
+    // 以前端已显示的文本为准，否则 message.done 会用更短的正文覆盖气泡，
+    // 表现为"闪一下缩水"；会议轨还会因此被判成空响应而整条撤回。
     if (
-      freeMode &&
       createdEmitted &&
-      displayedText.length > 0 &&
-      !finalizedText.startsWith(displayedText)
+      displayedProse.length > 0 &&
+      !finalizedText.startsWith(displayedProse)
     ) {
-      finalizedText = displayedText
+      finalizedText = displayedProse
     }
     // 流式期可能已露出围栏开头（裸 ``` 或 ```z…）：本轮有工具请求时终审去掉残片
     if (requests.length > 0) {
@@ -2894,6 +2898,11 @@ export class InvokeService {
     // 重试空响应只会再烧一次输入，因此一次即止（比"连续两次"更严格）。
     const unknownOnly =
       requests.length > 0 && requests.every((r) => r.server === NATIVE_UNKNOWN_SERVER)
+    // 已上墙的正文不能因为终审判空就被撤回：会议轨把它保留成半截正文（照常记账）
+    const preservedProse =
+      createdEmitted && displayedProse.length > 0
+        ? { text: displayedProse, reasoning, meta: this.payloadMeta(runState, messageId) }
+        : null
     const emptyMeetingTurn =
       !freeMode &&
       canonicalText.trim().length === 0 &&
@@ -2904,7 +2913,7 @@ export class InvokeService {
       // 原生工具名不存在且没有正文：先收掉空气泡，再交给续跑流程纠正或中止，
       // 保证界面上不会出现一条空白发言
       if (unknownOnly) {
-        this.settleSilence(room, messageId, target, usage)
+        this.settleSilence(room, messageId, target, usage, preservedProse)
         return this.continueWithTools(
           room,
           target,
@@ -2928,7 +2937,7 @@ export class InvokeService {
           unknownToolRetried: runState.unknownToolRetried,
         },
       })
-      return this.settleSilence(room, messageId, target, usage)
+      return this.settleSilence(room, messageId, target, usage, preservedProse)
     }
     // 会议轨走到这里通常流式期已 created；自由轨若 created 过则无需补，
     // 未 created 的"迟到正文"在落库后再广播，保证 created 载荷就是最终文本
@@ -3418,14 +3427,18 @@ export class InvokeService {
   }
 
   /**
-   * 自由模式静默收口：消息转 status 记账行（token 照常计费，但不进时间线与
+   * 静默收口：消息转 status 记账行（token 照常计费，但不进时间线与
    * 后续上下文），并广播 removed 让前端摘掉气泡。
+   *
+   * 例外：preserved 非空表示这一条已经上墙过正文。此时保留半截正文落成
+   * 正常消息（照常记账），只收口不摘泡，避免"回复到一半突然消失"。
    */
   private settleSilence(
     room: RoomRow,
     messageId: string,
     target: InvokeTarget,
     usage: RunningUsage | null,
+    preserved: { text: string; reasoning: string; meta: PayloadTaskMeta } | null = null,
   ): RunOutcome {
     const tokensIn = usage?.tokensIn ?? 0
     const tokensOut = usage?.tokensOut ?? 0
@@ -3434,6 +3447,34 @@ export class InvokeService {
     const cost =
       (tokensIn / 1_000_000) * target.config.priceInputPerMtok +
       (tokensOut / 1_000_000) * target.config.priceOutputPerMtok
+    const keptText = preserved && preserved.text.trim().length > 0 ? preserved.text : null
+    if (keptText !== null) {
+      this.repos.messages.persistContent(
+        messageId,
+        buildPayloadJson(keptText, preserved!.reasoning, preserved!.meta),
+        keptText,
+      )
+      this.repos.messages.finish(messageId, {
+        status: 'done',
+        tokensIn,
+        tokensOut,
+        cachedInTokens,
+        cost,
+        costEstimated,
+      })
+      this.hub.sinkFor(room.id).emit('message.done', {
+        messageId,
+        tokensIn,
+        tokensOut,
+        cost,
+        costEstimated,
+        text: keptText,
+      })
+      const kept = readBudget(this.repos, room)
+      const keptHit = budgetAlreadyExceeded(kept)
+      if (keptHit) this.reportBudgetHit(room.id, kept, keptHit, 'final_settle')
+      return 'silenced'
+    }
     this.repos.messages.finish(messageId, {
       type: 'status',
       status: 'done',

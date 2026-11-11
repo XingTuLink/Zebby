@@ -164,12 +164,15 @@ function flush(keepalive: boolean): void {
   }
 }
 
-/** 关键接口失败：只报网络中断与服务端 5xx，4xx 是预期内的表单/权限反馈 */
+/**
+ * 关键接口失败：网络中断、服务端 5xx、以及权限/冲突类 4xx（403/409）都记一条。
+ * 其余 4xx 是预期内的表单校验反馈，不占用日志。
+ */
 export function reportRequestFailure(path: string, status: number): void {
   try {
     const clean = (path.split('?')[0] ?? path).slice(0, 160)
     if (clean.startsWith(ENDPOINT)) return
-    if (status !== 0 && status < 500) return
+    if (status !== 0 && status < 500 && status !== 403 && status !== 409) return
     enqueue({
       kind: 'request-failed',
       message: status === 0 ? `网络请求失败 ${clean}` : `接口返回 ${status} ${clean}`,
