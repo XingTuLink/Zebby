@@ -36,7 +36,6 @@ import { SummaryService } from './speech/summarize.js'
 import { BoundaryAnnouncer } from './speech/boundary.js'
 import { DraftService } from './speech/decision.js'
 import { AiWriteService } from './speech/ai-writer.js'
-import { RoundCloseTagger } from './speech/close-tag.js'
 
 /** 默认监听全部网卡以支持局域网邀请链接；ZEBBY_HOST=127.0.0.1 可收回仅本机 */
 const HOST = process.env.ZEBBY_HOST ?? '0.0.0.0'
@@ -194,8 +193,6 @@ async function main() {
   const summarizer = new SummaryService(repos, cipher, hub)
   // 决议起草：客观收尾条件成立后由起草人模型出草案，进入异议窗口
   const drafter = new DraftService(repos, cipher, hub, undefined, embeddingService, roomFilesDir)
-  // 每轮收口后的"无新论点"便宜模型打标（失败不误触）
-  const closeTagger = new RoundCloseTagger(repos, cipher)
   // MCP 连接池：账号级常驻，房间中止只取消当次调用
   const mcp = new McpClientManager(repos, cipher)
   // 工作区变更合并器：同一房间 300ms 内的多批改动合并成一次广播
@@ -224,8 +221,6 @@ async function main() {
     hub,
     undefined,
     summarizer,
-    closeTagger,
-    drafter,
     new ToolRunner(repos, mcp, builtinTools),
     embeddingService,
     {

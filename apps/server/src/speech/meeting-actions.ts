@@ -20,8 +20,6 @@ import {
 } from '../domain/ai-write.js'
 import { toWriteProposalDto } from '../serializers.js'
 import type { RoomHub } from '../ws/room-channel.js'
-import { evaluateCloseCriteria } from './close-criteria.js'
-import type { DraftService } from './decision.js'
 import { extractTrailingFunctionBlocks, type ExtractedBlock } from './function-blocks.js'
 
 export interface SpeakerSeat {
@@ -54,8 +52,10 @@ export interface ApplyOptions {
   onCallOn?: CallOnHandler
   /** 主持人 ask_user：把决策题交给讨论循环暂停等待真人 */
   onAskUser?: AskUserHandler
-  /** 最后一轮：允许主持人以"讨论收尾"为由提议关闭，放宽客观条件闸门 */
-  allowClose?: boolean
+  /** 主持人 propose_close：只把"建议收尾"信号交给状态机，不在这里裁决 */
+  onProposeClose?: () => void
+  /** 本轮至少有一个职能动作被代码执行：讨论循环据此区分"空转"与"合法动作" */
+  onApplied?: () => void
 }
 
 /** 会议模式写作自动落盘：落盘成功后广播工作区更新 */
@@ -83,8 +83,6 @@ export class MeetingActionService {
   constructor(
     private readonly repos: Repositories,
     private readonly hub: RoomHub,
-    /** 客观收尾条件成立时自动调起草人出草案（未配置则只留痕不起草） */
-    private readonly drafter?: DraftService,
     /** 会议模式写作直接落盘；未配置则退回"待房主确认"提案 */
     private readonly autoWrite?: AutoWriteWiring,
   ) {}
@@ -125,6 +123,8 @@ export class MeetingActionService {
         actions: results,
       })
     }
+    // 只有真正被执行的动作才算"合法动作"；schema 拒绝与席位不符不算
+    if (results.some((r) => r.applied)) opts.onApplied?.()
     return text
   }
 
@@ -317,40 +317,11 @@ export class MeetingActionService {
         }
       }
       case 'propose_close': {
-        // 闸门：主持人只能提议，客观条件由确定性函数裁决（F13）；
-        // 讨论循环判定已到最后一轮时放宽，保证能正经收尾出草案
-        const fresh = this.repos.rooms.get(room.id) ?? room
-        const state = evaluateCloseCriteria(this.repos, fresh, Date.now())
-        if (!state.satisfied && !opts.allowClose) {
-          log('facilitator_propose_close_rejected', { condition: action.condition, state })
-          return { type: 'propose_close', applied: false, detail: 'objective_criteria_unmet' }
-        }
-        // 条件成立：已有在途决议不重复起草，否则自动起草案（仍需真人签字才生效）
-        const activeDecision = this.repos.decisions.listByRoom(room.id).some((d) => !d.archived)
-        let outcome: string
-        if (activeDecision) {
-          outcome = 'decision_exists'
-        } else if (this.drafter) {
-          const drafted = await this.drafter.draft(fresh)
-          outcome = drafted ? 'decision_drafted' : 'draft_unavailable'
-          if (drafted) {
-            // 决议草案刚生成：主动通知前端弹窗，不用等用户切到决议 tab
-            this.hub.sinkFor(room.id).emit('decision.drafted', { decisionId: drafted.id })
-          }
-        } else {
-          outcome = 'draft_unavailable'
-        }
-        log('facilitator_propose_close', {
-          condition: action.condition,
-          reasons: state.reasons,
-          outcome,
-          state,
-        })
-        return {
-          type: 'propose_close',
-          applied: true,
-          detail: `objective:${state.reasons.length > 0 ? state.reasons.join('+') : 'discussion_end'}:${outcome}`,
-        }
+        // 主持人只有建议权：这里只记录信号，是否收口由讨论循环的状态机裁决。
+        // 不再校验客观条件、也不再自动起草，避免把死锁换个位置。
+        log('facilitator_propose_close', { condition: action.condition })
+        opts.onProposeClose?.()
+        return { type: 'propose_close', applied: true, detail: 'suggestion_recorded' }
       }
       case 'ask_user': {
         // 主持人需要真人决策：把题目交给讨论循环暂停，不要在同一回合 call_on 别人

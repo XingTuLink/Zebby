@@ -16,7 +16,6 @@ import {
   type CallOnHandler,
   type SpeakerSeat,
 } from '../src/speech/meeting-actions.js'
-import type { DraftService } from '../src/speech/decision.js'
 import { extractTrailingFunctionBlocks } from '../src/speech/function-blocks.js'
 
 let opened: OpenedDatabase | null = null
@@ -80,8 +79,8 @@ function setup() {
   const inner = new MeetingActionService(repos, hub)
   // 点名现在只收集、不直接发起生成，测试里统一注入收集回调
   const svc = {
-    apply: (room: RoomRow, messageId: string, seat: SpeakerSeat, raw: string) =>
-      inner.apply(room, messageId, seat, raw, { onCallOn: callOn }),
+    apply: (room: RoomRow, messageId: string, seat: SpeakerSeat, raw: string, opts = {}) =>
+      inner.apply(room, messageId, seat, raw, { onCallOn: callOn, ...opts }),
   } as unknown as MeetingActionService
   return { repos, room, hub, fac, clerk, drafter, plain, cfg, svc, calls }
 }
@@ -225,8 +224,9 @@ describe('主持人动作白名单', () => {
     expect(events(ctx.repos, ctx.room)).toHaveLength(before)
   })
 
-  test('议程类动作落事件流；客观条件不满足时收尾提议被拒', async () => {
+  test('议程类动作落事件流；收尾提议只记录建议不裁决', async () => {
     const ctx: Ctx = setup()
+    let proposed = 0
     const results = await ctx.svc.apply(
       ctx.room,
       'msg-1',
@@ -239,22 +239,21 @@ describe('主持人动作白名单', () => {
           { type: 'propose_close', condition: 'converged' },
         ],
       }),
+      { onProposeClose: () => { proposed += 1 } },
     )
     const kinds = events(ctx.repos, ctx.room).map((e) => e.kind)
     expect(kinds).toContain('facilitator_return_to_agenda')
     expect(kinds).toContain('facilitator_pivot_agenda')
     expect(kinds).toContain('facilitator_queue_order')
-    expect(kinds).toContain('facilitator_propose_close_rejected')
-    expect(kinds).not.toContain('facilitator_propose_close')
+    expect(kinds).toContain('facilitator_propose_close')
+    expect(kinds).not.toContain('facilitator_propose_close_rejected')
+    expect(proposed).toBe(1)
     expect(results).toBe('正文发言。')
   })
 })
 
-describe('主持人收尾客观闸门', () => {
-  const closeFence = () =>
-    fence('zebby-fac', { actions: [{ type: 'propose_close', condition: 'converged' }] })
-
-  test('达到最大轮次：闸门通过，无起草服务时留痕但不起草案', async () => {
+describe('主持人收尾建议（不构成决定）', () => {
+  test('propose_close 只落建议事件，不创建决议草案', async () => {
     const ctx = setup()
     const room = ctx.repos.rooms.patch(ctx.room.id, { maxRounds: 1 })!
     ctx.repos.eventLogs.append({ roomId: room.id, kind: 'round_started', payload: { round: 1 } })
@@ -263,55 +262,12 @@ describe('主持人收尾客观闸门', () => {
       room,
       'msg-1',
       { personaId: ctx.fac.persona.id, seatRole: 'facilitator' },
-      closeFence(),
+      fence('zebby-fac', { actions: [{ type: 'propose_close', condition: 'converged' }] }),
     )
     expect(text).toBe('正文发言。')
-    const ev = events(ctx.repos, room)
-    const passed = ev.find((e) => e.kind === 'facilitator_propose_close')
-    expect(passed).toBeTruthy()
-    expect(passed!.payload.reasons).toContain('max_rounds')
-    expect(passed!.payload.outcome).toBe('draft_unavailable')
-    expect(ctx.repos.decisions.listByRoom(room.id)).toHaveLength(0)
-  })
-
-  test('条件成立且有起草服务：自动产出决议草案', async () => {
-    const ctx = setup()
-    let drafted = 0
-    const svc = new MeetingActionService(ctx.repos, ctx.hub, {
-      draft: async () => {
-        drafted += 1
-        return ctx.repos.decisions.create({
-          roomId: ctx.room.id,
-          body: '决议草案',
-          status: 'draft',
-          createdAt: new Date(),
-        })
-      },
-    } as unknown as DraftService)
-    const room = ctx.repos.rooms.patch(ctx.room.id, { maxRounds: 1 })!
-    ctx.repos.eventLogs.append({ roomId: room.id, kind: 'round_started', payload: { round: 1 } })
-
-    await svc.apply(room, 'msg-1', { personaId: ctx.fac.persona.id, seatRole: 'facilitator' }, closeFence())
-    expect(drafted).toBe(1)
-  })
-
-  test('已有在途决议：闸门通过但不重复起草', async () => {
-    const ctx = setup()
-    let drafted = 0
-    const svc = new MeetingActionService(ctx.repos, ctx.hub, {
-      draft: async () => {
-        drafted += 1
-        return null
-      },
-    } as unknown as DraftService)
-    const room = ctx.repos.rooms.patch(ctx.room.id, { maxRounds: 1 })!
-    ctx.repos.eventLogs.append({ roomId: room.id, kind: 'round_started', payload: { round: 1 } })
-    ctx.repos.decisions.create({ roomId: room.id, body: '旧草案', status: 'draft', createdAt: new Date() })
-
-    await svc.apply(room, 'msg-1', { personaId: ctx.fac.persona.id, seatRole: 'facilitator' }, closeFence())
-    expect(drafted).toBe(0)
     const passed = events(ctx.repos, room).find((e) => e.kind === 'facilitator_propose_close')
-    expect(passed!.payload.outcome).toBe('decision_exists')
+    expect(passed).toBeTruthy()
+    expect(ctx.repos.decisions.listByRoom(room.id)).toHaveLength(0)
   })
 })
 

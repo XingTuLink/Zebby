@@ -168,8 +168,6 @@ async function setup(
     hub,
     fetchImpl ?? sequencedFetch(replies, captured),
     undefined,
-    undefined,
-    undefined,
     executor,
   )
   const app = createApp({ repos, cipher, avatarsDir: tmpdir(), manager: hub.manager, invoker })
@@ -907,6 +905,116 @@ describe('工具调用多轮链路', () => {
     expect(nativeCaptured[2]).not.toContain('"tool_calls"')
     // 工具结果仍以资料块的形式在重发请求里可见
     expect(nativeCaptured[2]).toContain('Zebby 是一个多模型讨论室')
+  }, 10000)
+
+  test('原生工具名不存在：首次纠正、不执行，第二次直接中止', async () => {
+    const nativeCaptured: string[] = []
+    const unknownFetch = (): FetchLike => {
+      let calls = 0
+      return (_input, init) => {
+        nativeCaptured.push(String(init?.body ?? ''))
+        calls += 1
+        // 第一次带正文 + 不存在的函数名；第二次只剩同样的错误调用，没有正文
+        const frames =
+          calls === 1
+            ? [
+                { choices: [{ index: 0, delta: { content: '我先调用一下。' } }] },
+                {
+                  choices: [
+                    {
+                      index: 0,
+                      delta: {
+                        tool_calls: [
+                          {
+                            index: 0,
+                            id: 'call_unknown_1',
+                            function: { name: 'zebby_fac', arguments: '{}' },
+                          },
+                        ],
+                      },
+                    },
+                  ],
+                },
+                { choices: [], usage: { prompt_tokens: 10, completion_tokens: 5 } },
+              ]
+            : [
+                {
+                  choices: [
+                    {
+                      index: 0,
+                      delta: {
+                        tool_calls: [
+                          {
+                            index: 0,
+                            id: 'call_unknown_2',
+                            function: { name: 'zebby_fac', arguments: '{}' },
+                          },
+                        ],
+                      },
+                    },
+                  ],
+                },
+                { choices: [], usage: { prompt_tokens: 10, completion_tokens: 2 } },
+              ]
+        const body =
+          frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join('') + 'data: [DONE]\n\n'
+        return Promise.resolve(
+          new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+        )
+      }
+    }
+
+    const h = await setup([], {}, 'meeting', unknownFetch())
+    await postHuman(h.app, h.roomId, h.personaId)
+
+    await waitFor(async () =>
+      h.repos.eventLogs.listByRoom(h.roomId).some((e) => e.kind === 'tool_unknown_aborted')
+        ? true
+        : null,
+    )
+
+    // 不存在的函数名永远不交给执行器
+    expect(h.executor.executeCalls).toBe(0)
+    // 只纠正一次：首轮 + 一次纠正重试，第二次不再发起模型调用
+    expect(nativeCaptured).toHaveLength(2)
+    expect(nativeCaptured[1]).toContain('【工具调用不存在】')
+    expect(nativeCaptured[1]).toContain('zebby-fac')
+
+    const kinds = h.repos.eventLogs.listByRoom(h.roomId).map((e) => e.kind)
+    expect(kinds).toContain('tool_unknown_corrected')
+    expect(kinds).toContain('tool_unknown_aborted')
+    // 中止的空轮被收成状态记录，界面上不会留下空白发言
+    const messages = await listMessages(h.app, h.roomId)
+    const personaTexts = messages.filter((m) => m.type === 'text' && m.senderKind === 'persona')
+    expect(personaTexts).toHaveLength(1)
+    expect(personaTexts[0]!.payload.text).toBe('我先调用一下。')
+  }, 10000)
+
+  test('会议轨空响应且无合法动作：记空转事件并静默收口，不留空白发言', async () => {
+    const emptyFetch = (): FetchLike => {
+      return () => {
+        const body =
+          `data: ${JSON.stringify({ choices: [{ delta: { content: '' } }] })}\n\n` +
+          `data: ${JSON.stringify({ usage: { prompt_tokens: 10, completion_tokens: 0 } })}\n\n` +
+          'data: [DONE]\n\n'
+        return Promise.resolve(
+          new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+        )
+      }
+    }
+
+    const h = await setup([], {}, 'meeting', emptyFetch())
+    await postHuman(h.app, h.roomId, h.personaId)
+
+    await waitFor(async () =>
+      h.repos.eventLogs.listByRoom(h.roomId).some((e) => e.kind === 'meeting_empty_turn')
+        ? true
+        : null,
+    )
+
+    const messages = await listMessages(h.app, h.roomId)
+    expect(messages.filter((m) => m.type === 'text' && m.senderKind === 'persona')).toHaveLength(0)
+    expect(messages.every((m) => m.status !== 'streaming')).toBe(true)
   }, 10000)
 
 })

@@ -3,6 +3,7 @@ import { z } from 'zod'
 /**
  * 客观收尾条件（F13）：主持人只能"提议"收尾，
  * 是否成立由确定性判定函数给出，模型不参与闸门裁决。
+ * 停滞后是否收口由会议状态机在讨论循环内判定，不在这里重复。
  */
 export const closeReasonSchema = z.enum([
   /** 达到最大轮次 */
@@ -13,8 +14,6 @@ export const closeReasonSchema = z.enum([
   'cost_budget',
   /** 会议超时 */
   'timeout',
-  /** 连续两轮无新论点（模型打标 + 代码计数双判） */
-  'no_new_arguments',
 ])
 export type CloseReason = z.infer<typeof closeReasonSchema>
 
@@ -35,10 +34,6 @@ export const closeCriteriaStateSchema = z
     /** 会议已进行毫秒数 */
     elapsedMs: z.number().int().nonnegative(),
     maxDurationMs: z.number().int().positive().nullable(),
-    /** 末尾连续"无新论点"轮数；打标失败或缺失的轮中断计数 */
-    noNewArgumentStreak: z.number().int().nonnegative(),
-    /** 存在已开始但尚未完成打标的轮（该轮不参与通过判定） */
-    taggingIncomplete: z.boolean(),
   })
   .strict()
 export type CloseCriteriaState = z.infer<typeof closeCriteriaStateSchema>

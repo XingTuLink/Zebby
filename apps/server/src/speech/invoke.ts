@@ -43,7 +43,11 @@ import {
   type AutoWriteWiring,
 } from './meeting-actions.js'
 import type { SummaryService } from './summarize.js'
-import { RoundCloseTagger } from './close-tag.js'
+import {
+  MeetingStageService,
+  evaluateStagePoint,
+  STAGE_ROUND_TIMEOUT_MS,
+} from './meeting-stage.js'
 import { nextRoundNumber } from './close-criteria.js'
 import {
   budgetAlreadyExceeded,
@@ -51,7 +55,6 @@ import {
   readBudget,
   type BudgetLimitKind,
 } from './budget-guard.js'
-import type { DraftService } from './decision.js'
 import type { EmbeddingService } from '../domain/embedding.js'
 import { MAX_TOOL_ROUNDS, ROUND_INJECT_MAX, RESULT_INJECT_MAX, capResultTexts, failureText, type ToolExecutor } from '../mcp/tool-runner.js'
 import {
@@ -59,7 +62,11 @@ import {
   extractToolRequests,
   type ToolRequest,
 } from '../mcp/tool-block.js'
-import { buildNativeTools, resolveNativeToolCalls } from '../mcp/native-tools.js'
+import {
+  NATIVE_UNKNOWN_SERVER,
+  buildNativeTools,
+  resolveNativeToolCalls,
+} from '../mcp/native-tools.js'
 import {
   cutControlMarkers,
   cutToolFence,
@@ -183,8 +190,12 @@ interface InvokeRunState {
   pendingCallOns: Array<{ persona: PersonaRow; config: ModelConfigRow; task?: string }>
   /** 主持人本轮向真人提出的决策题：讨论循环据此暂停等真人选择 */
   pendingAskUser: { question: string; options: string[]; multi: boolean } | null
-  /** 讨论最后一轮：允许主持人放宽客观条件闸门提议收尾 */
-  allowClose: boolean
+  /** 主持人本轮是否建议收尾：只是状态机的一个输入，本字段不产生裁决 */
+  proposedClose: boolean
+  /** 未知原生工具是否已纠正过一次：同一受理只允许纠正一次 */
+  unknownToolRetried: boolean
+  /** 本次受理是否执行过至少一个合法职能动作：用于区分空转 */
+  hadLegalAction: boolean
   /** 本次受理最终上墙的正文：讨论循环据此识别主持人写在正文里的决策问句 */
   finalText: string
   /** 本轮是否出现过 zebby-fac 动作块（任何动作都算，用于区分纯正文结束） */
@@ -307,10 +318,6 @@ export class InvokeService {
     private readonly fetchImpl?: FetchLike,
     /** 会议模式发言收口后的自动压缩器；自由模式/缺省不压缩 */
     private readonly summarizer?: SummaryService,
-    /** 每轮收口后的"无新论点"打标器；仅会议模式人工批次触发 */
-    private readonly closeTagger?: RoundCloseTagger,
-    /** 客观收尾条件成立后供主持人动作自动起草 */
-    private readonly drafter?: DraftService,
     /** 外部工具执行入口；未接入 MCP 时为空，工具块只剥离不执行 */
     toolExecutor?: ToolExecutor,
     /** 向量检索：为本次发言预计算查询向量；未配置时为空，检索退回关键词 */
@@ -322,11 +329,23 @@ export class InvokeService {
     // 技能包物化需要房间文档根目录；与自动落盘共用同一份配置
     this.filesDir = autoWrite?.filesDir
     // T-04：职能动作提议经白名单校验后才由代码执行；点名目标交回讨论循环串行编排
-    this.meetingActions = new MeetingActionService(repos, hub, drafter, autoWrite)
+    this.meetingActions = new MeetingActionService(repos, hub, autoWrite)
+    // 会议状态机：到达阶段点时由代码强制起草人产出结构化结果
+    this.stageService = new MeetingStageService(
+      repos,
+      cipher,
+      hub,
+      fetchImpl,
+      autoWrite?.filesDir,
+      autoWrite?.onCommitted,
+      embedding,
+    )
     this.plans = new PlanService(repos)
   }
 
   private readonly meetingActions: MeetingActionService
+  /** 会议阶段收口：状态机触发后强制产出结构化结果 */
+  private readonly stageService: MeetingStageService
   /** 群聊计划层：复杂请求先拆步，再按步执行 */
   private readonly plans: PlanService
   /** 房间文档落盘根目录；未接入自动落盘时为空，技能包不做物化 */
@@ -471,13 +490,6 @@ export class InvokeService {
         // 兜底：单轮意外拒绝也不许变成未处理拒绝，否则整个 sidecar 会被带走
         .catch((err) => console.error('[zebby-server] 单轮发言异常:', err))
       batchSettled.push(settled)
-    }
-
-    if (round !== null && batchMessageIds.length > 0) {
-      const ids = [...batchMessageIds]
-      void Promise.all(batchSettled)
-        .then(() => this.closeTagger?.tagRound(room, round, ids))
-        .catch((err) => console.error('[zebby-server] round tagging hook failed:', err))
     }
 
     // 闲聊并行收口：全部原帖落库后由指定分身发一条总结帖；未配置即零增量
@@ -1013,14 +1025,14 @@ export class InvokeService {
   ): Promise<void> {
     const maxRounds = room.maxRounds ?? DISCUSSION_DEFAULT_ROUNDS
     const round = this.beginRound(room, Date.now(), this.eligibleTargets(room))
-    const roundMessageIds: string[] = []
+    const discussionStartedAt = Date.now()
     const spoken = new Set<string>()
     let lastCallSig: string | null = null
-    // 开场前已存在的决议草案不算本次讨论的产出：否则房间一旦起过草案，
-    // 之后每次真人续聊都会在主持人说完第一句就静默收场
-    const knownDecisions = this.activeDecisionIds(room)
+    /** 本段讨论是否有过非主持人的有效发言：没有就没有可收口的内容 */
+    let hadParticipantSpeech = false
     /** 收场原因：落审计，用于排查“主持人点了名却没有后续”这类静默停摆 */
     let endReason = 'round_limit'
+    let lastRoundNo = 1
     // 只有主持人一个人的房间不构成讨论：一轮即收，避免空转
     const others = this.eligibleTargets(room).filter(
       (t) => t.persona.id !== room.facilitatorPersonaId,
@@ -1028,6 +1040,7 @@ export class InvokeService {
     const effectiveMaxRounds = others.length === 0 ? 1 : maxRounds
 
     for (let i = 1; i <= effectiveMaxRounds; i += 1) {
+      lastRoundNo = i
       if (isStopped()) {
         endReason = 'stopped'
         break
@@ -1041,6 +1054,11 @@ export class InvokeService {
         endReason = 'budget'
         break
       }
+      // 阶段超时：不再多叫一次主持人，直接进入强制收口
+      if (Date.now() - discussionStartedAt >= STAGE_ROUND_TIMEOUT_MS) {
+        endReason = 'timeout'
+        break
+      }
 
       const facilitator = this.resolveSeatTarget(room, 'facilitator')
       if (!facilitator) {
@@ -1048,14 +1066,11 @@ export class InvokeService {
         break
       }
 
-      const lastRound = i >= effectiveMaxRounds
       const facTurn = await this.runTurn(room, facilitator, {
         typing: true,
-        allowClose: lastRound,
         configAccess: options.configAccess,
         turnId: options.turnId,
       })
-      roundMessageIds.push(...facTurn.messageIds)
       if (facTurn.outcome === 'aborted') {
         endReason = 'aborted'
         break
@@ -1086,8 +1101,7 @@ export class InvokeService {
       if (
         facTurn.outcome === 'spoken' &&
         facTurn.callOns.length === 0 &&
-        !facTurn.hadFacBlock &&
-        !this.hasDraftDecision(room, knownDecisions)
+        !facTurn.hadFacBlock
       ) {
         const ask = extractHumanQuestion(facTurn.text)
         if (ask) {
@@ -1110,11 +1124,7 @@ export class InvokeService {
       }
       // 静默/失败的回合直接收场；只输出职能块没有正文时仍按点名继续
       if (facTurn.outcome !== 'spoken' && facTurn.callOns.length === 0) {
-        endReason = 'no_content'
-        break
-      }
-      if (this.hasDraftDecision(room, knownDecisions)) {
-        endReason = 'draft_decision'
+        endReason = facTurn.proposedClose ? 'facilitator_suggested' : 'no_content'
         break
       }
 
@@ -1132,7 +1142,7 @@ export class InvokeService {
         if (sig === lastCallSig) {
           callOns = callOns.filter((c) => !spoken.has(c.persona.id))
           if (callOns.length === 0) {
-            endReason = 'stalled_repeat'
+            endReason = facTurn.proposedClose ? 'facilitator_suggested' : 'stalled_repeat'
             break
           }
         }
@@ -1152,7 +1162,7 @@ export class InvokeService {
             ? mentionTargets
             : this.nextUnspoken(room, spoken, facilitator.persona.id)
       if (queue.length === 0) {
-        endReason = 'no_queue'
+        endReason = facTurn.proposedClose ? 'facilitator_suggested' : 'no_queue'
         break
       }
 
@@ -1161,6 +1171,8 @@ export class InvokeService {
       const settings = parseRoomSettingsJson(room.settingsJson)
       const strategy = settings.meetingStrategy ?? 'auto'
       const parallel = strategy === 'split' || (strategy === 'auto' && queue.length >= 2)
+      /** 本轮的参与者有效发言数：全员静默即视为讨论停滞 */
+      let roundSpoken = 0
       if (parallel) {
         const chunkSize = Math.max(1, settings.maxParallelCallOns ?? 3)
         for (let start = 0; start < queue.length; start += chunkSize) {
@@ -1180,7 +1192,6 @@ export class InvokeService {
               target,
               turn: await this.runTurn(room, target, {
                 typing: true,
-                allowClose: lastRound,
                 triggerTs: batchTs,
                 callOnTask: target.task ?? null,
                 configAccess: options.configAccess,
@@ -1190,15 +1201,14 @@ export class InvokeService {
             })),
           )
           for (const item of turns) {
-            roundMessageIds.push(...item.turn.messageIds)
             spoken.add(item.target.persona.id)
+            if (item.turn.outcome === 'spoken') {
+              roundSpoken += 1
+              hadParticipantSpeech = true
+            }
           }
           if (turns.some((item) => item.turn.outcome === 'aborted')) {
             endReason = 'aborted'
-            break
-          }
-          if (this.hasDraftDecision(room, knownDecisions)) {
-            endReason = 'draft_decision'
             break
           }
         }
@@ -1214,25 +1224,25 @@ export class InvokeService {
           }
           const turn = await this.runTurn(room, target, {
             typing: true,
-            allowClose: lastRound,
             callOnTask: target.task ?? null,
             configAccess: options.configAccess,
             turnId: options.turnId,
           })
-          roundMessageIds.push(...turn.messageIds)
           spoken.add(target.persona.id)
+          if (turn.outcome === 'spoken') {
+            roundSpoken += 1
+            hadParticipantSpeech = true
+          }
           if (turn.outcome === 'aborted') {
             endReason = 'aborted'
             break
           }
-          if (this.hasDraftDecision(room, knownDecisions)) {
-            endReason = 'draft_decision'
-            break
-          }
         }
       }
-      if (isStopped() || this.hasDraftDecision(room, knownDecisions)) {
-        endReason = isStopped() ? 'stopped' : 'draft_decision'
+      if (endReason !== 'round_limit') break
+      // 点了名但全员静默/失败：本轮没有新内容，按停滞收口
+      if (roundSpoken === 0) {
+        endReason = 'stalled'
         break
       }
       // 兜底点名已把最后一位请完：直接收场，不再多叫一次主持人
@@ -1240,10 +1250,25 @@ export class InvokeService {
         deduped.length === 0 &&
         this.nextUnspoken(room, spoken, facilitator.persona.id).length === 0
       ) {
-        endReason = 'no_queue'
+        endReason = facTurn.proposedClose ? 'facilitator_suggested' : 'no_queue'
         break
       }
     }
+
+    // 代码侧状态机：是否到达阶段点由这里裁决，模型只提供建议信号
+    const trigger = evaluateStagePoint({
+      round: lastRoundNo,
+      maxRounds: effectiveMaxRounds,
+      elapsedMs: Date.now() - discussionStartedAt,
+      stageTimeoutMs: STAGE_ROUND_TIMEOUT_MS,
+      queueEmpty:
+        endReason === 'no_queue' ||
+        endReason === 'stalled_repeat' ||
+        endReason === 'no_content' ||
+        endReason === 'stalled',
+      roundSpokenCount: endReason === 'stalled' ? 0 : 1,
+      facilitatorSuggestedClose: endReason === 'facilitator_suggested',
+    })
 
     this.repos.eventLogs.append({
       roomId: room.id,
@@ -1253,13 +1278,21 @@ export class InvokeService {
         reason: endReason,
         spokenPersonaIds: [...spoken],
         maxRounds: effectiveMaxRounds,
+        stageTrigger: trigger,
       },
     })
 
-    // 整场收口后统一打标，供后续客观收尾判定复用
-    void this.closeTagger?.tagRound(room, round, roundMessageIds).catch((err) => {
-      console.error('[zebby-server] round tagging hook failed:', err)
-    })
+    if (!trigger) return
+    if (!hadParticipantSpeech) {
+      this.repos.eventLogs.append({
+        roomId: room.id,
+        kind: 'meeting_stage_skipped',
+        payload: { reason: 'no_speech', trigger, round },
+      })
+      return
+    }
+    // 到达阶段点：不再等主持人提议，直接要求起草人产出结构化结果
+    await this.stageService.produce(room, trigger, { round })
   }
 
   /** 兜底点名：优先选本轮未发过言的在席分身 */
@@ -1333,23 +1366,6 @@ export class InvokeService {
     return found
   }
 
-  /** 房间当前未归档的决议 id 快照：用于区分「本次讨论刚起草」与「历史遗留草案」 */
-  private activeDecisionIds(room: RoomRow): Set<string> {
-    return new Set(
-      this.repos.decisions
-        .listByRoom(room.id)
-        .filter((d) => !d.archived)
-        .map((d) => d.id),
-    )
-  }
-
-  /** 本次讨论期间是否新起草了决议（历史草案不算，否则续聊永远只有主持人开场一句） */
-  private hasDraftDecision(room: RoomRow, known: Set<string>): boolean {
-    return this.repos.decisions
-      .listByRoom(room.id)
-      .some((d) => !d.archived && !known.has(d.id))
-  }
-
   /**
    * 可等待的单人回合：建消息、登记中止句柄、等生成收口、收口后自动压缩上下文。
    * 讨论循环据返回值决定下一位发言人与是否继续。
@@ -1359,7 +1375,6 @@ export class InvokeService {
     target: InvokeTarget,
     opts: {
       typing?: boolean
-      allowClose?: boolean
       /** 并行批次统一触发时刻：同批 worker 只看批次开始前的历史 */
       triggerTs?: number
       /** 本轮独立子任务（批量点名分工） */
@@ -1376,6 +1391,8 @@ export class InvokeService {
     callOns: Array<{ persona: PersonaRow; config: ModelConfigRow; task?: string }>
     askUser: { question: string; options: string[]; multi: boolean } | null
     messageIds: string[]
+    /** 主持人本轮是否建议收尾（状态机输入，不是决定） */
+    proposedClose: boolean
     /** 本轮最终上墙正文（无正文时为空串） */
     text: string
     /** 本轮是否输出过 zebby-fac 动作块 */
@@ -1383,10 +1400,26 @@ export class InvokeService {
   }> {
     const session = this.hub.manager.get(room.id)
     if (!session || !session.isOpen()) {
-      return { outcome: 'failed', callOns: [], askUser: null, messageIds: [], text: '', hadFacBlock: false }
+      return {
+        outcome: 'failed',
+        callOns: [],
+        askUser: null,
+        messageIds: [],
+        proposedClose: false,
+        text: '',
+        hadFacBlock: false,
+      }
     }
     if (this.precheck(room) !== null) {
-      return { outcome: 'failed', callOns: [], askUser: null, messageIds: [], text: '', hadFacBlock: false }
+      return {
+        outcome: 'failed',
+        callOns: [],
+        askUser: null,
+        messageIds: [],
+        proposedClose: false,
+        text: '',
+        hadFacBlock: false,
+      }
     }
     const sink = this.hub.sinkFor(room.id)
 
@@ -1411,7 +1444,15 @@ export class InvokeService {
     })
     if (!ok) {
       this.repos.messages.finish(message.id, { status: 'aborted' })
-      return { outcome: 'aborted', callOns: [], askUser: null, messageIds: [], text: '', hadFacBlock: false }
+      return {
+        outcome: 'aborted',
+        callOns: [],
+        askUser: null,
+        messageIds: [],
+        proposedClose: false,
+        text: '',
+        hadFacBlock: false,
+      }
     }
     // 点名缓冲：先把空 streaming 消息上墙（头像+三点骨架），给真人 3 秒反应时间，
     // 再启动模型流式输出。真人插话的 abort 会提前结束等待。
@@ -1427,7 +1468,6 @@ export class InvokeService {
     }
 
     const runState = this.newRunState(room, invokeId, messageIds, opts.turnId)
-    runState.allowClose = opts.allowClose === true
     const outcome = await this.runOne(
       room,
       target,
@@ -1456,6 +1496,7 @@ export class InvokeService {
       callOns: runState.pendingCallOns,
       askUser: runState.pendingAskUser,
       messageIds: runState.messageIds,
+      proposedClose: runState.proposedClose,
       text: runState.finalText,
       hadFacBlock: runState.hadFacBlock,
     }
@@ -1531,7 +1572,9 @@ export class InvokeService {
       graceUsed: false,
       pendingCallOns: [],
       pendingAskUser: null,
-      allowClose: false,
+      proposedClose: false,
+      unknownToolRetried: false,
+      hadLegalAction: false,
       finalText: '',
       hadFacBlock: false,
       lastVisibleMessageId: null,
@@ -2686,7 +2729,14 @@ export class InvokeService {
           onAskUser: (q) => {
             runState.pendingAskUser = q
           },
-          allowClose: runState.allowClose,
+          // 主持人建议收尾：只改状态机输入，不在这里裁决
+          onProposeClose: () => {
+            runState.proposedClose = true
+          },
+          // 至少一个职能动作被执行：本轮不算空转
+          onApplied: () => {
+            runState.hadLegalAction = true
+          },
         },
       )
     }
@@ -2787,6 +2837,46 @@ export class InvokeService {
       !freeMode &&
       canonicalText.trim().length === 0 &&
       runState.pendingCallOns.length > 0
+    // 会议轨空响应且没有可执行动作：直接静默收口，不创建空气泡。
+    // 重试空响应只会再烧一次输入，因此一次即止（比"连续两次"更严格）。
+    const unknownOnly =
+      requests.length > 0 && requests.every((r) => r.server === NATIVE_UNKNOWN_SERVER)
+    const emptyMeetingTurn =
+      !freeMode &&
+      canonicalText.trim().length === 0 &&
+      !facilitation &&
+      runState.pendingAskUser === null &&
+      (requests.length === 0 || unknownOnly)
+    if (emptyMeetingTurn) {
+      // 原生工具名不存在且没有正文：先收掉空气泡，再交给续跑流程纠正或中止，
+      // 保证界面上不会出现一条空白发言
+      if (unknownOnly) {
+        this.settleSilence(room, messageId, target, usage)
+        return this.continueWithTools(
+          room,
+          target,
+          messageId,
+          controller,
+          autoChain,
+          invokeOptions,
+          runState,
+          requests,
+          finalizedText,
+          messageId,
+          reasoning,
+        )
+      }
+      this.repos.eventLogs.append({
+        roomId: room.id,
+        kind: 'meeting_empty_turn',
+        payload: {
+          personaId: target.persona.id,
+          messageId,
+          unknownToolRetried: runState.unknownToolRetried,
+        },
+      })
+      return this.settleSilence(room, messageId, target, usage)
+    }
     // 会议轨走到这里通常流式期已 created；自由轨若 created 过则无需补，
     // 未 created 的"迟到正文"在落库后再广播，保证 created 载荷就是最终文本
     if (!freeMode && !facilitation) ensureCreated()
@@ -2944,6 +3034,65 @@ export class InvokeService {
     if (runState.planBudget?.exhausted) return 'spoken'
     // 0 表示本次受理禁用工具（汇总/审阅/规划），不存在软上限宽限
     if (runState.maxToolRounds <= 0) return 'spoken'
+    // 原生工具名不存在（如把 zebby-fac 当函数名传）：首次回填明确纠正，
+    // 只给一次纠正机会；再次出现直接结束本轮，避免连续空转烧 token。
+    const unknownTools = requests.filter((r) => r.server === NATIVE_UNKNOWN_SERVER)
+    if (unknownTools.length > 0) {
+      if (runState.unknownToolRetried) {
+        this.repos.eventLogs.append({
+          roomId: room.id,
+          kind: 'tool_unknown_aborted',
+          payload: {
+            personaId: target.persona.id,
+            messageId: parentMessageId,
+            tools: unknownTools.map((r) => r.tool),
+          },
+        })
+        return 'silenced'
+      }
+      runState.unknownToolRetried = true
+      const names = [...new Set(unknownTools.map((r) => r.tool))].join('、')
+      this.repos.eventLogs.append({
+        roomId: room.id,
+        kind: 'tool_unknown_corrected',
+        payload: { personaId: target.persona.id, messageId: parentMessageId, tools: names },
+      })
+      if (controller.signal.aborted) return 'spoken'
+      // 不把不存在的工具交给执行器：直接回填明确纠正，再给模型一次改用文本块的机会
+      const nextSeq = this.takeMessageSeq(runState)
+      const next = this.repos.messages.create({
+        roomId: room.id,
+        senderKind: 'persona',
+        senderId: target.persona.id,
+        personaId: target.persona.id,
+        modelConfigId: target.config.id,
+        type: invokeOptions.quiet === true ? 'status' : 'text',
+        status: 'streaming',
+        payloadJson: JSON.stringify({
+          type: 'text',
+          text: '',
+          invokeId: runState.invokeId,
+          seq: nextSeq,
+        }),
+      })
+      runState.messageIds.push(next.id)
+      runState.seqByMessageId.set(next.id, nextSeq)
+      return this.runOne(
+        room,
+        target,
+        next.id,
+        controller,
+        Date.now(),
+        autoChain,
+        {
+          ...invokeOptions,
+          toolResultsBlock: `【工具调用不存在】工具 ${names} 不是可用的原生函数。要执行会议动作，请在正文末尾输出 \`\`\`zebby-fac 文本块，不要把它们当作原生函数调用。`,
+          nativeResultsFallback: null,
+          toolsExhausted: false,
+        },
+        runState,
+      )
+    }
     if (this.toolRoundsLeft(runState) <= 0) {
       // 软上限：常规轮数刚用完时，模型已经过一轮明确的「继续/收口」判断，
       // 这里的请求就是它选择继续的结果；只放行一次宽限轮，之后彻底收口。

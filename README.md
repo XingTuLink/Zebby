@@ -2,7 +2,7 @@
 
 多模型评审室：把几个大模型拉进同一张桌子，由人主持讨论、随时插话与中止。适合技术方案评审、决策讨论这类「需要几个不同视角互相挑刺」的场景。
 
-当前版本：`0.6.0`
+当前版本：`0.6.1`
 
 ## 三种交付形态
 
@@ -103,13 +103,13 @@ Caddy 自动申请并续期证书，同时透传 WebSocket。反向代理会把 
 在联网机器上导出镜像：
 
 ```bash
-docker save zebby:0.6.0 -o zebby-0.6.0.tar
+docker save zebby:0.6.1 -o zebby-0.6.1.tar
 ```
 
 拷到目标服务器后导入并启动（镜像已存在时 Compose 不会重新构建）：
 
 ```bash
-docker load -i zebby-0.6.0.tar
+docker load -i zebby-0.6.1.tar
 docker compose up -d --no-build
 ```
 

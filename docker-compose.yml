@@ -1,7 +1,7 @@
 services:
   zebby:
     build: .
-    image: zebby:${ZEBBY_VERSION:-0.6.0}
+    image: zebby:${ZEBBY_VERSION:-0.6.1}
     container_name: zebby
     init: true
     restart: unless-stopped

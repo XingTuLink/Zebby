@@ -279,7 +279,6 @@ describe('房间 REST', () => {
     expect(cc.maxRounds).toBe(3)
     expect(cc.budgetTokens).toBe(1000)
     expect(cc.maxDurationMs).toBe(45 * 60_000)
-    expect(cc.taggingIncomplete).toBe(false)
 
     expect((await app.request('/api/rooms/nope/close-criteria')).status).toBe(404)
   })

@@ -129,6 +129,50 @@ export const draftMetaSchema = z
   .strict()
 export type DraftMeta = z.infer<typeof draftMetaSchema>
 
+/** 会议阶段结构化产物：单条决议/待办/未决项 */
+export const meetingStageItemSchema = z
+  .object({
+    title: z.string().trim().min(1).max(300),
+    detail: z.string().trim().max(2000).optional(),
+    /** 待办的负责人；只作展示，不强制解析成席位 */
+    owner: z.string().trim().max(100).optional(),
+  })
+  .strict()
+export type MeetingStageItem = z.infer<typeof meetingStageItemSchema>
+
+/** 会议阶段结构化产物：一条假设（未确认但被当作前提） */
+export const meetingStageAssumptionSchema = z
+  .object({
+    text: z.string().trim().min(1).max(500),
+    /** 依据或来源；没有可留空 */
+    basis: z.string().trim().max(500).optional(),
+  })
+  .strict()
+export type MeetingStageAssumption = z.infer<typeof meetingStageAssumptionSchema>
+
+/**
+ * 阶段收口产物（状态机在轮次/超时/停滞后强制要求起草人产出）。
+ * 四类必须出现；没有内容时给空数组，并在 emptyReasons 写明为什么。
+ */
+export const meetingStageSchema = z
+  .object({
+    decisions: z.array(meetingStageItemSchema).max(30),
+    todos: z.array(meetingStageItemSchema).max(30),
+    openItems: z.array(meetingStageItemSchema).max(30),
+    assumptions: z.array(meetingStageAssumptionSchema).max(30),
+    emptyReasons: z
+      .object({
+        decisions: z.string().trim().max(300).optional(),
+        todos: z.string().trim().max(300).optional(),
+        openItems: z.string().trim().max(300).optional(),
+        assumptions: z.string().trim().max(300).optional(),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict()
+export type MeetingStageResult = z.infer<typeof meetingStageSchema>
+
 /**
  * AI 写作意图块（zebby-write）：只描述目标位置，正文取该条发言的已清洗正文。
  * 正文不放进围栏，避免 Markdown 代码块提前闭合围栏。

@@ -116,8 +116,6 @@ async function setup(
     hub,
     mockFetch({ replies, chunked, slowFirst, failModels: options.failModels, capturedBodies: captured }),
     undefined,
-    undefined,
-    undefined,
     options.toolExecutor,
   )
   const app = createApp({ repos, cipher, avatarsDir: tmpdir(), manager: hub.manager, invoker })
@@ -592,9 +590,15 @@ describe('自由模式自动接龙', () => {
     })
     await sleep(200)
 
-    // 主持人开场 + 兜底请一位未发言者，随后无人可点即收场
-    expect(modelCallCount(h.captured, 'fac')).toBe(1)
+    // 主持人开场 + 兜底请一位未发言者，随后无人可点即收场；
+    // 阶段点由状态机强制收口，没有起草/书记席时回落到主持人产出结构化结果
+    expect(modelCallCount(h.captured, 'fac')).toBe(2)
     expect(modelCallCount(h.captured, 'other')).toBe(1)
+    // 一场讨论只产出一次结构化结果，不随参与人数重复触发
+    const stageEvents = h.repos.eventLogs
+      .listByRoom(roomId)
+      .filter((e) => e.kind === 'meeting_stage_result')
+    expect(stageEvents).toHaveLength(1)
   })
 
   test('主持人把决策题写成正文却漏掉 ask_user：补发自由输入决策卡并暂停', async () => {
@@ -686,7 +690,8 @@ describe('自由模式自动接龙', () => {
     await sleep(300)
 
     expect(modelCallCount(h.captured, 'fac')).toBe(2)
-    expect(modelCallCount(h.captured, 'clerk')).toBe(1)
+    // 秘书发言一次 + 阶段点作为收口席位产出一次结构化结果
+    expect(modelCallCount(h.captured, 'clerk')).toBe(2)
   })
 
   test('主持人只在正文里点名秘书、漏掉动作块：兜底仍把秘书请出发言', async () => {
@@ -710,7 +715,8 @@ describe('自由模式自动接龙', () => {
         ms.some((m) => m.personaId === clerk.personaId && m.status === 'done')
       )
     })
-    expect(modelCallCount(h.captured, 'clerk')).toBe(1)
+    // 秘书发言一次 + 阶段点作为收口席位产出一次结构化结果
+    expect(modelCallCount(h.captured, 'clerk')).toBe(2)
   })
 
   test('房间已有历史草案时，续聊仍按正文点名把秘书请出来', async () => {
@@ -739,7 +745,8 @@ describe('自由模式自动接龙', () => {
       const ms = await listMessages(h.app, roomId)
       return ms.some((m) => m.personaId === clerk.personaId && m.status === 'done')
     })
-    expect(modelCallCount(h.captured, 'clerk')).toBe(1)
+    // 秘书发言一次 + 阶段点作为收口席位产出一次结构化结果
+    expect(modelCallCount(h.captured, 'clerk')).toBe(2)
   })
 
   test('主持人同一回合既点名又向真人提问：作答后被点名的人仍然发言', async () => {
@@ -1387,7 +1394,12 @@ describe('自由模式自动接龙', () => {
     // 纯调度回合：载荷标记 facilitation，文案是点名名单，不是空白气泡
     const facRows = h.repos.messages
       .listLatest(roomId, 100)
-      .filter((m) => m.personaId === fac.personaId && m.type === 'text')
+      .filter(
+        (m) =>
+          m.personaId === fac.personaId &&
+          m.type === 'text' &&
+          payloadOf(h.repos, m.id).kind === 'facilitation',
+      )
     expect(facRows.length).toBeGreaterThan(0)
     for (const row of facRows) {
       const payload = payloadOf(h.repos, row.id)
