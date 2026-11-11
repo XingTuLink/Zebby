@@ -102,7 +102,8 @@ export class DraftService {
     const timer = setTimeout(() => controller.abort(), DRAFT_TIMEOUT_MS)
     timer.unref?.()
     let raw = ''
-    let usage: { tokensIn: number; tokensOut: number; estimated: boolean } | null = null
+    let usage: { tokensIn: number; tokensOut: number; cachedIn: number; estimated: boolean } | null =
+      null
     let streamError: string | null = null
     try {
       for await (const ev of provider.streamChat(
@@ -112,7 +113,12 @@ export class DraftService {
         if (ev.type === 'chunk') {
           raw += ev.text
         } else if (ev.type === 'usage') {
-          usage = { tokensIn: ev.tokensIn, tokensOut: ev.tokensOut, estimated: ev.estimated }
+          usage = {
+            tokensIn: ev.tokensIn,
+            tokensOut: ev.tokensOut,
+            cachedIn: ev.cachedIn ?? 0,
+            estimated: ev.estimated,
+          }
         } else if (ev.type === 'error') {
           streamError = ev.errorKey
         }
@@ -160,7 +166,13 @@ export class DraftService {
     const cost =
       (tokensIn / 1_000_000) * target.config.priceInputPerMtok +
       (tokensOut / 1_000_000) * target.config.priceOutputPerMtok
-    const billing: MessagePatch = { tokensIn, tokensOut, cost, costEstimated }
+    const billing: MessagePatch = {
+      tokensIn,
+      tokensOut,
+      cachedInTokens: usage?.cachedIn ?? 0,
+      cost,
+      costEstimated,
+    }
 
     const now = new Date()
     const decision = this.repos.decisions.create({

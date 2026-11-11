@@ -159,7 +159,8 @@ export class MeetingStageService {
     const timer = setTimeout(() => controller.abort(), STAGE_TIMEOUT_MS)
     timer.unref?.()
     let raw = ''
-    let usage: { tokensIn: number; tokensOut: number; estimated: boolean } | null = null
+    let usage: { tokensIn: number; tokensOut: number; cachedIn: number; estimated: boolean } | null =
+      null
     let streamError: string | null = null
     try {
       for await (const ev of provider.streamChat(
@@ -169,7 +170,12 @@ export class MeetingStageService {
         if (ev.type === 'chunk') {
           raw += ev.text
         } else if (ev.type === 'usage') {
-          usage = { tokensIn: ev.tokensIn, tokensOut: ev.tokensOut, estimated: ev.estimated }
+          usage = {
+            tokensIn: ev.tokensIn,
+            tokensOut: ev.tokensOut,
+            cachedIn: ev.cachedIn ?? 0,
+            estimated: ev.estimated,
+          }
         } else if (ev.type === 'error') {
           streamError = ev.errorKey
         }
@@ -234,14 +240,20 @@ export class MeetingStageService {
     config: ModelConfigRow,
     messages: Parameters<typeof estimateInputTokens>[0],
     raw: string,
-    usage: { tokensIn: number; tokensOut: number; estimated: boolean } | null,
+    usage: { tokensIn: number; tokensOut: number; cachedIn: number; estimated: boolean } | null,
   ): MessagePatch {
     const tokensIn = usage?.tokensIn ?? estimateInputTokens(messages)
     const tokensOut = usage?.tokensOut ?? estimateTokens(raw)
     const cost =
       (tokensIn / 1_000_000) * config.priceInputPerMtok +
       (tokensOut / 1_000_000) * config.priceOutputPerMtok
-    return { tokensIn, tokensOut, cost, costEstimated: usage?.estimated ?? true }
+    return {
+      tokensIn,
+      tokensOut,
+      cachedInTokens: usage?.cachedIn ?? 0,
+      cost,
+      costEstimated: usage?.estimated ?? true,
+    }
   }
 
   /** 成功路径：消息先行，随后决议、看板、文档各自落到现有实体 */

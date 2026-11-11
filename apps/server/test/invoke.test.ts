@@ -29,6 +29,8 @@ interface MockOptions {
   chunked?: Record<string, string[]>
   /** slow 模型挂起流直到 abort，并记录底层 signal 是否触发（连接真关闭） */
   slowSignal?: { aborted: boolean }
+  /** 覆盖默认 usage 帧：用于缓存命中埋点等记账断言 */
+  usageFrame?: Record<string, unknown>
   capturedBodies?: any[]
 }
 
@@ -75,7 +77,7 @@ function mockFetch(opts: MockOptions = {}): FetchLike {
         }
         const reply = opts.replyOverrides?.get(model) ?? opts.replies?.[model] ?? '默认回复'
         send({ choices: [{ delta: { content: reply } }] })
-        send({ usage: { prompt_tokens: 10, completion_tokens: 4 } })
+        send({ usage: opts.usageFrame ?? { prompt_tokens: 10, completion_tokens: 4 } })
         send('[DONE]')
         controller.close()
       },
@@ -255,6 +257,37 @@ afterEach(async () => {
 /* --------------------------------- 用例 --------------------------------- */
 
 describe('发言主链路', () => {
+  test('缓存命中 token 落库并计入房间用量', async () => {
+    const h = await setup(
+      mockFetch({
+        replies: { echo: '好的' },
+        usageFrame: {
+          prompt_tokens: 100,
+          completion_tokens: 4,
+          prompt_tokens_details: { cached_tokens: 80 },
+        },
+      }),
+    )
+    const { personaId } = await makePersona(h.app, 'echo', '回声')
+    const roomId = await openRoom(h.app, [personaId], AUTO_CHAIN_OFF)
+
+    await postHuman(h.app, roomId, '这个方案怎么样？')
+    const res = await invoke(h.app, roomId, { target: 'personas', personaIds: [personaId] })
+    expect(res.status).toBe(202)
+
+    await waitFor(() =>
+      h.repos.messages
+        .listLatest(roomId, 10)
+        .some((m) => m.senderKind === 'persona' && m.status === 'done'),
+    )
+    const row = h.repos.messages
+      .listLatest(roomId, 10)
+      .find((m) => m.senderKind === 'persona' && m.status === 'done')!
+    expect(row.tokensIn).toBe(100)
+    expect(row.cachedInTokens).toBe(80)
+    expect(h.repos.messages.sumDoneUsage(roomId).cachedIn).toBe(80)
+  }, 10000)
+
   test('@分身：created 承载正文→done，正文落库且按配置价格记账', async () => {
     const h = await setup(mockFetch({ replies: { echo: '我觉得可行' } }))
     const { personaId } = await makePersona(h.app, 'echo', '回声', { in: 1, out: 2 })

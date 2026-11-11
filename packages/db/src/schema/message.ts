@@ -40,6 +40,8 @@ export const messages = sqliteTable(
       .default('streaming'),
     tokensIn: integer('tokens_in').notNull().default(0),
     tokensOut: integer('tokens_out').notNull().default(0),
+    /** 上游回传的 prompt 缓存命中输入 token；厂商未上报时保持 0 */
+    cachedInTokens: integer('cached_in_tokens').notNull().default(0),
     cost: real('cost').notNull().default(0),
     /** 厂商未返回 usage 而按 chunk 估算时置 true */
     costEstimated: integer('cost_estimated', { mode: 'boolean' }).notNull().default(false),

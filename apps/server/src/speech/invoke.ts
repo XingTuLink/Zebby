@@ -130,7 +130,10 @@ function toolRoundInjectBudget(config: ModelConfigRow): number {
 const MAX_AI_REFS = 30
 
 /** 预算中止时补落的用量账（半截发言也已被计费） */
-type AbortBilling = Pick<MessagePatch, 'tokensIn' | 'tokensOut' | 'cost' | 'costEstimated'>
+type AbortBilling = Pick<
+  MessagePatch,
+  'tokensIn' | 'tokensOut' | 'cachedInTokens' | 'cost' | 'costEstimated'
+>
 
 export interface InvokeTarget {
   persona: PersonaRow
@@ -282,6 +285,8 @@ export interface TaskInvokeOptions {
 interface RunningUsage {
   tokensIn: number
   tokensOut: number
+  /** 厂商回传的 prompt 缓存命中输入 token；未上报时为 0 */
+  cachedIn: number
   estimated: boolean
 }
 
@@ -2521,7 +2526,13 @@ export class InvokeService {
       const cost =
         (tokensIn / 1_000_000) * target.config.priceInputPerMtok +
         (tokensOut / 1_000_000) * target.config.priceOutputPerMtok
-      return { tokensIn, tokensOut, cost, costEstimated: usage?.estimated ?? true }
+      return {
+        tokensIn,
+        tokensOut,
+        cachedInTokens: usage?.cachedIn ?? 0,
+        cost,
+        costEstimated: usage?.estimated ?? true,
+      }
     }
 
     // 端点不认原生 tools 的模型按「配置+地址+模型名」记住：降级成功后不再反复试错
@@ -2573,7 +2584,12 @@ export class InvokeService {
               lastPersist = now
             }
           } else if (ev.type === 'usage') {
-            usage = { tokensIn: ev.tokensIn, tokensOut: ev.tokensOut, estimated: ev.estimated }
+            usage = {
+              tokensIn: ev.tokensIn,
+              tokensOut: ev.tokensOut,
+              cachedIn: ev.cachedIn ?? 0,
+              estimated: ev.estimated,
+            }
           } else if (ev.type === 'tool-call') {
             nativeCalls.push(ev.call)
           } else if (ev.type === 'error') {
@@ -2920,10 +2936,19 @@ export class InvokeService {
 
     const tokensIn = usage?.tokensIn ?? 0
     const tokensOut = usage?.tokensOut ?? 0
+    const cachedInTokens = usage?.cachedIn ?? 0
     const costEstimated = usage?.estimated ?? true
     const cost =
       (tokensIn / 1_000_000) * target.config.priceInputPerMtok +
       (tokensOut / 1_000_000) * target.config.priceOutputPerMtok
+
+    // 缓存命中埋点：厂商已解析但此前未落库的数据，先量后改
+    if (cachedInTokens > 0) {
+      const rate = tokensIn > 0 ? (cachedInTokens / tokensIn) * 100 : 0
+      console.info(
+        `[zebby-server] prompt 缓存命中：${cachedInTokens}/${tokensIn} (${rate.toFixed(1)}%) model=${target.config.modelName} message=${messageId}`,
+      )
+    }
 
     // 调度条的展示文案：点名本身没有正文，把本轮点到的分身列出来供人回看
     const facilitationText = facilitation
@@ -2986,6 +3011,7 @@ export class InvokeService {
       status: 'done',
       tokensIn,
       tokensOut,
+      cachedInTokens,
       cost,
       costEstimated,
     })
@@ -3403,6 +3429,7 @@ export class InvokeService {
   ): RunOutcome {
     const tokensIn = usage?.tokensIn ?? 0
     const tokensOut = usage?.tokensOut ?? 0
+    const cachedInTokens = usage?.cachedIn ?? 0
     const costEstimated = usage?.estimated ?? true
     const cost =
       (tokensIn / 1_000_000) * target.config.priceInputPerMtok +
@@ -3412,6 +3439,7 @@ export class InvokeService {
       status: 'done',
       tokensIn,
       tokensOut,
+      cachedInTokens,
       cost,
       costEstimated,
     })

@@ -290,17 +290,28 @@ export class MessageRepository {
    * 房间已落账发言的 token/费用累计（streaming/failed 不计；真人发言用量为 0）。
    * aborted 计入：预算触顶中止的半截发言已被上游实际计费，硬顶必须把它算进去。
    */
-  sumDoneUsage(roomId: string): { tokensIn: number; tokensOut: number; cost: number } {
+  sumDoneUsage(roomId: string): {
+    tokensIn: number
+    tokensOut: number
+    cachedIn: number
+    cost: number
+  } {
     const row = this.db
       .select({
         tokensIn: sql<number>`coalesce(sum(${messages.tokensIn}), 0)`,
         tokensOut: sql<number>`coalesce(sum(${messages.tokensOut}), 0)`,
+        cachedIn: sql<number>`coalesce(sum(${messages.cachedInTokens}), 0)`,
         cost: sql<number>`coalesce(sum(${messages.cost}), 0)`,
       })
       .from(messages)
       .where(and(eq(messages.roomId, roomId), inArray(messages.status, ['done', 'aborted'])))
       .get()
-    return { tokensIn: row?.tokensIn ?? 0, tokensOut: row?.tokensOut ?? 0, cost: row?.cost ?? 0 }
+    return {
+      tokensIn: row?.tokensIn ?? 0,
+      tokensOut: row?.tokensOut ?? 0,
+      cachedIn: row?.cachedIn ?? 0,
+      cost: row?.cost ?? 0,
+    }
   }
 
   /** 房间用量总计；sinceMs 缺省=全房累计，传入则只算该时刻之后 */
