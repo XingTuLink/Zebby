@@ -241,6 +241,7 @@ export class RoomHub {
         return
       }
       const members = this.repos.roomMembers.listByRoom(roomId)
+      const boardActors = this.repos.boardItems.listDecidedActors(roomId)
       this.sendTo(ws, {
         eventId: this.nextId(channel),
         event: 'snapshot',
@@ -253,7 +254,9 @@ export class RoomHub {
             .listComments(roomId, SNAPSHOT_COMMENT_LIMIT)
             .map(toMessageDto),
           threadCounts: this.repos.messages.threadCounts(roomId),
-          board: this.repos.boardItems.listByRoom(roomId).map(toBoardItemDto),
+          board: this.repos.boardItems
+            .listByRoom(roomId, { includeDecided: true })
+            .map((row) => toBoardItemDto(row, boardActors.get(row.id) ?? null)),
           signals: {
             reactions: this.repos.signals.countsForRoom(roomId),
             personaTotals: this.repos.signals.totalsForPersonas(

@@ -342,7 +342,10 @@ export function decorateMembersWithAvatars(
 
 /* --------------------------------- 看板 --------------------------------- */
 
-export function toBoardItemDto(row: BoardItemRow): BoardItemDto {
+export function toBoardItemDto(
+  row: BoardItemRow,
+  decidedBy: string | null = null,
+): BoardItemDto {
   return {
     id: row.id,
     content: row.content,
@@ -353,6 +356,7 @@ export function toBoardItemDto(row: BoardItemRow): BoardItemDto {
     assigneeKind: row.assigneeKind,
     assigneeRef: row.assigneeRef,
     decidedAt: row.decidedAt ? row.decidedAt.getTime() : null,
+    decidedBy,
     note: row.note,
   }
 }

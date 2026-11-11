@@ -111,7 +111,7 @@ describe('ContextBuilder 双轨', () => {
     expect(joined).toContain('被钉的关键结论')
     expect(joined).not.toContain(`[${pinned.id}]`)
     expect(joined).not.toContain('【钉住发言')
-    expect(joined).not.toContain('【待决看板】')
+    expect(joined).not.toContain('【会议待办】')
     // 自由模式不注入真人逐字保护（压缩规则仅会议轨需要）
     expect(joined).not.toContain('真人发言是逐字证据')
   })
@@ -359,7 +359,7 @@ describe('ContextBuilder 双轨', () => {
     expect(joined).toContain('QPS 上限 800')
     expect(joined).toContain('钉住发言')
     // 看板与队列
-    expect(joined).toContain('待决看板')
+    expect(joined).toContain('会议待办')
     expect(joined).toContain('补压测报告')
     expect(joined).toContain('发言队列')
     expect(joined).toContain('刺刺')

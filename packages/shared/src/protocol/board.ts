@@ -1,10 +1,10 @@
 import { z } from 'zod'
 
-/** 待决看板事项状态 */
+/** 会议待办事项状态（pending/in_progress/suspended 在界面统一展示为待办，decided 为已处理） */
 export const boardStatusSchema = z.enum(['pending', 'in_progress', 'suspended', 'decided'])
 export type BoardStatus = z.infer<typeof boardStatusSchema>
 
-/** 待决看板事项 DTO */
+/** 会议待办事项 DTO */
 export const boardItemDtoSchema = z
   .object({
     id: z.string(),
@@ -17,6 +17,8 @@ export const boardItemDtoSchema = z
     assigneeKind: z.enum(['account', 'seat_role']).nullable(),
     assigneeRef: z.string().nullable(),
     decidedAt: z.number().int().nullable(),
+    /** 处理人展示名：从房间审计事件回读，旧数据可能为空 */
+    decidedBy: z.string().nullable(),
     note: z.string(),
   })
   .strict()

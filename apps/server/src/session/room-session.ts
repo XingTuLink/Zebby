@@ -356,11 +356,13 @@ export class RoomSession {
     this.emitBoard()
   }
 
-  /** 向频道下发当前活跃看板全量 */
+  /** 向频道下发会议待办全量（含已处理，客户端整体替换） */
   emitBoard(): void {
-    const items = this.deps.repos?.boardItems
-      .listByRoom(this.roomId)
-      .map((row) => toBoardItemDto(row))
+    const repo = this.deps.repos?.boardItems
+    const actors = repo?.listDecidedActors(this.roomId) ?? new Map<string, string>()
+    const items = repo
+      ?.listByRoom(this.roomId, { includeDecided: true })
+      .map((row) => toBoardItemDto(row, actors.get(row.id) ?? null))
     this.sink.emit('board.updated', { items: items ?? [] })
   }
 

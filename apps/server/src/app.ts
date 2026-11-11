@@ -2510,12 +2510,15 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     })
   })
 
-  // ------------------------------- 待决看板 -------------------------------
+  // ------------------------------- 会议待办 -------------------------------
 
   app.get('/api/rooms/:id/board', (c) => {
     const room = requireRoom(c.req.param('id'))
-    const items = repos.boardItems.listByRoom(room.id)
-    return c.json({ items: items.map(toBoardItemDto) })
+    const items = repos.boardItems.listByRoom(room.id, { includeDecided: true })
+    const actors = repos.boardItems.listDecidedActors(room.id)
+    return c.json({
+      items: items.map((row) => toBoardItemDto(row, actors.get(row.id) ?? null)),
+    })
   })
 
   app.post('/api/rooms/:id/board', async (c) => {
@@ -2574,22 +2577,41 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
       throw new ResponseError(404, 'not_found', 'error.notFound')
     }
     const d = parsed.data
+    const members = repos.roomMembers.listByRoom(room.id)
     if (
       d.assigneeKind === 'account' &&
-      !repos.roomMembers.listByRoom(room.id).some((m) => m.id === d.assigneeRef)
+      !members.some((m) => m.id === d.assigneeRef)
     ) {
       throw new ResponseError(400, 'assignee_invalid', 'error.badRequest')
     }
+    const userId = requireUserId(c)
+    const me = members.find((m) => m.userId === userId)
+    // 处理人写进审计事件，避免给 board_items 加列；旧数据没有该事件时显示为空
+    const actorName = me
+      ? repos.userProfiles.get(userId)?.displayName || me.displayName || me.id
+      : null
     const row = repos.boardItems.patch(item.id, {
       ...(d.status !== undefined ? { status: d.status } : {}),
-      ...(d.status === 'decided' ? { decidedAt: new Date() } : {}),
+      ...(d.status === 'decided'
+        ? { decidedAt: new Date() }
+        : d.status !== undefined
+          ? { decidedAt: null }
+          : {}),
       ...(d.note !== undefined ? { note: d.note } : {}),
       ...(d.assigneeKind !== undefined
         ? { assigneeKind: d.assigneeKind, assigneeRef: d.assigneeRef }
         : {}),
     })
+    if (d.status === 'decided' && item.status !== 'decided' && actorName) {
+      repos.eventLogs.append({
+        roomId: room.id,
+        kind: 'board_decided',
+        payload: { itemId: item.id, actorName },
+      })
+    }
     manager?.get(room.id)?.emitBoard()
-    return c.json(toBoardItemDto(row!))
+    const actors = repos.boardItems.listDecidedActors(room.id)
+    return c.json(toBoardItemDto(row!, actors.get(row!.id) ?? null))
   })
 
   // ------------------------------- 会议摘要 -------------------------------

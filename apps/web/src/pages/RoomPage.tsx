@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { CalendarClock, ChartNoAxesColumn, ChevronDown, FileSignature, Filter, FolderOpen, ListTodo, MessageSquarePlus, MessagesSquare, ScrollText, SlidersHorizontal, UserCog, Users } from 'lucide-react'
 import type {
+  BoardCreateRequest,
   BoardItemDto,
   DecisionDto,
   MessageDto,
@@ -165,6 +166,7 @@ export function RoomPage() {
 
   // 仅属于页面交互的本地态
   const [boardDraft, setBoardDraft] = useState('')
+  const [boardAssignee, setBoardAssignee] = useState('')
   const [inviteOpen, setInviteOpen] = useState(false)
   const [summaryEditing, setSummaryEditing] = useState(false)
   const [summaryBusy, setSummaryBusy] = useState(false)
@@ -1148,9 +1150,20 @@ export function RoomPage() {
     if (!roomId) return
     const content = boardDraft.trim()
     if (!content) return
+    const [kind, ref] = boardAssignee.split(':')
+    const input: BoardCreateRequest = {
+      content,
+      ...(kind === 'account' && ref
+        ? { assigneeKind: 'account' as const, assigneeRef: ref }
+        : {}),
+      ...(kind === 'seat_role' && ref
+        ? { assigneeKind: 'seat_role' as const, assigneeRef: ref }
+        : {}),
+    }
     setBoardDraft('')
     try {
-      await api.createBoardItem(roomId, { content })
+      await api.createBoardItem(roomId, input)
+      setBoardAssignee('')
     } catch (err) {
       setBoardDraft(content)
       flashError(err instanceof ApiError ? err.messageKey : 'error.generic')
@@ -1644,27 +1657,67 @@ export function RoomPage() {
     })
   }
 
-  /** 看板指派人显示名：席位职能走职能名，账号走成员名 */
+  const seatRoleLabel = useCallback(
+    (role: string): string => {
+      const key =
+        role === 'facilitator'
+          ? 'rooms.seatFacilitator'
+          : role === 'clerk'
+            ? 'rooms.seatClerk'
+            : role === 'draftsperson'
+              ? 'rooms.seatDraftsperson'
+              : null
+      return key ? t(key) : role
+    },
+    [t],
+  )
+
+  /** 待办指派人显示名：席位职能走职能名，账号走成员名 */
   const boardAssigneeName = useCallback(
     (item: BoardItemDto): string | null => {
       if (!item.assigneeKind || !item.assigneeRef) return null
-      if (item.assigneeKind === 'seat_role') {
-        const key =
-          item.assigneeRef === 'facilitator'
-            ? 'rooms.seatFacilitator'
-            : item.assigneeRef === 'clerk'
-              ? 'rooms.seatClerk'
-              : item.assigneeRef === 'draftsperson'
-                ? 'rooms.seatDraftsperson'
-                : null
-        return key ? t(key) : item.assigneeRef
-      }
+      if (item.assigneeKind === 'seat_role') return seatRoleLabel(item.assigneeRef)
       return members.find((m) => m.id === item.assigneeRef)?.displayName ?? item.assigneeRef
     },
-    [members, t],
+    [members, seatRoleLabel],
   )
 
+  /** 待办提出人：真人记成员 id，分身记 persona id */
+  const boardRaisedByName = useCallback(
+    (item: BoardItemDto): string | null => {
+      const member = members.find(
+        (m) => m.id === item.raisedBy || m.personaId === item.raisedBy,
+      )
+      return member?.displayName ?? null
+    },
+    [members],
+  )
+
+  /** 手动新增时的指派人选项：成员账号 + 在席职能 */
+  const boardAssigneeOptions = useMemo(() => {
+    const options = [{ value: '', label: t('rooms.boardAssigneeNone') }]
+    for (const member of members) {
+      options.push({ value: `account:${member.id}`, label: member.displayName })
+    }
+    const seenRoles = new Set<string>()
+    for (const member of members) {
+      if (!member.seatRole || seenRoles.has(member.seatRole)) continue
+      seenRoles.add(member.seatRole)
+      options.push({
+        value: `seat_role:${member.seatRole}`,
+        label: `${t('rooms.boardSeatOption')}：${seatRoleLabel(member.seatRole)}`,
+      })
+    }
+    return options
+  }, [members, seatRoleLabel, t])
+
   /* ------------------------------- 派生数据 ------------------------------- */
+
+  /** 侧栏角标只统计未处理事项 */
+  const activeBoardCount = useMemo(
+    () => board.filter((item) => item.status !== 'decided').length,
+    [board],
+  )
 
   const personaMembers = members.filter((m) => m.memberKind === 'persona' && m.personaId)
   /** 写作执行席位：起草人 → 书记 → 主持人，至少配置一个才开放写作入口 */
@@ -1730,7 +1783,7 @@ export function RoomPage() {
       ? []
       : [
           ...(isMeetingRoom
-            ? [{ key: 'board' as const, icon: ListTodo, label: t('rooms.board'), badge: board.length }]
+            ? [{ key: 'board' as const, icon: ListTodo, label: t('rooms.board'), badge: activeBoardCount }]
             : []),
           ...(isMeetingRoom
             ? [
@@ -2280,10 +2333,18 @@ export function RoomPage() {
                 board={board}
                 isClosed={isClosed}
                 draft={boardDraft}
+                assignee={boardAssignee}
+                assigneeOptions={boardAssigneeOptions}
                 onDraftChange={setBoardDraft}
+                onAssigneeChange={setBoardAssignee}
                 onCreate={() => void handleCreateBoard()}
                 onPatch={(itemId, patch) => void patchBoard(itemId, patch)}
                 assigneeName={boardAssigneeName}
+                raisedByName={boardRaisedByName}
+                onJumpToMessage={(messageId) => {
+                  setRightTab(null)
+                  jumpToMessage(messageId)
+                }}
               />
             ),
             members: (

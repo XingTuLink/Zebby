@@ -666,7 +666,7 @@ describe('房间成本看板 REST', () => {
   })
 })
 
-describe('待决看板 REST', () => {
+describe('会议待办 REST', () => {
   async function postBoardItem(app: ReturnType<typeof createApp>, roomId: string, body: unknown) {
     return app.request(`/api/rooms/${roomId}/board`, {
       method: 'POST',
@@ -739,9 +739,22 @@ describe('待决看板 REST', () => {
     expect(decided.status).toBe('decided')
     expect(decided.decidedAt).toBeGreaterThan(0)
 
-    // 决定后默认列表不再包含
+    // 已处理事项仍可回看，并带上处理人与处理时间
     const list: any = await (await app.request(`/api/rooms/${roomId}/board`)).json()
-    expect(list.items).toHaveLength(0)
+    expect(list.items).toHaveLength(1)
+    expect(list.items[0].status).toBe('decided')
+    expect(list.items[0].decidedBy).not.toBeNull()
+    expect(list.items[0].decidedAt).toBeGreaterThan(0)
+
+    // 重新打开：回到待办并清空 decidedAt
+    const reopenRes = await app.request(`/api/rooms/${roomId}/board/${created.id}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ status: 'pending' }),
+    })
+    const reopened: any = await reopenRes.json()
+    expect(reopened.status).toBe('pending')
+    expect(reopened.decidedAt).toBeNull()
 
     // 用他室路径访问同一事项 → 404
     const cross = await app.request(`/api/rooms/${otherId}/board/${created.id}`, {

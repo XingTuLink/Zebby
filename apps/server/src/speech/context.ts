@@ -1468,7 +1468,7 @@ function buildTaskRequirements(spec: TaskOutputSpec): string {
   return ['【产出要求（必须逐项满足）】', ...lines.map((line) => `- ${line}`)].join('\n')
 }
 
-/** 情境区块：待决看板 + 发言顺序 */
+/** 情境区块：会议待办 + 发言顺序 */
 function buildSituationBlock(
   repos: Repositories,
   room: RoomRow,
@@ -1478,21 +1478,23 @@ function buildSituationBlock(
 
   const board = repos.boardItems.listByRoom(room.id)
   if (board.length > 0) {
+    const members = repos.roomMembers.listByRoom(room.id)
+    // 界面只展示「待办 / 已处理」两档，这里同步归并，避免模型看到第三套状态语义
     const statusLabel: Record<string, string> = {
-      pending: '待处理',
-      in_progress: '进行中',
-      suspended: '已挂起',
+      pending: '待办',
+      in_progress: '待办',
+      suspended: '待办（已挂起）',
     }
     lines.push(
-      '【待决看板】（未决定事项，讨论涉及这些事项时优先回应其进展；不要凭空宣布已决定）',
+      '【会议待办】（讨论中被搁置、需要有人跟进的事项；仅作记录，不会自动生成任务；涉及这些事项时优先回应其进展，不要凭空宣布已完成）',
       ...board.map((i) => {
         const owner = i.assigneeKind === 'seat_role'
           ? i.assigneeRef
           : i.assigneeKind === 'account'
-            ? (repos.roomMembers.listByRoom(room.id).find((m) => m.id === i.assigneeRef)?.displayName ??
-              i.assigneeRef)
+            ? (members.find((m) => m.id === i.assigneeRef)?.displayName ?? i.assigneeRef)
             : null
-        return `- [${statusLabel[i.status] ?? i.status}] ${i.content}${owner ? `（指派：${owner}）` : ''}`
+        const note = i.note ? `（附注：${i.note.replace(/\s+/g, ' ')}）` : ''
+        return `- [${statusLabel[i.status] ?? i.status}] ${i.content}${owner ? `（指派：${owner}）` : ''}${note}`
       }),
     )
   }

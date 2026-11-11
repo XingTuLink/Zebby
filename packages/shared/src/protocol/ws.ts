@@ -99,7 +99,7 @@ const snapshotPayloadSchema = z
     messages: z.array(messageDtoSchema),
     /** 房间内各线程根消息的回复总数（含不在本页消息窗口内的回复） */
     threadCounts: z.record(z.string(), z.number().int().nonnegative()),
-    /** 待决看板未决定事项 */
+    /** 会议待办事项（含已处理，客户端按状态分两档展示） */
     board: z.array(boardItemDtoSchema),
     /** 花茄计数与分身信号基线 */
     signals: roomSignalsSnapshotSchema,
@@ -200,7 +200,7 @@ const broadcastEventSchema = z.discriminatedUnion('event', [
       }),
   ),
   envelope('event.batch', z.object({ messages: z.array(messageDtoSchema) }).strict()),
-  // 看板全量活跃事项（客户端整体替换）
+  // 会议待办全量事项（含已处理，客户端整体替换）
   envelope('board.updated', z.object({ items: z.array(boardItemDtoSchema) }).strict()),
   envelope('summary.updated', z.object({ version: z.number().int() }).strict()),
   envelope('summary.failed', z.object({ errorKey: z.string() }).strict()),

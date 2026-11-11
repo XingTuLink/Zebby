@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto'
-import { and, asc, eq, inArray } from 'drizzle-orm'
+import { and, asc, eq, inArray, sql } from 'drizzle-orm'
 import type { Db } from '../client.js'
-import { boardItems } from '../schema/index.js'
+import { boardItems, eventLogs } from '../schema/index.js'
 import type { BoardItemPatch, BoardItemRow } from './types.js'
 import { rethrowConstraintError } from './errors.js'
 
-/** 看板活跃状态：未决定的事项 */
+/** 看板活跃状态：未处理的事项（界面统一展示为“待办”） */
 export const ACTIVE_BOARD_STATUSES = ['pending', 'in_progress', 'suspended'] as const
 export type ActiveBoardStatus = (typeof ACTIVE_BOARD_STATUSES)[number]
 
@@ -47,6 +47,38 @@ export class BoardItemRepository {
       .where(and(...conditions))
       .orderBy(asc(boardItems.raisedAt))
       .all()
+  }
+
+  /**
+   * 已处理事项的处理人展示名：从房间审计流回读，避免给 board_items 加列。
+   * 同一事项多次处理时以最后一条事件为准。
+   */
+  listDecidedActors(roomId: string): Map<string, string> {
+    const rows = this.db
+      .select({ payloadJson: eventLogs.payloadJson })
+      .from(eventLogs)
+      .where(and(eq(eventLogs.roomId, roomId), eq(eventLogs.kind, 'board_decided')))
+      .orderBy(asc(sql`rowid`))
+      .all()
+    const actors = new Map<string, string>()
+    for (const row of rows) {
+      try {
+        const payload = JSON.parse(row.payloadJson) as {
+          itemId?: unknown
+          actorName?: unknown
+        }
+        if (
+          typeof payload.itemId === 'string' &&
+          typeof payload.actorName === 'string' &&
+          payload.actorName.length > 0
+        ) {
+          actors.set(payload.itemId, payload.actorName)
+        }
+      } catch {
+        // 审计载荷异常不应影响看板读取
+      }
+    }
+    return actors
   }
 
   patch(id: string, patch: BoardItemPatch): BoardItemRow | null {
