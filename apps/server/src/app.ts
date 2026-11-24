@@ -225,6 +225,7 @@ import type { TaskContextOptions } from './speech/context.js'
 import { PersonalityRefiner, RefinerError } from './speech/refine-personality.js'
 import { AiWriteService } from './speech/ai-writer.js'
 import type { SummaryService } from './speech/summarize.js'
+import type { RoomTitleService } from './speech/title.js'
 import type { DraftService } from './speech/decision.js'
 import { evaluateCloseCriteria } from './speech/close-criteria.js'
 import type { EmbeddingService } from './domain/embedding.js'
@@ -252,6 +253,8 @@ export interface AppDeps {
   invoker?: InvokeService
   /** 会议压缩服务；缺失时摘要触发返回 503 */
   summarizer?: SummaryService
+  /** 房间自动命名：房间名留空时按首轮对话起名；缺失时不做自动命名 */
+  titleService?: RoomTitleService
   /** 决议起草服务；缺失时起草路由返回 503 */
   drafter?: DraftService
   /** 性格优化表达服务；缺省时内部用默认 fetch 构造 */
@@ -349,7 +352,7 @@ function describeProposalOutcome(
   return `【审批结果】管理员已确认配置变更（${action}），变更已生效${summary ? `：${summary}` : ''}。`
 }
 
-export function createApp({ repos, cipher, avatarsDir, manager, kickConnections, invoker, summarizer, drafter, refiner, aiWriter, mcp, roomFilesDir, skillsDir, logsDir, embedding, vectorIndexer, workspaceEvents, serverPort, applyTls, getServerPort, getHttpsPort, taskProposals, taskRunner, factoryReset }: AppDeps): AppType {
+export function createApp({ repos, cipher, avatarsDir, manager, kickConnections, invoker, summarizer, titleService, drafter, refiner, aiWriter, mcp, roomFilesDir, skillsDir, logsDir, embedding, vectorIndexer, workspaceEvents, serverPort, applyTls, getServerPort, getHttpsPort, taskProposals, taskRunner, factoryReset }: AppDeps): AppType {
   const personalityRefiner = refiner ?? new PersonalityRefiner(repos, cipher)
   const aiWriterService = aiWriter ?? new AiWriteService(repos, cipher)
   /** 工作区文档落盘根目录：默认与头像同级的 data/files */
@@ -3892,6 +3895,12 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
           r.kind === 'human' ? [{ refMessageId: r.messageId, excerpt: r.excerpt }] : [],
         ),
       })
+      // 房间名留空：首轮对话即按内容自动起名；后台执行，不阻塞发言与接龙
+      if (titleService && room.title.trim().length === 0) {
+        void titleService
+          .maybeGenerate(room)
+          .catch((err) => console.error('[zebby-server] room title task failed:', err))
+      }
       // 房间有在连会话时同步时间线（无连接时事件无人接收，跳过即可）
       const session = manager?.get(room.id)
       if (session) {

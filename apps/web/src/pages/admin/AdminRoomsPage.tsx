@@ -68,9 +68,9 @@ export function AdminRoomsPage() {
                 <Link
                   to={`/rooms/${r.id}`}
                   className="font-medium text-accent hover:underline"
-                  title={r.title}
+                  title={r.title || t('rooms.untitled')}
                 >
-                  {r.title}
+                  {r.title || t('rooms.untitled')}
                 </Link>
               </td>
               <td className={tdCls}>
@@ -102,7 +102,7 @@ export function AdminRoomsPage() {
                   disabled={deleteMutation.isPending}
                   onClick={() => {
                     setDeleteError(null)
-                    setPending({ id: r.id, title: r.title })
+                    setPending({ id: r.id, title: r.title || t('rooms.untitled') })
                   }}
                 >
                   <Trash2 size={14} strokeWidth={1.5} />

@@ -383,6 +383,8 @@ export const enUS: TranslationDict = {
     newTitle: 'Open a table',
     titleField: 'Table name',
     titlePlaceholder: 'e.g. Login design discussion',
+    titleOptionalHint: 'Optional — named automatically from the first exchange',
+    untitled: 'Untitled',
     selectPersonas: 'Invite personas',
     selectHint: 'Optional — you can call on them after taking a seat',
     seatAssignLabel: 'Assign function seats',

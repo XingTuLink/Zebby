@@ -17,7 +17,9 @@ test('roomCreate 补默认值且拒绝多余字段', () => {
   expect(room.personaIds).toEqual([])
   expect(room.title).toBe('方案评审')
   expect(roomCreateSchema.safeParse({ title: 'x', nope: 1 }).success).toBe(false)
-  expect(roomCreateSchema.safeParse({ title: '' }).success).toBe(false)
+  // 房间名可留空：缺省或空串都合法，进房后按首轮对话自动起名
+  expect(roomCreateSchema.safeParse({ title: '' }).success).toBe(true)
+  expect(roomCreateSchema.parse({}).title).toBe('')
 })
 
 test('roomCreate 会议房接受 seatRoles，未知席位/空 id 被拒', () => {

@@ -588,6 +588,8 @@ export const zhCN = {
     newTitle: '开一桌',
     titleField: '桌名',
     titlePlaceholder: '例如：登录方案议事',
+    titleOptionalHint: '可留空，进桌后按首轮对话自动起名',
+    untitled: '未命名',
     selectPersonas: '邀请分身在席',
     selectHint: '不选也可以，进房后随时点名',
     seatAssignLabel: '指派职能席位',

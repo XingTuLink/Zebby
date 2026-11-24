@@ -209,7 +209,8 @@ export type SeatRolesInput = z.infer<typeof seatRolesInputSchema>
 
 export const roomCreateSchema = z
   .object({
-    title: z.string().trim().min(1).max(ROOM_TITLE_MAX),
+    /** 房间名可留空：首轮对话后由服务端按内容自动生成 */
+    title: z.string().trim().max(ROOM_TITLE_MAX).default(''),
     mode: roomModeSchema.default('free'),
     /** 入座分身 id 列表（须为未归档分身） */
     personaIds: z.array(z.string().min(1)).max(50).default([]),

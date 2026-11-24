@@ -33,6 +33,7 @@ import { BuiltinTools } from './tools/builtin.js'
 import { probeCapabilities } from './tools/capabilities.js'
 import { InvokeService } from './speech/invoke.js'
 import { SummaryService } from './speech/summarize.js'
+import { RoomTitleService } from './speech/title.js'
 import { BoundaryAnnouncer } from './speech/boundary.js'
 import { DraftService } from './speech/decision.js'
 import { AiWriteService } from './speech/ai-writer.js'
@@ -191,6 +192,8 @@ async function main() {
   })
   // 会议压缩器：三段式摘要版本、阈值自动压缩、房主编辑生效
   const summarizer = new SummaryService(repos, cipher, hub)
+  // 房间自动命名：房间名留空时，首轮对话后按内容起名
+  const titleService = new RoomTitleService(repos, cipher, hub)
   // 决议起草：客观收尾条件成立后由起草人模型出草案，进入异议窗口
   const drafter = new DraftService(repos, cipher, hub, undefined, embeddingService, roomFilesDir)
   // MCP 连接池：账号级常驻，房间中止只取消当次调用
@@ -330,6 +333,7 @@ async function main() {
     factoryReset,
     invoker,
     summarizer,
+    titleService,
     drafter,
     aiWriter,
     mcp,

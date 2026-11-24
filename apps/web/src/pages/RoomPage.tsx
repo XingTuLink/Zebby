@@ -1958,7 +1958,7 @@ export function RoomPage() {
         ) : null}
         <RoomHeader
           roomId={roomId}
-          title={room.title}
+          title={room.title || t('rooms.untitled')}
           departmentLabel={departmentLabel}
           isClosed={isClosed}
           connected={connected}

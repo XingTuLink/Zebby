@@ -117,7 +117,9 @@ export function RoomsPage() {
               className="zb-card flex flex-col gap-2 p-4 text-left transition-transform duration-[180ms] ease-[var(--ease)] hover:-translate-y-0.5"
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="truncate text-[15px] font-medium">{room.title}</span>
+                <span className="truncate text-[15px] font-medium">
+                  {room.title || t('rooms.untitled')}
+                </span>
                 <span className="flex shrink-0 items-center gap-1.5">
                   {room.mode === 'meeting' ? (
                     <Badge tone="accent">{t('rooms.modeMeeting')}</Badge>
@@ -300,7 +302,8 @@ function NewRoomModal({
   const limitsValid = Object.values(limitsValues).every((v) => v !== null)
 
   const passwordValid = password.length === 0 || password.length >= ROOM_PASSWORD_MIN
-  const valid = title.trim().length > 0 && limitsValid && passwordValid
+  // 桌名可留空：服务端会在首轮对话后按内容自动起名
+  const valid = limitsValid && passwordValid
   const submit = () => {
     if (!valid || busy) return
     // 仅提交已选分身且仍在选中列表里的席位
@@ -364,7 +367,7 @@ function NewRoomModal({
       }
     >
       <div className="flex flex-col gap-4">
-        <Field label={t('rooms.titleField')} required>
+        <Field label={t('rooms.titleField')} hint={t('rooms.titleOptionalHint')}>
           <Input
             value={title}
             maxLength={80}
