@@ -298,7 +298,8 @@ describe('MCP 服务器 · CRUD', () => {
       body: JSON.stringify({ name: '溢出', transport: 'stdio', command: 'bun' }),
     })
     expect(overflow.status).toBe(409)
-  })
+    // 20 次串行写入在慢机器上会超过默认 5s
+  }, 15000)
 })
 
 describe('MCP 服务器 · 连接与绑定', () => {

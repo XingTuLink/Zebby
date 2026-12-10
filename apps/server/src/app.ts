@@ -92,9 +92,12 @@ import {
   taskRunHistoryQuerySchema,
   taskRunReviewSchema,
   taskProposalConfirmSchema,
+  taskCreateInputSchema,
   taskUpdateInputSchema,
   taskOutputSpecSchema,
+  type TaskCreateInput,
   type TaskOutputSpec,
+  modelListResultSchema,
   type MessageRef,
 } from '@zebby/shared'
 import {
@@ -109,6 +112,7 @@ import {
   type RoomTaskRow,
 } from '@zebby/db'
 import {
+  listModels,
   probeConnection,
   probeEmbedding,
   probeSpeech,
@@ -691,6 +695,40 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
         : null
     const outcome = await probeSpeech({ protocol, baseUrl, modelName, apiKey, options }, kind)
     return c.json(modelProbeResultSchema.parse(outcome))
+  })
+
+  /**
+   * 拉取供应商模型清单：选中供应商、填好地址与 Key 后，
+   * 由服务端去请求 /models（OpenAI 兼容）或 /api/tags（Ollama），避免浏览器跨域。
+   */
+  app.post('/api/model-configs/probe-models', async (c) => {
+    const body = (await readJson(c)) as {
+      id?: unknown
+      protocol?: unknown
+      baseUrl?: unknown
+      apiKey?: unknown
+    }
+    const protocol = typeof body.protocol === 'string' ? body.protocol : ''
+    const baseUrl = typeof body.baseUrl === 'string' ? body.baseUrl.trim() : ''
+    if (!protocol || !baseUrl) {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest')
+    }
+
+    let apiKey =
+      typeof body.apiKey === 'string' && body.apiKey.length > 0 ? (body.apiKey as string) : null
+    if (!apiKey && typeof body.id === 'string') {
+      const existing = repos.modelConfigs.get(body.id)
+      if (existing?.apiKeyEncrypted) {
+        try {
+          apiKey = cipher.decrypt(existing.apiKeyEncrypted)
+        } catch {
+          return errorEnvelope(c, 500, 'key_unseal_failed', 'model.keyUnsealFailed')
+        }
+      }
+    }
+
+    const result = await listModels({ protocol, baseUrl, apiKey })
+    return c.json(modelListResultSchema.parse(result))
   })
 
   app.patch('/api/model-configs/:id', async (c) => {
@@ -2098,6 +2136,36 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     })
   })
 
+  /** 创建房间定时任务：手动创建与草案确认共用同一套校验 */
+  const createRoomTask = (room: RoomRow, config: TaskCreateInput, actorId: string) => {
+    const schedule = validateSchedule(config.cronExpr, config.timezone)
+    if (!schedule.ok) {
+      throw new ResponseError(409, 'task_schedule_invalid', 'task.scheduleInvalid')
+    }
+    // 执行人与审阅人复用 @ 点名校验：必须在席、未归档、配置启用
+    resolveInvokeTargets(room, [config.executorPersonaId])
+    const reviewerId = config.reviewMode === 'persona' ? config.reviewerPersonaId : null
+    if (config.reviewMode === 'persona' && !reviewerId) {
+      throw new ResponseError(409, 'task_reviewer_required', 'task.reviewerRequired')
+    }
+    if (reviewerId) resolveInvokeTargets(room, [reviewerId])
+    return repos.roomTasks.create({
+      roomId: room.id,
+      name: config.name,
+      description: config.description,
+      cronExpr: config.cronExpr,
+      timezone: config.timezone,
+      executorPersonaId: config.executorPersonaId,
+      reviewMode: config.reviewMode,
+      reviewerPersonaId: reviewerId,
+      catchUp: config.catchUp,
+      outputSpecJson: JSON.stringify(config.outputSpec),
+      enabled: true,
+      nextRunAt: schedule.nextRunAt,
+      createdByUserId: actorId,
+    })
+  }
+
   // 房间任务列表：面板与创建确认弹窗共用；默认含停用任务
   app.get('/api/rooms/:id/tasks', (c) => {
     const room = requireRoom(c.req.param('id'))
@@ -2109,6 +2177,19 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
     return c.json({
       tasks: repos.roomTasks.listByRoom(room.id, includeDisabled).map(toTaskDto),
     })
+  })
+
+  // 手动创建定时任务：面板直接填写配置，校验与草案确认一致
+  app.post('/api/rooms/:id/tasks', async (c) => {
+    const room = requireRoom(c.req.param('id'))
+    const actor = requireRoomPermission(repos, room, c, 'admin.settings')
+    const parsed = taskCreateInputSchema.safeParse(await readJson(c))
+    if (!parsed.success) {
+      return errorEnvelope(c, 400, 'bad_request', 'error.badRequest', parsed.error.issues)
+    }
+    const task = createRoomTask(room, parsed.data, actor.id)
+    manager?.sink(room.id).emit('task:changed', { task: toTaskDto(task) })
+    return c.json({ task: toTaskDto(task) })
   })
 
   // 单任务运行历史：按插入序倒序分页，before 为上一页最后一条运行 id
@@ -2300,33 +2381,7 @@ export function createApp({ repos, cipher, avatarsDir, manager, kickConnections,
 
     let task
     if (parsed.data.op === 'create') {
-      const config = parsed.data.config
-      const schedule = validateSchedule(config.cronExpr, config.timezone)
-      if (!schedule.ok) {
-        throw new ResponseError(409, 'task_schedule_invalid', 'task.scheduleInvalid')
-      }
-      // 执行人与审阅人复用 @ 点名校验：必须在席、未归档、配置启用
-      resolveInvokeTargets(room, [config.executorPersonaId])
-      const reviewerId = config.reviewMode === 'persona' ? config.reviewerPersonaId : null
-      if (config.reviewMode === 'persona' && !reviewerId) {
-        throw new ResponseError(409, 'task_reviewer_required', 'task.reviewerRequired')
-      }
-      if (reviewerId) resolveInvokeTargets(room, [reviewerId])
-      task = repos.roomTasks.create({
-        roomId: room.id,
-        name: config.name,
-        description: config.description,
-        cronExpr: config.cronExpr,
-        timezone: config.timezone,
-        executorPersonaId: config.executorPersonaId,
-        reviewMode: config.reviewMode,
-        reviewerPersonaId: reviewerId,
-        catchUp: config.catchUp,
-        outputSpecJson: JSON.stringify(config.outputSpec),
-        enabled: true,
-        nextRunAt: schedule.nextRunAt,
-        createdByUserId: actor.id,
-      })
+      task = createRoomTask(room, parsed.data.config, actor.id)
     } else {
       const changes = parsed.data.changes
       const draft = proposal.draft

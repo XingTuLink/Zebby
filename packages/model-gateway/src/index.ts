@@ -35,6 +35,8 @@ export type { OllamaOptions } from './providers/ollama.js'
 export { createProvider } from './factory.js'
 export { probeConnection } from './probe.js'
 export type { ProbeResult } from './probe.js'
+export { listModels } from './models.js'
+export type { ModelListConnection, ModelListResult } from './models.js'
 export { embedTexts, embedOne, probeEmbedding } from './embedding.js'
 export type {
   EmbeddingConnection,

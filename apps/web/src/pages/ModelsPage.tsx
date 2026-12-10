@@ -9,6 +9,7 @@ import {
   KeyRound,
   Pencil,
   Plus,
+  RefreshCw,
   Star,
   Trash2,
   XCircle,
@@ -42,6 +43,7 @@ import {
   type FieldErrors,
 } from '../components/ui.js'
 import { TemplateEditor } from '../components/TemplateEditor.js'
+import { ProviderIcon } from '../components/ProviderIcon.js'
 import { PageHeader } from '../App.js'
 
 interface FormState {
@@ -294,10 +296,10 @@ export function ModelsPage() {
                 <div className="flex flex-wrap items-start gap-3 sm:flex-nowrap sm:items-center sm:gap-4">
                   <div
                     className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-card ${
-                      archived ? 'bg-surface text-tertiary' : 'bg-accent-soft text-accent'
+                      archived ? 'bg-surface opacity-60' : 'bg-surface'
                     }`}
                   >
-                    <Cpu size={18} strokeWidth={1.5} />
+                    <ProviderIcon presetId={m.providerPreset} size={26} />
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
@@ -562,6 +564,11 @@ function ModelFormModal({
       : EMPTY_FORM,
   )
   const [clearKey, setClearKey] = useState(false)
+  const [advancedOpen, setAdvancedOpen] = useState(editing)
+  const [modelOptions, setModelOptions] = useState<string[]>([])
+  const [modelsBusy, setModelsBusy] = useState(false)
+  const [modelsError, setModelsError] = useState<string | null>(null)
+  const [modelsHint, setModelsHint] = useState<string | null>(null)
   const [errorKey, setErrorKey] = useState<string | null>(null)
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({})
   // 仅在提交校验或服务端校验失败时触发一次聚焦，避免用户改字段时焦点被抢走
@@ -577,6 +584,39 @@ function ModelFormModal({
       delete next[field]
       return next
     })
+  }
+
+  const selectedPreset = findProviderPreset(form.providerPreset)
+
+  /** 由服务端代请求供应商的模型清单，避免浏览器跨域与密钥暴露在前端请求里 */
+  async function fetchModels() {
+    if (modelsBusy || !form.baseUrl.trim()) return
+    setModelsBusy(true)
+    setModelsError(null)
+    setModelsHint(null)
+    setModelOptions([])
+    try {
+      const result = await api.probeModelList({
+        id: model?.id,
+        protocol: form.protocol,
+        baseUrl: form.baseUrl,
+        ...(form.apiKey ? { apiKey: form.apiKey } : {}),
+      })
+      if (!result.ok) {
+        setModelsError(tt(result.errorKey ?? 'model.network_error'))
+        return
+      }
+      setModelOptions(result.models)
+      setModelsHint(
+        result.models.length > 0
+          ? t('models.modelsCount', { count: result.models.length })
+          : t('models.modelsEmpty'),
+      )
+    } catch (err) {
+      setModelsError(tt(errKeyOf(err)))
+    } finally {
+      setModelsBusy(false)
+    }
   }
 
   useEffect(() => {
@@ -720,6 +760,7 @@ function ModelFormModal({
       title={title}
       onClose={onClose}
       bodyRef={bodyRef}
+      size="xl"
       footer={
         <>
           <Button variant="secondary" onClick={() => void probeDraft()} disabled={draftProbing}>
@@ -766,7 +807,11 @@ function ModelFormModal({
           </Field>
           <Field
             label={t('models.providerPreset')}
-            hint={t('models.providerPresetHint')}
+            hint={
+              selectedPreset?.hint
+                ? `${t('models.providerPresetHint')} · ${selectedPreset.hint}`
+                : t('models.providerPresetHint')
+            }
             htmlFor="m-preset"
           >
             <Select
@@ -774,6 +819,9 @@ function ModelFormModal({
               value={form.providerPreset}
               onChange={(e) => {
                 const preset = findProviderPreset(e.target.value)
+                setModelOptions([])
+                setModelsError(null)
+                setModelsHint(null)
                 setForm((f) => ({
                   ...f,
                   providerPreset: e.target.value,
@@ -785,7 +833,10 @@ function ModelFormModal({
             >
               {PROVIDER_PRESETS.filter((p) => p.kinds.includes(form.kind)).map((p) => (
                 <option key={p.id} value={p.id}>
-                  {p.label}
+                  <span className="flex items-center gap-2">
+                    <ProviderIcon presetId={p.id} size={16} />
+                    {p.label}
+                  </span>
                 </option>
               ))}
             </Select>
@@ -848,80 +899,50 @@ function ModelFormModal({
           </div>
         ) : null}
 
-        {form.protocol === 'custom_http' ? (
-          <Field
-            label={t('models.template')}
-            hint={t('models.templateHint')}
-            error={fieldErrors.template}
-          >
-            <TemplateEditor
-              value={form.template}
-              onChange={(v) => set('template', v)}
-              kind={form.kind === 'tts' ? 'tts' : 'asr'}
-            />
-          </Field>
-        ) : null}
-
-        <div className="grid grid-cols-2 gap-3">
-          <Field label={t('models.protocol')} htmlFor="m-protocol">
-            <Select
-              id="m-protocol"
-              value={form.protocol}
-              onChange={(e) =>
-                set('protocol', e.target.value as FormState['protocol'])
-              }
-            >
-              <option value="openai_compatible">{t('models.protocolOpenai')}</option>
-              <option value="ollama">{t('models.protocolOllama')}</option>
-              <option value="dashscope_ws">{t('models.protocolDashscopeWs')}</option>
-              <option value="custom_http">{t('models.protocolCustomHttp')}</option>
-            </Select>
-          </Field>
-          <Field label={t('models.modelName')} required htmlFor="m-model" error={fieldErrors.modelName}>
+        <Field label={t('models.modelName')} required htmlFor="m-model" error={fieldErrors.modelName}>
+          <div className="flex items-center gap-2">
             <Input
               id="m-model"
               value={form.modelName}
               invalid={Boolean(fieldErrors.modelName)}
               placeholder={t('models.modelNamePlaceholder')}
               onChange={(e) => set('modelName', e.target.value)}
-            />
-          </Field>
-        </div>
-
-        <Field
-          label={t('models.baseUrl')}
-          required
-          htmlFor="m-url"
-          hint={t('models.baseUrlSuffixHint')}
-          error={fieldErrors.baseUrl}
-        >
-          <div className="flex items-center gap-2">
-            <Input
-              id="m-url"
-              value={form.baseUrl}
-              dir="ltr"
-              invalid={Boolean(fieldErrors.baseUrl)}
-              placeholder={t('models.baseUrlPlaceholder')}
-              onChange={(e) => set('baseUrl', e.target.value)}
               className="flex-1"
             />
-            {/* 已是完整路径的协议（千问 WS）或本地 Ollama 不需要后缀选择 */}
-            {form.protocol === 'openai_compatible' || form.protocol === 'custom_http' ? (
-              <Select
-                aria-label={t('models.baseUrlSuffix')}
-                value={suffixOf(form.baseUrl)}
-                onChange={(e) => set('baseUrl', withSuffix(form.baseUrl, e.target.value))}
-                className="w-52 shrink-0"
-              >
-                <option value="">{t('models.baseUrlSuffixNone')}</option>
-                {BASE_URL_SUFFIXES.map((s) => (
-                  <option key={s.value} value={s.value}>
-                    {s.label}
-                  </option>
-                ))}
-              </Select>
-            ) : null}
+            <Button
+              type="button"
+              variant="secondary"
+              className="shrink-0 whitespace-nowrap"
+              disabled={modelsBusy || !form.baseUrl.trim()}
+              onClick={() => void fetchModels()}
+            >
+              {modelsBusy ? <Spinner /> : <RefreshCw size={14} strokeWidth={1.5} />}
+              {modelsBusy ? t('models.fetchingModels') : t('models.fetchModels')}
+            </Button>
           </div>
+          {modelOptions.length > 0 ? (
+            <Select
+              aria-label={t('models.pickModel')}
+              value={modelOptions.includes(form.modelName) ? form.modelName : ''}
+              onChange={(e) => {
+                if (e.target.value) set('modelName', e.target.value)
+              }}
+            >
+              <option value="">{t('models.pickModel')}</option>
+              {modelOptions.map((id) => (
+                <option key={id} value={id}>
+                  {id}
+                </option>
+              ))}
+            </Select>
+          ) : null}
+          {modelsError ? (
+            <span className="text-xs text-danger">{modelsError}</span>
+          ) : modelsHint ? (
+            <span className="text-xs text-tertiary">{modelsHint}</span>
+          ) : !form.baseUrl.trim() ? (
+            <span className="text-xs text-tertiary">{t('models.fetchNeedsBaseUrl')}</span>
+          ) : null}
         </Field>
 
         <Field
@@ -960,83 +981,157 @@ function ModelFormModal({
           </label>
         ) : null}
 
-        <div className="grid grid-cols-2 gap-3">
-          <Field
-            label={t('models.priceInput')}
-            hint={t('models.priceHint')}
-            htmlFor="m-pi"
-            error={fieldErrors.priceInput}
-          >
-            <Input
-              id="m-pi"
-              type="number"
-              min="0"
-              step="0.01"
-              dir="ltr"
-              value={form.priceInput}
-              placeholder="0"
-              invalid={Boolean(fieldErrors.priceInput)}
-              onChange={(e) => set('priceInput', e.target.value)}
-            />
-          </Field>
-          <Field
-            label={t('models.priceOutput')}
-            hint={t('models.priceHint')}
-            htmlFor="m-po"
-            error={fieldErrors.priceOutput}
-          >
-            <Input
-              id="m-po"
-              type="number"
-              min="0"
-              step="0.01"
-              dir="ltr"
-              value={form.priceOutput}
-              placeholder="0"
-              invalid={Boolean(fieldErrors.priceOutput)}
-              onChange={(e) => set('priceOutput', e.target.value)}
-            />
-          </Field>
-        </div>
-
-        {form.kind === 'llm' ? (
-          <Field
-            label={t('models.numCtx')}
-            htmlFor="m-numctx"
-            hint={t('models.numCtxHint')}
-            error={fieldErrors.numCtx}
-          >
-            <Input
-              id="m-numctx"
-              type="number"
-              min="1"
-              step="1"
-              dir="ltr"
-              value={form.numCtx}
-              invalid={Boolean(fieldErrors.numCtx)}
-              onChange={(e) => set('numCtx', e.target.value)}
-            />
-          </Field>
-        ) : null}
-
-        <Field
-          label={t('models.contextBudget')}
-          htmlFor="m-budget"
-          hint={t('models.contextBudgetHint')}
-          error={fieldErrors.contextBudget}
+        <details
+          open={advancedOpen}
+          onToggle={(e) => setAdvancedOpen(e.currentTarget.open)}
+          className="rounded-card border border-line px-3 py-2"
         >
-          <Input
-            id="m-budget"
-            type="number"
-            min="1"
-            step="1000"
-            dir="ltr"
-            value={form.contextBudget}
-            placeholder="16000"
-            invalid={Boolean(fieldErrors.contextBudget)}
-            onChange={(e) => set('contextBudget', e.target.value)}
-          />
-        </Field>
+          <summary className="cursor-pointer select-none text-[13px] font-medium text-secondary">
+            {t('models.advanced')}
+          </summary>
+          <div className="mt-3 flex flex-col gap-4">
+            <Field label={t('models.protocol')} htmlFor="m-protocol">
+              <Select
+                id="m-protocol"
+                value={form.protocol}
+                onChange={(e) => set('protocol', e.target.value as FormState['protocol'])}
+              >
+                <option value="openai_compatible">{t('models.protocolOpenai')}</option>
+                <option value="ollama">{t('models.protocolOllama')}</option>
+                <option value="dashscope_ws">{t('models.protocolDashscopeWs')}</option>
+                <option value="custom_http">{t('models.protocolCustomHttp')}</option>
+              </Select>
+            </Field>
+
+            {form.protocol === 'custom_http' ? (
+              <Field
+                label={t('models.template')}
+                hint={t('models.templateHint')}
+                error={fieldErrors.template}
+              >
+                <TemplateEditor
+                  value={form.template}
+                  onChange={(v) => set('template', v)}
+                  kind={form.kind === 'tts' ? 'tts' : 'asr'}
+                />
+              </Field>
+            ) : null}
+
+            <Field
+              label={t('models.baseUrl')}
+              required
+              htmlFor="m-url"
+              hint={t('models.baseUrlSuffixHint')}
+              error={fieldErrors.baseUrl}
+            >
+              <div className="flex items-center gap-2">
+                <Input
+                  id="m-url"
+                  value={form.baseUrl}
+                  dir="ltr"
+                  invalid={Boolean(fieldErrors.baseUrl)}
+                  placeholder={t('models.baseUrlPlaceholder')}
+                  onChange={(e) => set('baseUrl', e.target.value)}
+                  className="flex-1"
+                />
+                {/* 已是完整路径的协议（千问 WS）或本地 Ollama 不需要后缀选择 */}
+                {form.protocol === 'openai_compatible' || form.protocol === 'custom_http' ? (
+                  <Select
+                    aria-label={t('models.baseUrlSuffix')}
+                    value={suffixOf(form.baseUrl)}
+                    onChange={(e) => set('baseUrl', withSuffix(form.baseUrl, e.target.value))}
+                    className="w-52 shrink-0"
+                  >
+                    <option value="">{t('models.baseUrlSuffixNone')}</option>
+                    {BASE_URL_SUFFIXES.map((s) => (
+                      <option key={s.value} value={s.value}>
+                        {s.label}
+                      </option>
+                    ))}
+                  </Select>
+                ) : null}
+              </div>
+            </Field>
+
+            <div className="grid grid-cols-2 gap-3">
+              <Field
+                label={t('models.priceInput')}
+                hint={t('models.priceHint')}
+                htmlFor="m-pi"
+                error={fieldErrors.priceInput}
+              >
+                <Input
+                  id="m-pi"
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  dir="ltr"
+                  value={form.priceInput}
+                  placeholder="0"
+                  invalid={Boolean(fieldErrors.priceInput)}
+                  onChange={(e) => set('priceInput', e.target.value)}
+                />
+              </Field>
+              <Field
+                label={t('models.priceOutput')}
+                hint={t('models.priceHint')}
+                htmlFor="m-po"
+                error={fieldErrors.priceOutput}
+              >
+                <Input
+                  id="m-po"
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  dir="ltr"
+                  value={form.priceOutput}
+                  placeholder="0"
+                  invalid={Boolean(fieldErrors.priceOutput)}
+                  onChange={(e) => set('priceOutput', e.target.value)}
+                />
+              </Field>
+            </div>
+
+            {form.kind === 'llm' ? (
+              <Field
+                label={t('models.numCtx')}
+                htmlFor="m-numctx"
+                hint={t('models.numCtxHint')}
+                error={fieldErrors.numCtx}
+              >
+                <Input
+                  id="m-numctx"
+                  type="number"
+                  min="1"
+                  step="1"
+                  dir="ltr"
+                  value={form.numCtx}
+                  invalid={Boolean(fieldErrors.numCtx)}
+                  onChange={(e) => set('numCtx', e.target.value)}
+                />
+              </Field>
+            ) : null}
+
+            <Field
+              label={t('models.contextBudget')}
+              htmlFor="m-budget"
+              hint={t('models.contextBudgetHint')}
+              error={fieldErrors.contextBudget}
+            >
+              <Input
+                id="m-budget"
+                type="number"
+                min="1"
+                step="1000"
+                dir="ltr"
+                value={form.contextBudget}
+                placeholder="16000"
+                invalid={Boolean(fieldErrors.contextBudget)}
+                onChange={(e) => set('contextBudget', e.target.value)}
+              />
+            </Field>
+          </div>
+        </details>
 
         <div className="flex items-center justify-between">
           <span className="text-[13px] font-medium text-secondary">

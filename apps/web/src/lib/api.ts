@@ -55,6 +55,7 @@ import type {
   ModelConfig,
   ModelConfigCreate,
   ModelConfigPatch,
+  ModelListResult,
   ModelProbeResult,
   Persona,
   PersonaCreate,
@@ -92,6 +93,7 @@ import type {
   SummaryCurrentResponse,
   SummaryManualEditRequest,
   SummaryVersionDto,
+  TaskCreateInput,
   TaskDto,
   TaskProposalConfirm,
   TaskReviewerSuggestion,
@@ -343,6 +345,12 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(input),
     }),
+  /** 拉取供应商模型清单（服务端代请求，避免浏览器跨域） */
+  probeModelList: (input: { id?: string; protocol: string; baseUrl: string; apiKey?: string }) =>
+    request<ModelListResult>('/api/model-configs/probe-models', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
   /** 本地 HTTPS 证书状态：是否已生成、SAN 与到期时间 */
   getTlsStatus: () =>
     request<{
@@ -527,6 +535,12 @@ export const api = {
   /** 房间定时任务列表：面板用，默认含停用任务 */
   listRoomTasks: (roomId: string) =>
     request<{ tasks: TaskDto[] }>(`/api/rooms/${roomId}/tasks`),
+  /** 手动创建定时任务：提交完整配置 */
+  createRoomTask: (roomId: string, body: TaskCreateInput) =>
+    request<{ task: TaskDto }>(`/api/rooms/${roomId}/tasks`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   /** 单任务运行历史：before 为上一页最后一条运行 id */
   listRoomTaskRuns: (roomId: string, taskId: string, before?: string) => {
     const query = before ? `?before=${encodeURIComponent(before)}` : ''

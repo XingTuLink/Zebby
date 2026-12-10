@@ -477,6 +477,7 @@ export function Modal({
   children,
   footer,
   wide,
+  size,
   bodyRef,
 }: {
   open: boolean
@@ -485,6 +486,8 @@ export function Modal({
   children: ReactNode
   footer?: ReactNode
   wide?: boolean
+  /** 覆盖默认宽度：md 窄、lg 常规表单、xl 复杂配置 */
+  size?: 'md' | 'lg' | 'xl'
   /** 弹窗正文滚动容器：表单用它定位第一个出错字段 */
   bodyRef?: RefObject<HTMLDivElement>
 }) {
@@ -514,7 +517,15 @@ export function Modal({
       <div
         className={cn(
           'zb-card relative flex max-h-[88dvh] w-full flex-col overflow-hidden p-0',
-          wide ? 'max-w-2xl' : 'max-w-md',
+          size === 'xl'
+            ? 'max-w-4xl'
+            : size === 'lg'
+              ? 'max-w-2xl'
+              : size === 'md'
+                ? 'max-w-md'
+                : wide
+                  ? 'max-w-2xl'
+                  : 'max-w-md',
         )}
       >
         <div className="flex items-center justify-between border-b border-line px-5 py-4">

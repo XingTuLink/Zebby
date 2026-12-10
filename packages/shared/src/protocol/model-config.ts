@@ -14,3 +14,13 @@ export const modelProbeResultSchema = z.object({
   message: z.string().optional(),
 })
 export type ModelProbeResult = z.infer<typeof modelProbeResultSchema>
+
+/** POST /api/model-configs/probe-models 响应：供应商可用的模型清单 */
+export const modelListResultSchema = z.object({
+  ok: z.boolean(),
+  models: z.array(z.string()),
+  /** 失败时的归一化错误 key（前端按 i18n 渲染文案） */
+  errorKey: z.string().optional(),
+  message: z.string().optional(),
+})
+export type ModelListResult = z.infer<typeof modelListResultSchema>

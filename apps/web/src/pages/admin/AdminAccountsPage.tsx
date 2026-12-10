@@ -79,6 +79,20 @@ export function AdminAccountsPage() {
   const departmentName = (id: string | null) =>
     id ? (departmentsQuery.data?.find((d) => d.id === id)?.name ?? id) : null
   const roleName = (id: string) => roles.find((r) => r.id === id)?.name ?? shortRoleFallback(id)
+  /** 组织角色不再单独选择：勾选内置「管理员」角色即视为组织管理员 */
+  const adminRoleId = roles.find((r) => r.isBuiltin && r.name === 'admin')?.id
+  const withOrgRole = (state: AccountFormState): AccountFormState => {
+    if (!adminRoleId) return state
+    return { ...state, orgRole: state.roleIds.includes(adminRoleId) ? 'admin' : 'member' }
+  }
+  /** 编辑历史管理员账号时补上管理员角色，避免保存后失去管理员身份 */
+  const initialFor = (account: AdminAccount): AccountFormState => {
+    const state = formFromAccount(account)
+    if (adminRoleId && state.orgRole === 'admin' && !state.roleIds.includes(adminRoleId)) {
+      return { ...state, roleIds: [...state.roleIds, adminRoleId] }
+    }
+    return state
+  }
 
   const invalidate = () =>
     Promise.all([
@@ -119,9 +133,10 @@ export function AdminAccountsPage() {
 
   async function submitForm(state: AccountFormState) {
     setFormError(null)
+    const next = withOrgRole(state)
     try {
-      if (editing) await patchMutation.mutateAsync({ id: editing.id, state })
-      else await createMutation.mutateAsync(state)
+      if (editing) await patchMutation.mutateAsync({ id: editing.id, state: next })
+      else await createMutation.mutateAsync(next)
       setCreating(false)
       setEditing(null)
       await invalidate()
@@ -242,7 +257,7 @@ export function AdminAccountsPage() {
       {modalOpen ? (
         <AccountFormModal
           title={editing ? t('admin.accountsEditTitle') : t('admin.accountsCreateTitle')}
-          initial={editing ? formFromAccount(editing) : EMPTY_FORM}
+          initial={editing ? initialFor(editing) : EMPTY_FORM}
           roles={roles}
           departments={departmentsQuery.data ?? []}
           isEdit={editing !== null}
@@ -353,32 +368,19 @@ function AccountFormModal({
             />
           </Field>
         ) : null}
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <Field label={t('admin.accountOrgRole')}>
+        {isEdit ? (
+          <Field label={t('admin.accountStatus')}>
             <Select
-              value={state.orgRole}
+              value={state.status}
               onChange={(e) =>
-                setState((s) => ({ ...s, orgRole: e.target.value as 'admin' | 'member' }))
+                setState((s) => ({ ...s, status: e.target.value as 'active' | 'disabled' }))
               }
             >
-              <option value="member">{t('admin.orgRoleMember')}</option>
-              <option value="admin">{t('admin.orgRoleAdmin')}</option>
+              <option value="active">{t('admin.statusActive')}</option>
+              <option value="disabled">{t('admin.statusDisabled')}</option>
             </Select>
           </Field>
-          {isEdit ? (
-            <Field label={t('admin.accountStatus')}>
-              <Select
-                value={state.status}
-                onChange={(e) =>
-                  setState((s) => ({ ...s, status: e.target.value as 'active' | 'disabled' }))
-                }
-              >
-                <option value="active">{t('admin.statusActive')}</option>
-                <option value="disabled">{t('admin.statusDisabled')}</option>
-              </Select>
-            </Field>
-          ) : null}
-        </div>
+        ) : null}
         <Field label={t('admin.accountDepartment')}>
           <Select
             value={state.departmentId}
