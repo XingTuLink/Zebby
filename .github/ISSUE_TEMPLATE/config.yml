@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 使用文档
+    url: https://github.com/XingTuLink/Zebby#readme
+    about: 安装、部署、打包与常见问题
+  - name: 报告安全漏洞
+    url: https://github.com/XingTuLink/Zebby/security/advisories/new
+    about: 请勿公开提交安全漏洞

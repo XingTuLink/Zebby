@@ -1,8 +1,54 @@
-# Zebby（泽比）
+<p align="center">
+  <img src="apps/web/src/assets/logo/logo.png" alt="Zebby" width="96" />
+</p>
 
-多模型评审室：把几个大模型拉进同一张桌子，由人主持讨论、随时插话与中止。适合技术方案评审、决策讨论这类「需要几个不同视角互相挑刺」的场景。
+<h1 align="center">Zebby（泽比）</h1>
 
-当前版本：`0.6.2`
+<p align="center">把几个大模型拉进同一张桌子，由人主持讨论、随时插话与中止。</p>
+
+<p align="center">
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-Apache--2.0-blue.svg"></a>
+  <img alt="Version" src="https://img.shields.io/badge/version-0.6.2-green.svg">
+</p>
+
+<p align="center">简体中文 | <a href="README.en.md">English</a></p>
+
+<p align="center">如果这个项目对你有用，欢迎点个 <a href="https://github.com/XingTuLink/Zebby">Star</a> 支持一下。</p>
+
+## 这是什么
+
+Zebby 是一个开箱即用的**多模型评审室**。你建一个房间，把不同的模型（分身）拉上桌，它们围绕同一份材料各自发言、互相质疑，你作为主持人可以随时插话、中止、要求收敛，最后把结论落成决策卡与会议纪要。
+
+它适合技术方案评审、产品决策讨论、文档交叉校对这类「需要几个不同视角互相挑刺」的场景，也可以当作本地优先的 AI 工作台使用：文档解析与检索、工作区文件读写、定时任务、语音输入输出都在同一个房间里完成。
+
+## 功能特性
+
+- **多模型同席**：同一房间内多个分身并行发言，支持闲聊隔离与 `auto / debate / split` 三种协作编排。
+- **人主持会议**：随时插话、点名、中止；会议可产出决策卡与纪要，并支持导出 Markdown / PDF / DOCX。
+- **模型配置中心**：LLM / ASR / TTS / 图像 / 视频五类配置统一管理；内置 20+ 家供应商预设，选中后自动带出地址与协议，支持动态拉取模型列表、供应商图标与密钥加密存储。
+- **文档与检索**：上传文档后解析、切块、向量化，分身回答时可引用原文；房间工作区支持文件树管理、在线预览与编辑，也能让 AI 生成文档后确认落盘。
+- **技能（Skills）**：用 `SKILL.md` 描述「怎么做」，支持常驻注入与按需加载，可导入、归档、绑定到分身。
+- **MCP 与工具调用**：接入 MCP 服务器，原生 function calling 优先、文本围栏兜底；命令执行、文件操作等工具受房间开关与权限约束。
+- **沙箱与富文本**：代码在受限沙箱内执行，命令与写入边界受房间权限约束；消息原生渲染 Markdown 表格、Mermaid 流程图、chart 图表与沙箱 HTML 预览。
+- **定时任务**：按 cron 在房间内定时执行任务，可配置执行人、审阅方式、补跑策略与产出要求，报告落盘并上墙。
+- **成本治理**：房间预算、prompt 缓存命中记录与成本看板，让 token 与费用可见、可控。
+- **语音与互动**：语音转写与语音合成模型可插拔，支持扔番茄等轻量互动。
+- **管理与隔离**：账号、部门树（拖拽排序、逐级新增）、角色、房间可见性、邀请链接、房间密码；管理后台集中配置。
+- **三种交付形态**：Windows 安装包、Windows 绿色包、Docker 私有化部署。
+
+完整的功能说明与更多截图见 [FEATURES.md](FEATURES.md)。
+
+## 界面
+
+| 房间主界面 | 会议模式与决策卡 |
+|---|---|
+| ![房间主界面](assets/screenshots/workspace.png) | ![会议模式与决策卡](assets/screenshots/meeting-decision-card.png) |
+
+| 模型配置 | 技能库 |
+|---|---|
+| ![模型配置](assets/screenshots/model-config.png) | ![技能库](assets/screenshots/skills.png) |
+
+更多截图（新建分身、外部连接器、定时任务、成本看板、账号管理、主题切换、互动）见 [FEATURES.md](FEATURES.md)。
 
 ## 三种交付形态
 
@@ -12,7 +58,7 @@
 | Windows 绿色包 | 解压即用，不写注册表 | `zebby-windows-x64.zip` |
 | Docker | Linux 服务器私有化部署 | 本仓库的 `Dockerfile` / `docker-compose.yml` |
 
-安装包与绿色包在发行版页面下载；Docker 部署见下。
+安装包与绿色包在[发行版页面](https://github.com/XingTuLink/Zebby/releases)下载；Docker 部署见下。
 
 桌面版的数据保存在用户目录（`%APPDATA%\com.zebby.desktop`），升级或覆盖安装只替换程序文件，不会清除已有房间、消息与工作区文件。
 
@@ -121,14 +167,67 @@ docker compose up -d --no-build
 - 默认只发布 `linux/amd64` 镜像。
 - 对外暴露到公网时建议加 HTTPS 覆盖文件，并只开放 80/443。
 
-## 开发
+## 本地开发
 
-需要 Node 24、pnpm 12.9.1、Bun 1.4.2：
+前置：Node.js 24+、pnpm 12+、Bun 1.4+。
 
 ```bash
 pnpm install
 pnpm dev:server      # 后端，默认 http://127.0.0.1:45321
-pnpm dev:web         # 前端，默认 http://localhost:5173
-pnpm typecheck
-bun test
+pnpm dev:web         # 前端，默认 http://127.0.0.1:5173
+pnpm dev:desktop     # 构建 sidecar 后启动桌面壳
+pnpm typecheck       # 全仓 TypeScript 类型检查
+pnpm test            # 单元与接口测试
 ```
+
+### 打包 Windows 安装包
+
+桌面端使用 Tauri 2，打包前需要安装 Rust（MSVC 工具链）：
+
+```bash
+pnpm build:desktop
+```
+
+产物为 `apps/desktop/src-tauri/target/release/bundle/nsis/Zebby_<版本>_x64-setup.exe`，双击即进入安装向导。安装包已内置服务端 sidecar 与前端资源；运行依赖系统 WebView2（Windows 10/11 通常已自带，缺失时按安装器提示安装）。
+
+### 打包 Windows 绿色包
+
+```bash
+pnpm build              # 构建前端
+bun run build:exe:win   # 编译单文件服务端，产出到 release/
+```
+
+`release/` 下会生成 `zebby-server.exe`、`web/dist/`、`migrations/` 与 `start-zebby.cmd`；将 `release/` 整个目录压缩为 `zebby-windows-x64.zip` 即为绿色包，解压后双击 `start-zebby.cmd` 启动，首次运行在同级自动生成 `data/`。
+
+## 安全
+
+- 模型 API Key 使用主密钥加密存储，日志、提案与工具记录中统一脱敏；
+- 请在可信网络内运行，对外开放时建议配合 HTTPS 反代并设置 `ZEBBY_COOKIE_SECURE=1`；
+- 漏洞请勿公开提交 Issue，报告方式见 [SECURITY.md](SECURITY.md)。
+
+## 贡献
+
+欢迎 Issue 与 Pull Request。提交代码前请确保：
+
+```bash
+pnpm typecheck
+pnpm test
+```
+
+均通过；请尽量保持改动聚焦，并在 PR 描述中说明动机与影响范围。对于较大的功能或行为变更，建议先开 Issue 讨论。
+
+## 支持项目
+
+如果 Zebby 对你有帮助，欢迎在 GitHub 点个 Star：[XingTuLink/Zebby](https://github.com/XingTuLink/Zebby)。Star 不会改变功能，但能让更多人看到它。
+
+## 许可证
+
+本项目以 [Apache License 2.0](LICENSE) 发布。你提交的贡献默认按同一许可证授权。
+
+## 致谢
+
+- 房间内的分身头像（`apps/web/src/assets/avatars/`）由开源项目 [ipaslogo.com](https://ipaslogo.com/) 提供的头像生成能力生成，在此致谢；Zebby 品牌斑马 logo（`apps/web/src/assets/logo/`）为项目自有素材。
+- 模型供应商图标来自 [react-icons](https://github.com/react-icons/react-icons) 收录的品牌图标集，遵循其各自许可证；图标库未收录的供应商以品牌色字母标识。
+- 提示音等音效（`apps/web/public/sounds/`）由项目作者使用 Python 脚本自行合成，随本项目一同以 Apache-2.0 授权。
+- 字体：仓库不包含任何字体文件。PDF 导出使用运行环境自带的中文字体（Windows / macOS 系统字体，或 Linux 上的文泉驿、Noto 等）；Docker 镜像可选择安装 `fonts-wqy-microhei`。前端公式渲染的 KaTeX 字体随 `katex` 依赖分发，遵循其自身许可证（MIT）。
+- 感谢所有第三方开源依赖的作者。

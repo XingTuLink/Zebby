@@ -1,0 +1,73 @@
+name: Bug 报告
+description: 提交可复现的问题
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈。请先确认问题能在最新版本复现，并移除日志中的密钥、Token 与真实用户数据。
+        安全漏洞请不要使用本模板，报告方式见 SECURITY.md。
+  - type: input
+    id: version
+    attributes:
+      label: 版本
+      description: 例如 0.6.2，可在关于页面或安装包文件名中查看
+      placeholder: "0.6.2"
+    validations:
+      required: true
+  - type: dropdown
+    id: deployment
+    attributes:
+      label: 部署形态
+      options:
+        - Windows 安装包
+        - Windows 绿色包
+        - Docker
+        - 本地开发
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: 运行环境
+      description: 操作系统、浏览器或 WebView2 版本、Docker 版本等
+      placeholder: "Windows 11 24H2 / WebView2 130 / Docker 27"
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 请按顺序写清楚每一步操作
+      placeholder: |
+        1. 打开……
+        2. 点击……
+        3. 看到……
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望结果
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际结果
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志或截图
+      description: 请粘贴脱敏后的日志，或拖入截图
+      render: shell
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: 确认
+      options:
+        - label: 我已确认日志与截图中不包含密钥、Token 或真实用户数据
+          required: true
+        - label: 我已搜索现有 Issue，确认不是重复问题
+          required: true

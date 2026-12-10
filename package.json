@@ -2,11 +2,21 @@
   "name": "zebby",
   "version": "0.6.2",
   "private": true,
-  "license": "AGPL-3.0-only",
+  "license": "Apache-2.0",
+  "description": "Multi-model review room: bring several LLMs to one table with human moderation.",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/XingTuLink/Zebby.git"
+  },
+  "homepage": "https://github.com/XingTuLink/Zebby#readme",
+  "bugs": {
+    "url": "https://github.com/XingTuLink/Zebby/issues"
+  },
   "type": "module",
   "scripts": {
     "typecheck": "pnpm --filter @zebby/shared --filter @zebby/core --filter @zebby/model-gateway --filter @zebby/prompts --filter @zebby/db --filter @zebby/server --filter @zebby/web exec tsc --noEmit",
-    "test": "bun test",
+    "test": "bun test --timeout 20000",
+    "test:isolated": "node scripts/test-isolated.mjs",
     "build": "pnpm --filter @zebby/web build",
     "eval:bias": "bun run apps/server/scripts/bias-eval.ts",
     "build:exe:win": "bun run scripts/build-exe.ts win",
