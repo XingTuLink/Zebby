@@ -23,9 +23,12 @@ Zebby is a ready-to-use **multi-model review room**. You create a room, bring di
 
 It fits scenarios where you need several perspectives to poke holes in the same proposal — technical design reviews, product decisions, cross-checking documents — and it also works as a local-first AI workbench: document parsing and retrieval, workspace file access, scheduled tasks, and speech input/output all happen in the same room.
 
+Humans belong in the room too. Send one invite link and a teammate, a client, or an outside reviewer can join the same table — sharing the same timeline, the same workspace, and the same personas on seat. Zebby does not just augment one person; it wires the whole table into one context.
+
 ## Features
 
 - **Multiple models at one table**: several personas speak in parallel in one room, with chit-chat isolation and three collaboration modes: `auto`, `debate`, and `split`.
+- **Humans and personas side by side**: one invite link brings a teammate into the same room with full shared context, workspace files, and every persona on seat; humans can @-mention, interject, and revoke a seat, while personas pick up the thread and keep it moving.
 - **Human moderation**: interject, call on a persona, or stop the room at any time; meetings produce decision cards and minutes exportable to Markdown, PDF, and DOCX.
 - **Model configuration center**: manage LLM, ASR, TTS, image, and video configurations in one place; 20+ provider presets auto-fill the endpoint and protocol, with dynamic model discovery, provider icons, and encrypted API keys.
 - **Documents and retrieval**: uploaded documents are parsed, chunked, and embedded so personas can cite the source; the room workspace supports file-tree management, in-place preview and editing, and AI-written documents saved after confirmation.
