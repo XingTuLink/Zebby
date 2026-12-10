@@ -46,9 +46,12 @@ describe('迁移与连接惯例', () => {
   })
 
   test('无待应用迁移时重开不产生备份', () => {
+    // 独立临时库：共享 handle 的 close 会删除库文件，重开就测不到「已存在」分支
+    const dbPath = join(mkdtempSync(join(tmpdir(), 'zebby-db-')), 'meet.db')
+    const seeded = openDatabase({ path: dbPath })
+    seeded.close()
     const backupDir = join(tmpdir(), `zebby-bak-${randomUUID()}`)
-    handle.close()
-    const reopened = openDatabase({ path: handle.dbPath, backupDir })
+    const reopened = openDatabase({ path: dbPath, backupDir })
     expect(existsSync(backupDir)).toBe(false)
     reopened.close()
   })
@@ -73,12 +76,15 @@ describe('迁移与连接惯例', () => {
     writeFileSync(journalPath, JSON.stringify(journal))
 
     const backupDir = join(tmpdir(), `zebby-bak-${randomUUID()}`)
-    const baseline = handle.raw.query('SELECT count(*) AS c FROM __drizzle_migrations').get() as {
+    // 同样用独立临时库：备份只在「库已存在且有 pending」时触发
+    const dbPath = join(mkdtempSync(join(tmpdir(), 'zebby-db-')), 'meet.db')
+    const seeded = openDatabase({ path: dbPath })
+    const baseline = seeded.raw.query('SELECT count(*) AS c FROM __drizzle_migrations').get() as {
       c: number
     }
-    handle.close()
+    seeded.close()
     const reopened = openDatabase({
-      path: handle.dbPath,
+      path: dbPath,
       migrationsFolder: extraFolder,
       backupDir,
     })
