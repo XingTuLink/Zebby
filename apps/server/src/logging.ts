@@ -41,9 +41,19 @@ export interface RotatingLogWriter {
  * 每个文件独立计数，web.log 与 server.log 互不影响。
  */
 export function createRotatingLog(filePath: string): RotatingLogWriter {
-  mkdirSync(dirname(filePath), { recursive: true })
+  // 目录不可写（只读容器、CI 沙箱）时退化为不落盘：日志初始化绝不能阻断业务启动
+  try {
+    mkdirSync(dirname(filePath), { recursive: true })
+  } catch {
+    // 目录创建失败时继续返回 writer，后续写入同样会被 catch 吞掉
+  }
   /** 已写字节数；内存计数，避免每行都 stat 一次 */
-  let writtenBytes = existsSync(filePath) ? statSync(filePath).size : 0
+  let writtenBytes = 0
+  try {
+    writtenBytes = existsSync(filePath) ? statSync(filePath).size : 0
+  } catch {
+    writtenBytes = 0
+  }
 
   /** 滚动：xxx.log → .1 → .2 … 超出保留份数的直接删除 */
   const rotate = (): void => {
