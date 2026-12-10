@@ -15,6 +15,7 @@
 - 部门树支持逐级新增下级部门，同级节点支持拖拽排序。
 - 定时任务支持主持人手动创建，并重构任务面板：执行人、审阅方式、补跑策略与产出要求更易配置。
 - 新增 `FEATURES.md` 功能说明文档与界面截图。
+- 开发方署名旁新增 GitHub 与 AtomGit 仓库入口，点击直达代码仓库。
 - 补齐 `CONTRIBUTING.md`、`CODE_OF_CONDUCT.md`、`CHANGELOG.md`、Issue/PR 模板与 GitHub Actions CI。
 - 新增第三方依赖许可清单 `THIRD-PARTY-NOTICES.md`。
 
