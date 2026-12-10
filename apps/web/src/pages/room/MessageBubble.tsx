@@ -52,6 +52,22 @@ function refsOmittedOf(payload: unknown): number {
   return typeof value === 'number' && value > 0 ? Math.floor(value) : 0
 }
 
+/**
+ * 片段是否有可渲染的正文：工具轮之间会产生只带 reasoning 的空正文片段，
+ * 它们若照常渲染，每条都会留下一条分隔线和 padding，叠成一片横线。
+ */
+function partHasBody(part: MessageDto): boolean {
+  const payload = part.payload
+  if (payload.type !== 'text' && payload.type !== 'quote') return false
+  if (payload.text.trim().length > 0) return true
+  // 流式中的空片段保留，用光标提示还在续写
+  if (part.status === 'streaming') return true
+  return (
+    payload.type === 'quote' &&
+    (payload.refs.length > 0 || refsOmittedOf(payload) > 0)
+  )
+}
+
 /** 产物卡列表：工具轮与带产物正文共用 */
 function ArtifactList({ roomId, artifacts }: { roomId: string; artifacts?: ArtifactRef[] }) {
   if (!artifacts || artifacts.length === 0) return null
@@ -255,6 +271,11 @@ export function MessageBubble({
   const lastLocalFxAt = useRef(0)
   const bodyCollapsible =
     copyText !== null && message.status !== 'streaming' && copyText.length > 600
+  /** 旧式调用链与任务组只保留有内容的片段：空正文的工具轮片段不再各占一条分隔线 */
+  const visibleChainParts = (chainParts ?? []).filter(
+    (part) => part.payload.type === 'tool' || partHasBody(part),
+  )
+  const visibleGroupContents = (taskGroup?.contentParts ?? []).filter(partHasBody)
 
   /** 语音附件只渲染音频；图片走上面的多模态通道 */
   const audioAttachments =
@@ -706,9 +727,9 @@ export function MessageBubble({
               <ArtifactList roomId={message.roomId} artifacts={message.payload.artifacts} />
             </div>
           ) : null}
-          {chainParts && chainParts.length > 0 ? (
+          {visibleChainParts.length > 0 ? (
             <div className="mt-2 flex flex-col gap-2">
-              {chainParts.map((part) => {
+              {visibleChainParts.map((part) => {
                 if (part.payload.type === 'tool') {
                   return (
                     <div key={part.id} className="flex flex-col gap-1.5">
@@ -742,9 +763,9 @@ export function MessageBubble({
           {taskGroup ? (
             <>
               <ToolProcessSection roomId={message.roomId} parts={taskGroup.processParts} />
-              {taskGroup.contentParts.length > 0 ? (
+              {visibleGroupContents.length > 0 ? (
                 <div className="mt-2 flex flex-col gap-2">
-                  {taskGroup.contentParts.map((part) => {
+                  {visibleGroupContents.map((part) => {
                     if (part.payload.type !== 'text' && part.payload.type !== 'quote') return null
                     return (
                       <div key={part.id} className="border-t border-line pt-2">
